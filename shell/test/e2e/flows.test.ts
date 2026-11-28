@@ -282,6 +282,8 @@ describe('окно: рабочие сценарии', () => {
     assert.ok(await waitFor(async () => (await inboxCount()) === '1', 15_000), 'запрос не дошёл до Inbox')
     const card = h.win.getByTestId('inbox').getByTestId('perm-card')
     await card.waitFor({ timeout: 5000 })
+    // The permission event can arrive before agent.list supplies the session title and provider.
+    await card.locator('.who').filter({ hasText: 'Поправь округление' }).waitFor({ timeout: 10_000 })
     assert.match((await card.textContent()) ?? '', /Правка файла.*Поправь округление/)
     assert.match((await card.textContent()) ?? '', /Math\.floor/, 'дифф правки виден в карточке')
     // Строка ждущей сессии подсвечена (в своём проекте она первая). Ждём: карточка приходит событием
