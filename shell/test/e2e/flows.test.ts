@@ -769,6 +769,7 @@ it('редактор флоу связывает ответ модели с хо
 it('редактор флоу запускает параллельные ветки и передаёт ошибку через отдельный выход', async () => {
   const h = await launch({ name: 'workflow-parallel' })
   try {
+    await h.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1024, 642))
     await h.win.locator('.app[data-conn="up"]').waitFor()
     const editor = await openFlowWorkspace(h.win)
     const block = (id: string, kind: string, x: number, config: Record<string, unknown> = {}) =>

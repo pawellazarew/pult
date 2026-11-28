@@ -442,7 +442,8 @@ function connect(to) {
       : "true";
   graph.edges.push(e);
   changed();
-  choose(e.id);
+  // Keep the compact canvas accessible for the next connection. Clicking a wire opens its settings.
+  choose(e.id, null);
 }
 function drag(ev, move, finish) {
   let moved = false;
@@ -590,6 +591,7 @@ function draw() {
   view();
 }
 function startLink(id, side) {
+  showPanel(null);
   pending = pending?.id === id && pending.side === side ? null : { id, side };
   draw();
   if (pending) info(t("Выберите вход блока"));
