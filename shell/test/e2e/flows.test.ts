@@ -721,6 +721,7 @@ it('редактор флоу открывается из Пульта и вып
 it('редактор флоу связывает ответ модели с ходом демона', async () => {
   const h = await launch({ name: 'workflow-model' })
   try {
+    await h.win.locator('.app[data-conn="up"]').waitFor({ timeout: 20_000 })
     const client = await h.client()
     const name = 'workflow-model'
     await client.request('agent.start', { name, kind: 'claude', cwd: h.workDir(name, { scenario: 'simple' }) })
