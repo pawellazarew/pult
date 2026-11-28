@@ -726,6 +726,20 @@ describe('codex: фон — чистый счёт (background.ts)', () => {
     assert.deepEqual(b.data().tasks.map((x) => x.description), ['make', 'субагент /root/late'])
   })
 
+  it('write_stdin identifies an open background command during the turn, but cannot resurrect it', () => {
+    const b = bg()
+    b.turnStarted()
+    b.onDraft(d('tool.called', { toolUseId: 'exec', name: 'commandExecution', input: { command: 'watch' } }))
+    b.onDraft(d('agent.spawned', { toolUseId: 'child', name: 'Agent' }))
+    assert.equal(b.terminalInteraction('child'), false)
+    assert.equal(b.terminalInteraction('exec'), true)
+    assert.deepEqual(b.data().tasks.map(task => task.id), ['exec'])
+    assert.equal(b.terminalInteraction('exec'), false)
+    assert.equal(b.onDraft(d('tool.finished', { toolUseId: 'exec', exitCode: 0 })), true)
+    assert.equal(b.terminalInteraction('exec'), false)
+    assert.deepEqual(b.data().tasks, [])
+  })
+
   it('жизнь внука (субагент субагента) держит запись верхнего уровня', () => {
     t = 0
     const b = bg()

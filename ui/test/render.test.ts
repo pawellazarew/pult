@@ -539,3 +539,17 @@ describe('большой ход: свёрнутое не рисуется', () =
     assert.doesNotMatch(out, /<details[^>]*data-testid="activity-group"[^>]*open=""/)
   })
 })
+
+it('фоновые команды получают одну именованную карточку и общий счётчик с обычными субагентами', () => {
+  const base = { type: 'agent', id: 1, ts: '2026-11-28T14:00:00Z', items: [], state: 'running' }
+  const command = { ...base, key: 'bg:build', toolUseId: 'background:build', description: 'npm run build',
+    background: { id: 'build', type: 'local_bash', summary: 'Build finished' } }
+  const reviewer = { ...base, key: 'agent:review', toolUseId: 'review', subagentType: 'reviewer' }
+  const out = html(Conversation, convProps(agent(), { items: [command, reviewer] }))
+  assert.equal((out.match(/data-testid="subagent"/g) ?? []).length, 2)
+  assert.equal((out.match(/data-testid="subagents-open"/g) ?? []).length, 1)
+  assert.match(text(out), /Фоновая команда npm run build/)
+  assert.match(text(out), /1 субагент · 1 фоновая задача/)
+  assert.match(text(out), /Открыть задачу/)
+  assert.match(text(out), /История задачи/)
+})

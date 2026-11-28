@@ -299,7 +299,7 @@ export function createCodexMapper(opts: CodexMapperOptions): CodexMapper {
             out.drafts.push({
               ...base,
               kind: 'agent.finished',
-              data: { toolUseId: nodeId, isError: kind === 'interrupted', agentThreadId },
+              data: { toolUseId: nodeId, isError: kind === 'interrupted', status: kind, agentThreadId },
             })
             out.signals.push({ kind: 'subagent_finished', agentThreadId })
           }
@@ -310,6 +310,9 @@ export function createCodexMapper(opts: CodexMapperOptions): CodexMapper {
 
         if (type === 'commandExecution') {
           const status = str(item['status'])
+          const exitCode = num(item['exitCode'])
+          const processId = str(item['processId'])
+          const commandInfo = processId ? { processId } : {}
           out.drafts.push(done
             ? {
               ...base,
@@ -317,9 +320,8 @@ export function createCodexMapper(opts: CodexMapperOptions): CodexMapper {
               data: {
                 toolUseId: id,
                 name: 'commandExecution',
-                isError: status !== 'completed',
-                status,
-                exitCode: num(item['exitCode']),
+                isError: status !== 'completed' || (exitCode !== null && exitCode !== 0),
+                status, exitCode, ...commandInfo,
               },
             }
             : {
@@ -327,7 +329,7 @@ export function createCodexMapper(opts: CodexMapperOptions): CodexMapper {
               kind: 'tool.called',
               data: {
                 toolUseId: id,
-                name: 'commandExecution',
+                name: 'commandExecution', ...commandInfo,
                 input: redact({ command: item['command'], cwd: item['cwd'] }) as Record<string, unknown>,
               },
             })

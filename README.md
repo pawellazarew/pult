@@ -74,6 +74,7 @@ Large images use a file path rather than native image input. Smaller images are 
 file context is separate from the visible message text. Codex’s lightning menu selects **Normal** or **Fast**;
 availability and usage depend on the model and account.
 
+Commands and tasks sent to the background appear alongside subagents. Open a task to see its state and any result reported by the provider.
 Click a subagent card or the subagent counter to open its existing history in a read-only tab.
 **Open parent** returns to the original conversation and draft. Archiving completed subagents hides them from the list;
 it does not delete their history or stop running work. Provider icons identify chats; the blinking dot marks active work.

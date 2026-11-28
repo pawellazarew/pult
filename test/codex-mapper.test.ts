@@ -116,6 +116,9 @@ describe('переводчик codex: разрешения (фикстуры 02 
     const finished = p.drafts.find((d) => d.kind === 'tool.finished')
     assert.equal((finished?.data as { isError: boolean }).isError, false)
     assert.equal((finished?.data as { exitCode: number }).exitCode, 0)
+    assert.equal((finished?.data as { processId?: string }).processId, '79886')
+    const started = p.drafts.find(d => d.kind === 'tool.called')
+    assert.equal((finished?.data as { toolUseId: string }).toolUseId, (started?.data as { toolUseId: string }).toolUseId)
   })
 
   it('availableDecisions записи — смешанный список: строки И объект', () => {
@@ -139,6 +142,7 @@ describe('переводчик codex: субагент (фикстура 04, з�
     assert.equal(finished.length, 1)
     // Вот ради чего карта по треду: id у `completed` — `subagent-completed-<turnId>`.
     assert.equal((finished[0]?.data as { toolUseId: string }).toolUseId, node)
+    assert.equal((finished[0]?.data as {status: string}).status, 'completed')
   })
 
   it('события ребёнка висят под узлом родителя (parentId), а не в корне', () => {
