@@ -136,6 +136,27 @@ describe('переводчик claude: эталоны по фикстурам', 
     assert.equal(completions, 1)
   })
 
+  it('real reports connect snapshot task IDs to Agent and Bash tool IDs and keep late outcomes', () => {
+    const { drafts } = run('12-background-live')
+    const tasks = drafts.filter(d => d.kind === 'background.task').map(d => d.data as {
+      id: string; type?: string; toolUseId?: string; status: string; summary?: string
+    })
+    for (const [type, kind] of [['local_agent', 'agent.spawned'], ['local_bash', 'tool.called']]) {
+      const start = tasks.find(t => t.type === type && t.status === 'running')
+      assert.ok(start?.toolUseId)
+      assert.ok(drafts.some(d => d.kind === kind && (d.data as {toolUseId?: string}).toolUseId === start.toolUseId))
+      assert.ok(drafts.some(d => d.kind === 'background.changed' && (d.data as {tasks: {id: string}[]}).tasks.some(t => t.id === start.id)))
+      const last = tasks.filter(t => t.id === start.id).at(-1)
+      assert.equal(last?.status, 'completed')
+      assert.equal(last?.toolUseId, start.toolUseId)
+      assert.match(last?.summary ?? '', type === 'local_agent' ? /SUB-DONE/ : /exit code 0/)
+    }
+    const { drafts: resumed } = run('11-resume-after-background')
+    const stopped = resumed.find(d => d.kind === 'background.task')
+    assert.equal((stopped?.data as { status?: string })?.status, 'stopped')
+    assert.equal((stopped?.data as { toolUseId?: string })?.toolUseId, undefined)
+  })
+
   it('background launch failure finishes immediately as error', () => {
     const mapper = createClaudeMapper({ sessionId: 'w' })
     mapper.push({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'bg', name: 'Agent', input: { run_in_background: true } }] } })

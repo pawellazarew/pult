@@ -41,6 +41,8 @@ export interface CodexBackground {
   onDraft(draft: EventDraft): boolean
   /** Признак жизни элемента: уведомление по его `itemId` или по треду его субагента. */
   touch(id: string): void
+  /** A write_stdin interaction targets an already yielded unified-exec command. */
+  terminalInteraction(itemId: string): boolean
   /** Ход начался (свой или серверный): новые элементы — инструменты хода, а не фон. */
   turnStarted(): void
   /** Ход кончился: всё, что ещё открыто, — в фон. `true` — фон изменился. */
@@ -117,6 +119,14 @@ export function createCodexBackground(opts: { now: () => number; silenceMs: numb
     },
 
     touch,
+
+    terminalInteraction(itemId) {
+      const item = items.get(itemId)
+      if (!item || item.type !== 'command' || item.bg) return false
+      item.bg = true
+      item.last = opts.now()
+      return true
+    },
 
     turnStarted() { inTurn = true },
 

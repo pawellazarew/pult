@@ -1710,7 +1710,8 @@ export function createCodexAdapter(opts: CodexAdapterOptions): ProviderAdapter {
     // Команда хода печатает — ход жив (сторож тишины); переводчик этот поток глушит, в журнал он не идёт.
     if (own && method === 'item/commandExecution/outputDelta' && !l.closing && live.get(owner.name) === l) opts.live?.(owner.name, { kind: 'output' })
     const mapped = l.mapper.push(method, params, own ? {} : { parentId: owner.parentNodeId as string })
-    let bgMoved = false
+    const terminalItem = own && method === 'item/commandExecution/terminalInteraction' ? str(params['itemId']) : null
+    let bgMoved = terminalItem !== null && l.bg.terminalInteraction(terminalItem)
     for (const draft of mapped.drafts) {
       if (!l.closing && live.get(owner.name) === l) {
         if (l.turn && ['tool.called', 'tool.finished', 'agent.spawned', 'message.delta', 'message.done'].includes(draft.kind)) l.turn.replaySafe = false

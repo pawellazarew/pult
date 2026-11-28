@@ -47,6 +47,8 @@ export const EVENT_KINDS = [
    * после ответа на реплику: фоновые субагенты доделывают работу, а итог приходит отдельным ходом.
    */
   'background.changed',
+  /** Provider-confirmed lifecycle of one background task, keyed by its task id. */
+  'background.task',
   'status.changed',
   /**
    * Сторож тишины (О2, docs/14): ход в `working` давно молчит — `{turnId?, silentForMs}`. Пишет демон,

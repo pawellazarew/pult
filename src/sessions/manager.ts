@@ -429,7 +429,7 @@ const ROOT_ACTIVITY: ReadonlySet<string> = new Set([
  */
 function isLife(ev: PultEvent): boolean {
   if (ev.kind === 'usage.updated') return (ev.data as { source?: unknown }).source === 'result'
-  return ev.kind !== 'background.changed' && ev.kind !== 'turn.stalled' && ev.kind !== 'session.configured'
+  return ev.kind !== 'background.changed' && ev.kind !== 'background.task' && ev.kind !== 'turn.stalled' && ev.kind !== 'session.configured'
 }
 
 /** Статусы, которыми ход кончается: на них считается его длительность (`turnMs`). */

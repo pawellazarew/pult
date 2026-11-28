@@ -18,7 +18,7 @@
 import { reduceStatusEvent } from '../../../src/sessions/status.js'
 import { applyContext } from './context.js'
 import type { SessionContext } from './context.js'
-import { applyConversation, EMPTY_CONVERSATION, expirePermissions, expirePermissionsBefore } from './conversation.js'
+import { applyConversation, EMPTY_CONVERSATION, expirePermissions, expirePermissionsBefore, foldConversation, resultText } from './conversation.js'
 import type { ConvItem } from './conversation.js'
 import type { Conversation } from './conversation.js'
 import { guardFromEvent } from './health.js'
@@ -69,7 +69,28 @@ export interface UiState {
   earlier: Readonly<Record<string, EarlierPages>>
 }
 
+/** Earlier pages can contain the start of a task already updated on the newest page.
+ * Keep the compact history only while earlier pages remain. Live events form a persistent
+ * reverse list so recording one event never copies the entire retained history. */
+interface ReplayTail { event: PultEvent; previous?: ReplayTail }
+interface PageReplay { history: readonly PultEvent[]; tail?: ReplayTail }
+
+function retainForEarlier(replay: PageReplay, ev: PultEvent): PageReplay {
+  let event = ev
+  let previous = replay.tail
+  const last = previous?.event
+  if (ev.kind === 'message.delta' && last?.kind === ev.kind && last.parentId === ev.parentId &&
+      last.data['itemId'] === ev.data['itemId'] && typeof last.data['text'] === 'string' && typeof ev.data['text'] === 'string') {
+    event = {...last, data:{...last.data,text:last.data['text'] + ev.data['text']}}
+    previous = previous?.previous
+  } else if (ev.kind === 'tool.finished' && 'content' in ev.data) {
+    event = {...ev,data:{...ev.data,content:resultText(ev.data['content'])}}
+  }
+  return {...replay,tail:{event,previous}}
+}
+
 export interface EarlierPages {
+  replay?: PageReplay
   items: readonly ConvItem[]
   /** Есть ещё раньше. */
   more: boolean
@@ -116,6 +137,7 @@ export function applyEvent(s: UiState, ev: PultEvent): UiState {
     }
   }
   let inflight = s.inflight
+  let earlier = s.earlier
   if (ev.sessionId !== DAEMON) {
     // «Пол» ленты гасит только ЛЕНТУ: реплика с номером не выше курсора истории в ней уже есть. Статус,
     // фон и контекст сессии собраны из живого потока (finishHydrate берёт их из текущего состояния), а
@@ -130,6 +152,8 @@ export function applyEvent(s: UiState, ev: PultEvent): UiState {
       if (next) sessions = { ...sessions, [ev.sessionId]: next }
       else { const rest = { ...sessions }; delete rest[ev.sessionId]; sessions = rest }
     }
+    const page = earlier[ev.sessionId]
+    if (conv && page?.replay) earlier = {...earlier,[ev.sessionId]:{...page,replay:retainForEarlier(page.replay,ev)}}
     if (conv && s.hydration[ev.sessionId] === 'loading') inflight = { ...inflight, [ev.sessionId]: [...(inflight[ev.sessionId] ?? []), ev] }
   }
   const inbox = applyInbox(s.inbox, ev)
@@ -137,7 +161,7 @@ export function applyEvent(s: UiState, ev: PultEvent): UiState {
   let guard = s.guard
   const g = guardFromEvent(ev)
   if (g) guard = [...s.guard.filter((c) => c.provider !== g.provider), g]
-  return { ...s, lastId: ev.id, bootId, sessions, inbox, usage, guard, inflight }
+  return { ...s, lastId: ev.id, bootId, sessions, inbox, usage, guard, inflight, earlier }
 }
 
 /**
@@ -255,6 +279,8 @@ export function finishHydrate(s: UiState, name: string, page: HistoryPageReply):
       },
     }
   }
+  const replay = page.more ? (s.inflight[name] ?? []).filter(ev => ev.id > page.cursor)
+    .reduce<PageReplay>((acc,ev) => retainForEarlier(acc,ev), {history:page.events}) : undefined
   const inflight = { ...s.inflight }
   delete inflight[name]
   return {
@@ -263,7 +289,7 @@ export function finishHydrate(s: UiState, name: string, page: HistoryPageReply):
     hydration: { ...s.hydration, [name]: 'done' },
     inflight,
     floors: { ...s.floors, [name]: page.cursor },
-    earlier: { ...s.earlier, [name]: { items: [], more: page.more, oldest: page.oldest, loading: false } },
+    earlier: { ...s.earlier, [name]: { items: [], more: page.more, oldest: page.oldest, loading: false, ...(replay ? {replay} : {}) } },
   }
 }
 
@@ -274,17 +300,22 @@ export function beginEarlier(s: UiState, name: string): UiState {
   return { ...s, earlier: { ...s.earlier, [name]: { ...e, loading: true } } }
 }
 
-/**
- * Ранняя страница встаёт перед уже показанным. Страницы режутся по началу хода
- * (src/core/history.ts pageHistory), поэтому складываются целиком, без склейки на стыке.
- */
+/** Rebuild the projection on explicit paging: a background child can outlive its initial turn.
+ * New live completions must subsequently update the same tree as the earlier task start. */
 export function finishEarlier(s: UiState, name: string, page: HistoryPageReply): UiState {
-  const e = s.earlier[name]
-  if (!e) return s
-  let live: SessionLive | undefined
-  for (const ev of page.events) live = foldSession(live, ev)
-  const items = live ? expirePermissionsBefore(live.conv, s.bootId).items : []
-  return { ...s, earlier: { ...s.earlier, [name]: { items: [...items, ...e.items], more: page.more, oldest: page.oldest ?? e.oldest, loading: false } } }
+  const earlier = s.earlier[name]
+  const session = s.sessions[name]
+  if (!earlier?.replay || !session) return s
+  const replay = earlier.replay
+  const history = [...page.events,...replay.history]
+  const recent: PultEvent[] = []
+  for (let link = replay.tail; link; link = link.previous) recent.push(link.event)
+  const conv = expirePermissionsBefore(foldConversation(recent.reverse(), foldConversation(history)), s.bootId)
+  return {...s,
+    sessions:{...s.sessions,[name]:{...session,conv:{...conv,lastId:Math.max(conv.lastId,session.conv.lastId)}}},
+    earlier:{...s.earlier,[name]:{items:[],more:page.more,oldest:page.oldest ?? earlier.oldest,loading:false,
+      ...(page.more ? {replay:{...replay,history}} : {})}},
+  }
 }
 
 export function failEarlier(s: UiState, name: string): UiState {

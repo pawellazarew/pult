@@ -1723,6 +1723,7 @@
               "provider.blocked",
               "provider.restarted",
               "background.changed",
+              "background.task",
               "status.changed",
               "turn.stalled",
               "browser.install",
