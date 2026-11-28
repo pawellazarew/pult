@@ -1,4 +1,4 @@
-/* The graph's 168 × 76 geometry and port offsets are shared with SVG routing. */
+/* Card dimensions are shared with SVG routing and follow the user's font size. */
 body {
   --gutter: var(--space-16);
   container: flow-workspace / inline-size;
@@ -195,8 +195,8 @@ small {
 }
 .node {
   position: absolute;
-  width: 168px;
-  height: 76px;
+  width: var(--card-w, 168px);
+  height: var(--card-h, 76px);
   display: flex;
   align-items: center;
   gap: var(--space-8);
@@ -244,7 +244,7 @@ small {
 .socket {
   position: absolute;
   padding: 0;
-  top: 30px;
+  top: calc(50% - 7px);
   width: 14px;
   height: 14px;
   border: 2px solid var(--line-strong);
@@ -404,7 +404,7 @@ label.field {
 .socket.error {
   width: 17px;
   height: 17px;
-  top: 53px;
+  top: calc(50% + 15.5px);
   right: -9px;
   display: grid;
   place-items: center;

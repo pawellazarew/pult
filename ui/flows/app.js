@@ -316,6 +316,26 @@ function zoomAt(k, x, y) {
   view();
 }
 let autoFit = true;
+// Stored x/y positions are independent of display preferences. Expand the card
+// and its connection anchors together when the user requests a larger font.
+let cardWidth = 168,
+  cardHeight = 76;
+function syncCardSize() {
+  const font =
+    parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue(
+        "--ui-font-size",
+      ),
+    ) || 14;
+  const extra = Math.max(0, font - 14);
+  cardWidth = 168 + extra * 5;
+  cardHeight = 76 + extra * 6;
+  document.body.style.setProperty("--card-w", cardWidth + "px");
+  document.body.style.setProperty("--card-h", cardHeight + "px");
+  wires();
+  if (autoFit) fit();
+}
+
 function fit() {
   autoFit = true;
   const ax = graph.nodes.map((n) => n.x),
@@ -324,8 +344,8 @@ function fit() {
   if (!ax.length) return;
   const x = Math.min(...ax),
     y = Math.min(...ay),
-    w = Math.max(...ax) - x + 168,
-    h = Math.max(...ay) - y + 76;
+    w = Math.max(...ax) - x + cardWidth,
+    h = Math.max(...ay) - y + cardHeight;
   scale = Math.max(
     0.18,
     Math.min(1.15, (r.width - 54) / w, (r.height - 85) / h),
@@ -336,7 +356,7 @@ function fit() {
   };
   view();
 }
-const portY = (n, side) => n.y + (side === "error" ? 62 : 38);
+const portY = (n, side) => n.y + cardHeight / 2 + (side === "error" ? 24 : 0);
 function wires() {
   const svg = $("wires");
   svg.replaceChildren();
@@ -351,10 +371,10 @@ function wires() {
     const a = graph.nodes.find((n) => n.id === e.from),
       b = graph.nodes.find((n) => n.id === e.to);
     if (!a || !b) continue;
-    const x = a.x + 168,
+    const x = a.x + cardWidth,
       y = portY(a, e.on),
       xx = b.x,
-      yy = b.y + 38,
+      yy = portY(b, "in"),
       k = Math.max(45, Math.abs(xx - x) * 0.42);
     const key = JSON.stringify([e.from, e.to]),
       index = counts.get(key) || 0;
@@ -510,7 +530,7 @@ function draw() {
                 clientX: e.clientX + dx,
                 clientY: e.clientY + dy,
               });
-              const x = n.x + 168,
+              const x = n.x + cardWidth,
                 y = portY(n, side);
               guide.setAttribute(
                 "d",
@@ -1361,6 +1381,11 @@ async function init() {
     inspect();
   } catch {}
 }
+syncCardSize();
+new MutationObserver(syncCardSize).observe(document.documentElement, {
+  attributes: true,
+  attributeFilter: ["style"],
+});
 new ResizeObserver(([entry]) => {
   if (autoFit && entry.contentRect.width && entry.contentRect.height) fit();
 }).observe($("board"));
