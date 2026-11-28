@@ -890,7 +890,12 @@ function showRun(data) {
   states = {};
   for (const ev of events) {
     const state = statusNames[ev.status] || ev.status || "";
-    if (ev.nodeId && ev.flowId === graph.id) states[ev.nodeId] = ev.status;
+    if (
+      ev.nodeId &&
+      ev.flowId === graph.id &&
+      ["running", "succeeded", "failed", "retrying"].includes(ev.status)
+    )
+      states[ev.nodeId] = ev.status;
     const owner = flows.get(ev.flowId),
       edge = owner?.edges.find((e) => e.id === ev.edgeId);
     const name = (id) => owner?.nodes.find((n) => n.id === id)?.label || id;
