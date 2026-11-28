@@ -88,3 +88,57 @@ test('imported graph in library runs inside a parent after restart', async t => 
   assert.equal(result.output,true)
   assert.ok(result.events.some(e => e.flowId === 'test-suite' && e.depth === 1))
 })
+
+test('first reply cancels only the losing correlated turn and ignores late RPC results', async t => {
+  const bothWaiting = Promise.withResolvers()
+  const lateReply = Promise.withResolvers()
+  const stops = []
+  const {request} = fixture(t, async (method,params) => {
+    if (method === 'agent.prompt') return {turnId:params.name+'-turn'}
+    if (method === 'agent.stop') { stops.push(params); return {stopped:true} }
+    if (params.name === 'slow') {
+      bothWaiting.resolve()
+      return lateReply.promise
+    }
+    await bothWaiting.promise
+    return {ok:true,turnId:'fast-turn',reason:'matched',status:'idle',text:'answer'}
+  })
+  for (const name of ['slow','fast']) await request('PUT','/api/library',{
+    ...graph,id:name,nodes:[graph.nodes[0],{id:'ask',kind:'model',config:{model:name}}]
+  })
+  const result = await finish(request,{...graph,nodes:[graph.nodes[0],
+    {id:'ask',kind:'parallel',config:{wait:'first',branches:['slow','fast']}}]})
+  assert.equal(result.output,'answer')
+  assert.deepEqual(stops,[{name:'slow',turnId:'slow-turn'}])
+  assert.ok(result.events.some(e=>e.status === 'cancelled' && e.session === 'slow' && e.branchIndex === 0))
+  lateReply.reject(Error('daemon lost after cancellation'))
+  await sleep(1)
+  assert.deepEqual(await request('GET','/api/runs/'+result.runId),result)
+})
+
+test('cancellation during prompt acceptance waits for the exact turn ID before stopping', async t => {
+  const submitted = Promise.withResolvers()
+  const acceptSlow = Promise.withResolvers()
+  let waitSlow = false
+  const stops = []
+  const {request} = fixture(t, async (method,params) => {
+    if (method === 'agent.stop') { stops.push(params); return {stopped:true} }
+    if (method === 'agent.prompt' && params.name === 'slow') {
+      submitted.resolve()
+      return acceptSlow.promise
+    }
+    if (method === 'agent.prompt') return {turnId:'fast-turn'}
+    if (params.name === 'slow') waitSlow = true
+    await submitted.promise
+    setImmediate(()=>acceptSlow.resolve({turnId:'accepted-after-cancel'}))
+    return {ok:true,turnId:'fast-turn',reason:'matched',status:'idle',text:'fast'}
+  })
+  for (const name of ['slow','fast']) await request('PUT','/api/library',{
+    ...graph,id:name,nodes:[graph.nodes[0],{id:'ask',kind:'model',config:{model:name}}]
+  })
+  const result = await finish(request,{...graph,nodes:[graph.nodes[0],
+    {id:'ask',kind:'parallel',config:{wait:'first',branches:['slow','fast']}}]})
+  assert.equal(result.output,'fast')
+  assert.equal(waitSlow,false)
+  assert.deepEqual(stops,[{name:'slow',turnId:'accepted-after-cancel'}])
+})

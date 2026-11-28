@@ -57,3 +57,74 @@ test('enabled matching fanout branches execute in priority order', async () => {
     [edge('start','a'),edge('start','b','success',{priority:-1}),edge('start','c','success',{enabled:false})]);
   assert.deepEqual(await runFlow(flow,null), ['B','A']);
 });
+
+function parallel(config) {
+  return graph([block('parallel','parallel',config)], [edge('start','parallel')]);
+}
+function child(id, kind = 'model') {
+  return {...graph([block('work',kind,{model:id,message:id})], [edge('start','work')], id), name:id.toUpperCase()};
+}
+
+test('parallel starts repeated children concurrently and joins in declared order', async () => {
+  const resolvers = [];
+  const allStarted = Promise.withResolvers();
+  const events = [];
+  const done = runFlow(parallel({branches:['a','a']}), 'payload', {
+    flows:[child('a')],onEvent:e=>events.push(e),
+    model:(_, value, ctx) => {
+      assert.equal(value,'payload');
+      const output = Promise.withResolvers();
+      resolvers[ctx.branchIndex] = output.resolve;
+      if (resolvers.filter(Boolean).length === 2) allStarted.resolve();
+      return output.promise;
+    }
+  });
+  await allStarted.promise;
+  resolvers[1](2);
+  resolvers[0](1);
+  assert.deepEqual(await done,[1,2]);
+  assert.deepEqual(events.filter(e=>e.nodeId === 'work' && e.status === 'running').map(e=>[e.branchIndex,e.branchLabel]),[[0,'A'],[1,'A']]);
+});
+
+test('continue collects branch errors and values; firstSuccess skips failures', async () => {
+  const flows = [child('broken','fail'),child('good','pass')];
+  const cfg = {branches:['broken','good'],onBranchError:'continue'};
+  assert.deepEqual(await runFlow(parallel(cfg), 7, {flows}), [{ok:false,error:'broken/work: broken'},{ok:true,value:7}]);
+  assert.equal(await runFlow(parallel({...cfg,wait:'firstSuccess'}), 7, {flows}), 7);
+  const failed = parallel({...cfg,branches:['broken','broken'],wait:'firstSuccess'});
+  failed.nodes.push(block('recover','pick',{path:'message'}));
+  failed.edges.push(edge('parallel','recover','error'));
+  assert.match(await runFlow(failed,7,{flows}), /\[1\].*broken.*\[2\].*broken/);
+});
+
+test('first winner and fatal error cancel active siblings before parent completion', async () => {
+  for (const wait of ['first','all']) {
+    const started = Promise.withResolvers();
+    let cancelled = false;
+    const events = [];
+    const flows = [child('a'),child('b')];
+    const flow = parallel({branches:['a','b'],wait});
+    flow.nodes.push(block('recover','pick',{path:'message'}));
+    flow.edges.push(edge('parallel','recover','error'));
+    const result = await runFlow(flow,0,{flows,onEvent:e=>events.push(e),model:async (config,_,{signal})=>{
+      if (config.model === 'a') {
+        await started.promise;
+        if (wait === 'all') throw Error('fatal');
+        return 'first';
+      }
+      return new Promise((_,reject)=>{
+        signal.addEventListener('abort',()=>{ cancelled=true; reject(signal.reason); },{once:true});
+        started.resolve();
+      });
+    }});
+    assert.equal(result,wait === 'all' ? 'a/work: fatal' : 'first');
+    assert.equal(cancelled,true);
+    assert.ok(events.some(e=>e.branchIndex === 1 && e.nodeId === 'work' && e.status === 'cancelled'));
+  }
+});
+
+test('terminal block can route its own input type error', async () => {
+  const flow = graph([block('end','end',{},'number'),block('catch','pick',{path:'message'})],
+    [edge('start','end'),edge('end','catch','error')]);
+  assert.match(await runFlow(flow,'text'),/expected number/);
+});

@@ -1,0 +1,75 @@
+{
+  "id": "parallel-test-report",
+  "name": "Параллельная проверка",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "label": "Отчёт сборки",
+      "x": 0,
+      "y": 0,
+      "inputType": "object",
+      "outputType": "object",
+      "config": {}
+    },
+    {
+      "id": "checks",
+      "kind": "parallel",
+      "label": "Проверить сборку",
+      "x": 235,
+      "y": 0,
+      "inputType": "object",
+      "outputType": "array",
+      "config": {
+        "branches": [
+          "check-test-report",
+          "build-name"
+        ],
+        "wait": "all",
+        "onBranchError": "fail"
+      }
+    },
+    {
+      "id": "result",
+      "kind": "end",
+      "label": "Результаты",
+      "x": 490,
+      "y": -80,
+      "inputType": "array",
+      "outputType": "array",
+      "config": {}
+    },
+    {
+      "id": "handle",
+      "kind": "pick",
+      "label": "Причина ошибки",
+      "x": 490,
+      "y": 90,
+      "inputType": "object",
+      "outputType": "string",
+      "config": {
+        "path": "message"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "start-checks",
+      "from": "start",
+      "to": "checks",
+      "on": "success"
+    },
+    {
+      "id": "checks-result",
+      "from": "checks",
+      "to": "result",
+      "on": "success"
+    },
+    {
+      "id": "checks-handle",
+      "from": "checks",
+      "to": "handle",
+      "on": "error"
+    }
+  ]
+}

@@ -1,5 +1,34 @@
 const english = window.pultFlows?.language === "en";
 const messages = {
+  Параллельно: "Parallel",
+  "Выход ошибки": "Error output",
+  "Вход следующего блока получит объект ошибки с причиной и номером попытки.":
+    "The next block receives an error object with the cause and attempt number.",
+  Ветка: "Branch",
+  "Добавить ветку": "Add branch",
+  "Удалить ветку": "Remove branch",
+  Ждать: "Wait for",
+  "Все ветки": "All branches",
+  "Первый результат": "First result",
+  "Первый успех": "First success",
+  "При ошибке ветки": "On branch failure",
+  "На выход ошибки": "Route to error output",
+  "Вернуть результат ветки": "Return branch result",
+  "Каждая ветка получает один и тот же вход. Результаты идут в порядке веток.":
+    "Each branch receives the same input. Results follow branch order.",
+  "Первый завершившийся подпоток определяет результат, даже если завершился ошибкой.":
+    "The first branch to finish determines the result, including a failure.",
+  "Первый успешный подпоток даёт результат. Если все ветки упадут, причины попадут на выход ошибки.":
+    "The first successful branch supplies the result. If all branches fail, their errors reach the error output.",
+  "Ошибка направляется на выход ошибки блока.":
+    "A branch failure is routed to the block’s error output.",
+  "Каждая ветка возвращает {ok: true, value} или {ok: false, error}.":
+    "Each branch returns {ok: true, value} or {ok: false, error}.",
+  "Сохраните другой поток, чтобы добавить его как ветку.":
+    "Save another workflow to add it as a branch.",
+  "Нет в библиотеке": "Missing from library",
+  Отменён: "Cancelled",
+
   Старт: "Start",
   Результат: "Result",
   Передача: "Pass through",
@@ -123,6 +152,7 @@ const paths = {
   constant: "M7 4H4v16h3m10-16h3v16h-3M9 10h6m-6 4h6",
   pick: "M4 5h16M4 12h8m-8 7h8m5-10 3 3-3 3",
   condition: "M5 20v-7a5 5 0 0 1 5-5h8m-4-4 4 4-4 4M5 14c0 3 2 4 5 4h8",
+  parallel: "M4 12h4m0 0V5h8m-3-3 3 3-3 3M8 12v7h8m-3-3 3 3-3 3",
   loop: "M3 10a8 8 0 0 1 13-4l4 3m0-6v6h-6M21 14a8 8 0 0 1-13 4l-4-3m0 6v-6h6",
   fail: "M12 3 2 20h20zM12 9v4m0 3v.1",
   flow: "M3 4h6v6H3zM15 14h6v6h-6zM6 10v7h9",
@@ -162,6 +192,7 @@ const kinds = {
   pick: t("Поле"),
   condition: t("Условие"),
   loop: t("Цикл"),
+  parallel: t("Параллельно"),
   fail: t("Ошибка"),
   flow: t("Подпоток"),
   model: t("Модель"),
@@ -174,6 +205,7 @@ const defaults = {
   pick: { path: "value" },
   condition: { path: "value", op: "exists" },
   loop: { limit: 3 },
+  parallel: { branches: [], wait: "all", onBranchError: "fail" },
   fail: { message: t("Проверка завершилась ошибкой") },
   model: { model: "", prompt: "" },
   flow: { flowId: "" },
@@ -298,6 +330,7 @@ function fit() {
   };
   view();
 }
+const portY = (n, side) => n.y + (side === "error" ? 61 : 38);
 function wires() {
   const svg = $("wires");
   svg.replaceChildren();
@@ -313,7 +346,7 @@ function wires() {
       b = graph.nodes.find((n) => n.id === e.to);
     if (!a || !b) continue;
     const x = a.x + 168,
-      y = a.y + 38,
+      y = portY(a, e.on),
       xx = b.x,
       yy = b.y + 38,
       k = Math.max(45, Math.abs(xx - x) * 0.42);
@@ -360,10 +393,11 @@ function connect(to) {
     choose(to);
     return;
   }
-  const a = graph.nodes.find((n) => n.id === pending),
+  const a = graph.nodes.find((n) => n.id === pending.id),
     b = graph.nodes.find((n) => n.id === to),
     e = link(a, b);
-  if (a.kind === "condition" || a.kind === "loop")
+  if (pending.side === "error") e.on = "error";
+  else if (a.kind === "condition" || a.kind === "loop")
     e.on = graph.edges.some((v) => v.from === a.id && v.on === "true")
       ? "false"
       : "true";
@@ -405,21 +439,39 @@ function draw() {
       el("b", "", n.label),
       el("small", "", n.inputType + " → " + n.outputType),
     );
+    if (n.kind === "parallel") {
+      const mode = waitLabels[n.config.wait || "all"];
+      caption.append(
+        el(
+          "small",
+          "parallel-summary",
+          String(n.config.branches?.length ?? 0) +
+            " · " +
+            (mode || n.config.wait),
+        ),
+      );
+    }
     box.append(glyph(n.kind), caption);
     const sockets =
       n.kind === "end" ? ["in"] : n.kind === "start" ? ["out"] : ["in", "out"];
+    sockets.push("error");
     for (const side of sockets) {
       const s = button(
         "",
-        () => (side === "in" ? connect(n.id) : startLink(n.id)),
+        () => (side === "in" ? connect(n.id) : startLink(n.id, side)),
         "socket " +
           side +
-          (pending === n.id && side === "out" ? " pending" : ""),
+          (pending?.id === n.id && side === pending.side ? " pending" : ""),
       );
-      s.title = (side === "in" ? t("Вход") : t("Выход")) + " · " + n.label;
+      s.title =
+        { in: t("Вход"), out: t("Выход"), error: t("Выход ошибки") }[side] +
+        " · " +
+        n.label;
+      s.setAttribute("aria-label", s.title);
+      if (side === "error") s.append(icon("fail"));
       s.onpointerdown = (e) => {
         e.stopPropagation();
-        if (side === "out") {
+        if (side !== "in") {
           let guide;
           drag(
             e,
@@ -429,7 +481,10 @@ function draw() {
                   "http://www.w3.org/2000/svg",
                   "path",
                 );
-                guide.setAttribute("class", "wire active");
+                guide.setAttribute(
+                  "class",
+                  side === "error" ? "wire route-error" : "wire active",
+                );
                 $("wires").append(guide);
               }
               const p = pos({
@@ -437,7 +492,7 @@ function draw() {
                 clientY: e.clientY + dy,
               });
               const x = n.x + 168,
-                y = n.y + 38;
+                y = portY(n, side);
               guide.setAttribute(
                 "d",
                 `M ${x} ${y} C ${x + 48} ${y} ${p.x - 48} ${p.y} ${p.x} ${p.y}`,
@@ -450,7 +505,7 @@ function draw() {
                   .elementFromPoint(up.clientX, up.clientY)
                   ?.closest(".socket.in");
                 if (target) {
-                  pending = n.id;
+                  pending = { id: n.id, side };
                   connect(target.dataset.id);
                 }
               }
@@ -495,8 +550,8 @@ function draw() {
   wires();
   view();
 }
-function startLink(id) {
-  pending = pending === id ? null : id;
+function startLink(id, side) {
+  pending = pending?.id === id && pending.side === side ? null : { id, side };
   draw();
   if (pending) info(t("Выберите вход блока"));
 }
@@ -581,6 +636,115 @@ const clearInvalid = () => {
   invalid.clear();
 };
 const json = (v) => JSON.stringify(v ?? null, null, 2);
+const waitLabels = {
+  all: t("Все ветки"),
+  first: t("Первый результат"),
+  firstSuccess: t("Первый успех"),
+};
+function parallelFields(root, config) {
+  const flows = library.filter((g) => g.id !== graph.id);
+  const choices = flows.map((g) => [g.id, g.name]);
+  const branches = Array.isArray(config.branches) ? config.branches : [];
+  const repaint = () => {
+    changed();
+    draw();
+    inspect();
+  };
+  branches.forEach((id, index) => {
+    const row = el("div", "branch-row");
+    root.append(row);
+    const options = [["", t("Выберите поток")], ...choices];
+    if (id && !flows.some((g) => g.id === id))
+      options.push([id, t("Нет в библиотеке") + " · " + id]);
+    field(
+      row,
+      t("Ветка") + " " + (index + 1),
+      id,
+      (v) => {
+        config.branches[index] = v;
+        draw();
+      },
+      { options },
+    );
+    const rm = button(
+      "",
+      () => {
+        branches.splice(index, 1);
+        repaint();
+      },
+      "btn-ghost",
+    );
+    rm.append(icon("minus"));
+    rm.title = t("Удалить ветку") + " " + (index + 1);
+    rm.setAttribute("aria-label", rm.title);
+    row.append(rm);
+  });
+  const addBranch = button(t("Добавить ветку"), () => {
+    config.branches = [...branches, flows[0].id];
+    repaint();
+  });
+  addBranch.prepend(icon("plus"));
+  addBranch.disabled = !flows.length;
+  root.append(addBranch);
+  if (!flows.length)
+    root.append(
+      el(
+        "p",
+        "muted",
+        t("Сохраните другой поток, чтобы добавить его как ветку."),
+      ),
+    );
+  const wait = config.wait || "all";
+  field(
+    root,
+    t("Ждать"),
+    wait,
+    (v) => {
+      config.wait = v;
+      draw();
+      inspect();
+    },
+    { options: Object.entries(waitLabels) },
+  );
+  const mode = config.onBranchError || "fail";
+  const policy = field(
+    root,
+    t("При ошибке ветки"),
+    mode,
+    (v) => {
+      config.onBranchError = v;
+      inspect();
+    },
+    {
+      options: [
+        ["fail", t("На выход ошибки")],
+        ["continue", t("Вернуть результат ветки")],
+      ],
+    },
+  );
+  policy.disabled = wait === "firstSuccess";
+  const hints = {
+    all: t(
+      "Каждая ветка получает один и тот же вход. Результаты идут в порядке веток.",
+    ),
+    first: t(
+      "Первый завершившийся подпоток определяет результат, даже если завершился ошибкой.",
+    ),
+    firstSuccess: t(
+      "Первый успешный подпоток даёт результат. Если все ветки упадут, причины попадут на выход ошибки.",
+    ),
+  };
+  const details = [hints[wait]];
+  if (!policy.disabled)
+    details.push(
+      mode === "fail"
+        ? t("Ошибка направляется на выход ошибки блока.")
+        : t(
+            "Каждая ветка возвращает {ok: true, value} или {ok: false, error}.",
+          ),
+    );
+  root.append(el("p", "muted", details.join(" ")));
+}
 function inspect() {
   const side = $("inspector");
   side.replaceChildren();
@@ -609,6 +773,7 @@ function inspect() {
     const c = n.config;
     const cfg = (key, title, opts = {}) =>
       f(title, opts.json ? json(c[key]) : c[key], (v) => (c[key] = v), opts);
+    if (n.kind === "parallel") parallelFields(side, c);
     if (n.kind === "constant")
       cfg("value", t("Значение JSON"), { json: true, multi: 3 });
     if (["pick", "condition"].includes(n.kind)) cfg("path", t("Путь к полю"));
@@ -665,7 +830,14 @@ function inspect() {
     );
   } else if (e) {
     side.append(el("h2", "", t("Переход")));
-    const nodes = graph.nodes.map((n) => [n.id, n.label]);
+    const sourceRoutes = () => {
+      const kind = graph.nodes.find((n) => n.id === e.from)?.kind;
+      return kind === "end"
+        ? ["error"]
+        : ["condition", "loop"].includes(kind)
+          ? outcomes
+          : ["success", "error"];
+    };
     for (const [k, title] of [
       ["from", t("Из блока")],
       ["to", t("В блок")],
@@ -675,9 +847,16 @@ function inspect() {
         e[k],
         (v) => {
           e[k] = v;
+          if (k === "from" && !sourceRoutes().includes(e.on))
+            e.on = sourceRoutes()[0];
           wires();
+          if (k === "from") inspect();
         },
-        { options: nodes },
+        {
+          options: graph.nodes
+            .filter((n) => k === "from" || n.kind !== "start")
+            .map((n) => [n.id, n.label]),
+        },
       );
     f(t("Метка"), e.label, (v) => {
       e.label = v;
@@ -689,9 +868,20 @@ function inspect() {
       (v) => {
         e.on = v;
         wires();
+        inspect();
       },
-      { options: outcomes },
+      { options: sourceRoutes() },
     );
+    if (e.on === "error")
+      side.append(
+        el(
+          "p",
+          "muted",
+          t(
+            "Вход следующего блока получит объект ошибки с причиной и номером попытки.",
+          ),
+        ),
+      );
     f(
       t("Включён"),
       e.enabled !== false ? t("да") : t("нет"),
@@ -962,6 +1152,7 @@ const statusNames = {
   queued: t("В очереди"),
   traversed: t("Переход"),
   interrupted: t("Прерван"),
+  cancelled: t("Отменён"),
 };
 function showRun(data) {
   const events = Array.isArray(data.events) ? data.events : [],
@@ -981,6 +1172,15 @@ function showRun(data) {
     const name = (id) => owner?.nodes.find((n) => n.id === id)?.label || id;
     const details = [
       ev.time,
+      Number.isInteger(ev.branchIndex)
+        ? t("Ветка") +
+          " " +
+          (ev.branchIndex + 1) +
+          " · " +
+          (ev.branchLabel ||
+            flows.get(ev.branchFlowId)?.name ||
+            ev.branchFlowId)
+        : "",
       ev.depth ? "↳ " + (owner?.name || ev.flowId) : "",
       ev.nodeLabel || name(ev.nodeId),
       ev.edgeLabel ||

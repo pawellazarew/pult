@@ -758,3 +758,80 @@ it('редактор флоу связывает ответ модели с хо
     await h.close()
   }
 })
+
+it('редактор флоу запускает параллельные ветки и передаёт ошибку через отдельный выход', async () => {
+  const h = await launch({ name: 'workflow-parallel' })
+  try {
+    await h.win.locator('.app[data-conn="up"]').waitFor()
+    const [editor] = await Promise.all([
+      h.app.waitForEvent('window'),
+      h.win.getByTestId('open-flows').click(),
+    ])
+    const block = (id: string, kind: string, x: number, config: Record<string, unknown> = {}) =>
+      ({ id, label: id, kind, x, y: 0, inputType: 'any', outputType: 'any', config })
+    const child = (id: string, succeeds: boolean) => ({
+      id, name: id,
+      nodes: [block('input', 'start', 0), succeeds ? block('value', 'constant', 250, { value: id }) : block('value', 'fail', 250, { message: 'fixture failure' })],
+      edges: [{ id: 'next', from: 'input', to: 'value', on: 'success' }],
+    })
+    const parent = {
+      id: 'parent', name: 'parent',
+      nodes: [block('launch', 'start', 0), block('recover', 'constant', 550, { value: 'handled' })],
+      edges: [],
+    }
+    await editor.evaluate(async graphs => {
+      const bridge = (window as unknown as { pultFlows: { request(method: string, route: string, body: unknown): Promise<unknown> } }).pultFlows
+      for (const graph of graphs) await bridge.request('PUT', '/api/library', graph)
+    }, [child('alpha', true), child('beta', true), child('broken', false), parent])
+    await editor.reload()
+    await editor.locator('#library').selectOption('parent')
+    await editor.locator('#kinds').getByRole('button', { name: 'Параллельно' }).click()
+    const add = editor.getByRole('button', { name: 'Добавить ветку' })
+    for (const [index, name] of ['alpha', 'beta'].entries()) {
+      await add.click()
+      await editor.getByLabel('Ветка ' + (index + 1)).selectOption(name)
+    }
+    const parallel = editor.getByRole('group', { name: 'Параллельно', exact: true })
+    await editor.getByRole('group', { name: 'launch' }).locator('.socket.out').first().click()
+    await parallel.locator('.socket.in').click()
+    await parallel.locator('.socket.error').click()
+    await editor.getByRole('group', { name: 'recover' }).locator('.socket.in').click()
+    assert.equal(await editor.getByLabel('Исход').inputValue(), 'error')
+    async function run(): Promise<unknown> {
+      const runs = path.join(h.home, 'flows', 'runs')
+      const before = new Set(readdirSync(runs))
+      await editor.getByTestId('flow-run').click()
+      let result: { status: string; error?: string; output?: unknown } | undefined
+      assert.ok(await waitFor(async () => {
+        const fresh = readdirSync(runs).find(f => f.endsWith('.json') && !before.has(f))
+        if (!fresh) return false
+        result = JSON.parse(readFileSync(path.join(runs, fresh), 'utf8'))
+        return result?.status !== 'running'
+      }))
+      assert.equal(result?.status, 'succeeded', result?.error)
+      await editor.getByTestId('flow-run-status').filter({ hasText: 'Готово' }).waitFor()
+      return result?.output
+    }
+    assert.deepEqual(await run(), ['alpha', 'beta'])
+    await parallel.press('Enter')
+    await editor.getByLabel('Ждать').selectOption('first')
+    assert.ok(['alpha', 'beta'].includes(String(await run())))
+    await editor.getByLabel('Ждать').selectOption('all')
+    await editor.getByLabel('Ветка 2').selectOption('broken')
+    assert.equal(await run(), 'handled')
+    assert.match(await editor.locator('#log').innerText(), /fixture failure/)
+
+    const target = path.join(h.home, 'export.json')
+    await h.app.evaluate(({ session }, dest) => {
+      session.defaultSession.once('will-download', (_event, item) => item.setSavePath(dest))
+    }, target)
+    await editor.getByRole('button', { name: 'Экспорт' }).click()
+    assert.ok(await waitFor(async () => existsSync(target)), 'Экспорт не создал JSON-файл')
+    const saved = JSON.parse(readFileSync(target, 'utf8'))
+    assert.ok(saved.edges.some((e: { on: string; to: string }) => e.on === 'error' && e.to === 'recover'))
+    assert.deepEqual(saved.nodes.find((n: { kind: string }) => n.kind === 'parallel').config.branches, ['alpha', 'broken'])
+    await editor.close()
+  } finally {
+    await h.close()
+  }
+})

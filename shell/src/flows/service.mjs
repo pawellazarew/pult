@@ -38,15 +38,38 @@ export function createFlowService(home, call) {
       structured ? `Return a single JSON value of type ${type}, without Markdown.` : '',
       JSON.stringify(input),
     ].filter(Boolean).join('\n\n')
+    context.signal?.throwIfAborted()
     const started = await call('agent.prompt', { name, text })
     if (typeof started?.turnId !== 'string' || !started.turnId) throw Error(`${name}: демон не вернул ID хода`)
     const turnId = started.turnId
-    onEvent({time:new Date().toISOString(), flowId:context.flowId, nodeId:context.nodeId,
-      attempt:context.attempt, depth:context.depth, status:'running', session:name, turnId,
-      message:`Сессия ${name}, ход ${turnId}`})
-    // agent.wait follows the session, including turns started outside this workflow.
-    // The daemon rejects a prompt on a busy session. Verify the outcome after the wait too.
-    const reply = await call('agent.wait', { name, until:['idle','done'], timeoutMs:600000 })
+    const {signal, branchIndex, branchFlowId, branchLabel, branchPath} = context
+    const turn = {flowId:context.flowId, nodeId:context.nodeId, attempt:context.attempt,
+      depth:context.depth, session:name, turnId, branchIndex, branchFlowId, branchLabel, branchPath}
+    const log = (status, message) => onEvent({...turn,time:new Date().toISOString(),status,message})
+    let cancelWait
+    const cancelled = new Promise((_, reject) => { cancelWait = () => reject(signal.reason) })
+    let reply
+    try {
+      // A branch can lose its race while agent.prompt is still accepting the turn.
+      signal?.throwIfAborted()
+      signal?.addEventListener('abort',cancelWait,{once:true})
+      log('running', `Сессия ${name}, ход ${turnId}`)
+      // agent.wait follows the session; verify its completion ID below.
+      reply = await Promise.race([call('agent.wait',{name,until:['idle','done'],timeoutMs:600000}),cancelled])
+      signal?.throwIfAborted()
+    } catch (error) {
+      if (signal?.aborted) {
+        try {
+          const stopped = await call('agent.stop',{name,turnId})
+          log('cancelled', stopped?.stopped ? 'Ход модели остановлен' : 'Ход уже завершён или сменился')
+        } catch (stopError) {
+          log('cancelled', `Не удалось подтвердить остановку хода ${turnId}: ${stopError.message}`)
+        }
+      }
+      throw error
+    } finally {
+      signal?.removeEventListener('abort',cancelWait)
+    }
     if (reply.reason === 'timeout') throw Error(`${name}: истекло время ожидания хода ${turnId} (${reply.status})`)
     if (reply.turnId !== turnId) throw Error(`${name}: ожидали ход ${turnId}, получен ${reply.turnId ?? 'ответ без ID'}`)
     if (reply.ok !== true || reply.errorCode || !['idle', 'done'].includes(reply.status)) {

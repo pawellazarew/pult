@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
 export const types = ['any', 'string', 'number', 'boolean', 'object', 'array', 'null'];
-export const kinds = ['start', 'end', 'pass', 'constant', 'pick', 'condition', 'loop', 'fail', 'flow', 'model'];
+export const kinds = ['start', 'end', 'pass', 'constant', 'pick', 'condition', 'loop', 'fail', 'flow', 'model', 'parallel'];
 const routes = ['success', 'error', 'true', 'false'];
 const operators = ['equals', 'contains', 'exists', 'gt'];
 
@@ -41,6 +41,13 @@ export function validateFlow(graph) {
     integer(c.retries, 0, 10, n.id + ' retries');
     integer(c.delayMs, 0, 60000, n.id + ' retry delay');
     if (n.kind === 'loop') integer(c.limit, 1, 1000, n.id + ' loop limit');
+    if (n.kind === 'parallel') {
+      if (!Array.isArray(c.branches) || !c.branches.length || c.branches.some(id => typeof id !== 'string' || !id)) {
+        throw new Error(`${n.id}: parallel requires a list of child workflow IDs`);
+      }
+      if (!['all', 'first', 'firstSuccess'].includes(c.wait ?? 'all')) throw new Error(`${n.id}: unknown parallel wait mode`);
+      if (!['fail', 'continue'].includes(c.onBranchError ?? 'fail')) throw new Error(`${n.id}: unknown branch error policy`);
+    }
     if (n.kind === 'condition') checkPredicate(c, n.id);
   }
   for (const edge of graph.edges) {
@@ -52,7 +59,7 @@ export function validateFlow(graph) {
     if (edge.path != null && typeof edge.path !== 'string') throw new Error(`${edge.id}: expected a text path`);
     if (edge.priority != null && !Number.isFinite(edge.priority)) throw new Error(`${edge.id}: expected numeric priority`);
     if (edge.enabled === false) continue;
-    if (from.kind === 'end' || to.kind === 'start') throw new Error(`${edge.id}: invalid start/end connection`);
+    if ((from.kind === 'end' && on !== 'error') || to.kind === 'start') throw new Error(`${edge.id}: invalid start/end connection`);
     if (['true','false'].includes(on) && !['condition','loop'].includes(from.kind)) throw new Error(`${edge.id}: block has no ${on} route`);
     const output = on === 'error' ? 'object' : from.outputType ?? 'any';
     const input = to.inputType ?? 'any';
@@ -91,10 +98,48 @@ function requireType(value, type = 'any', port) {
 export async function runFlow(graph, input, options = {}) {
   const library = indexed(options.flows ?? [], 'workflow');
   let steps = 0;
-  async function execute(flow, initial, ancestors) {
+  async function executeParallel(config, value, ancestors, parentSignal, parentBranch) {
+    const stop = new AbortController();
+    const signal = parentSignal ? AbortSignal.any([parentSignal, stop.signal]) : stop.signal;
+    const wait = config.wait ?? 'all';
+    const tolerate = wait !== 'firstSuccess' && config.onBranchError === 'continue';
+    const branches = config.branches.map(async (id, index) => {
+      try {
+        const child = library.get(id);
+        if (!child) throw new Error(`Unknown workflow ${id}`);
+        const branch = {branchIndex: index, branchFlowId: id, branchLabel: child.name || id,
+          branchPath: [...(parentBranch?.branchPath ?? []), index]};
+        const result = await execute(child, structuredClone(value), ancestors, signal, branch);
+        return tolerate ? {ok: true, value: result} : result;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!tolerate) throw error;
+        return {ok: false, error: error instanceof Error ? error.message : String(error)};
+      }
+    });
+    try {
+      if (wait === 'first') return await Promise.race(branches);
+      if (wait === 'firstSuccess') {
+        try {
+          return await Promise.any(branches);
+        } catch (error) {
+          signal.throwIfAborted();
+          throw new Error('All parallel branches failed: ' + error.errors.map((e, index) =>
+            `[${index + 1}] ${config.branches[index]}: ${e.message ?? e}`).join('; '));
+        }
+      }
+      return await Promise.all(branches);
+    } finally {
+      stop.abort(new DOMException('Parallel branch cancelled', 'AbortError'));
+      // Finish cancellation and flush its journal before the parent advances or retries.
+      await Promise.allSettled(branches);
+    }
+  }
+
+  async function execute(flow, initial, ancestors, signal, branch) {
     validateFlow(flow);
     if (ancestors.includes(flow.id) || ancestors.length > 32) throw new Error(`Recursive or excessively nested workflow: ${flow.id}`);
-    const emit = event => options.onEvent?.({ time: new Date().toISOString(), flowId: flow.id, depth: ancestors.length, ...event });
+    const emit = event => options.onEvent?.({ time: new Date().toISOString(), flowId: flow.id, depth: ancestors.length, ...branch, ...event });
     const nodes = indexed(flow.nodes, 'node');
     const outgoing = new Map();
     for (const edge of flow.edges.filter(e => e.enabled !== false).sort((a,b) => (a.priority ?? 0) - (b.priority ?? 0))) {
@@ -105,85 +150,96 @@ export async function runFlow(graph, input, options = {}) {
     const pending = [{ node: start, value: initial, loops: new Map() }];
     const results = [];
 
-    while (pending.length) {
-      options.signal?.throwIfAborted();
-      const { node, value, loops } = pending.pop();
-      const c = node.config ?? {};
-      if (++steps > 4096) {
-        await emit({nodeId: node.id, status: 'failed', message: 'Workflow exceeded 4096 steps'});
-        throw new Error(`${flow.id}/${node.id}: workflow exceeded 4096 steps`);
-      }
-      let route = 'success', output, failure;
-      for (let attempt = 1; attempt <= (c.retries ?? 0) + 1; attempt++) {
-        await emit({ nodeId: node.id, status: 'running', attempt });
-        try {
-          requireType(value, node.inputType, 'input');
-          output = value;
-          switch (node.kind) {
-            case 'constant': output = c.value; break;
-            case 'pick': output = lookup(value, c.path); break;
-            case 'condition': route = String(matches(value, c)); break;
-            case 'loop': {
-              const visit = (loops.get(node.id) ?? 0) + 1;
-              route = String(visit <= (c.limit ?? 1));
-              loops.set(node.id, route === 'true' ? visit : 0);
-              break;
+    let activeNode;
+    try {
+      while (pending.length) {
+        signal?.throwIfAborted();
+        const { node, value, loops } = pending.pop();
+        activeNode = node.id;
+        const c = node.config ?? {};
+        if (++steps > 4096) {
+          await emit({nodeId: node.id, status: 'failed', message: 'Workflow exceeded 4096 steps'});
+          throw new Error(`${flow.id}/${node.id}: workflow exceeded 4096 steps`);
+        }
+        let route = 'success', output, failure;
+        for (let attempt = 1; attempt <= (c.retries ?? 0) + 1; attempt++) {
+          await emit({ nodeId: node.id, status: 'running', attempt });
+          try {
+            signal?.throwIfAborted();
+            requireType(value, node.inputType, 'input');
+            output = value;
+            switch (node.kind) {
+              case 'constant': output = c.value; break;
+              case 'pick': output = lookup(value, c.path); break;
+              case 'condition': route = String(matches(value, c)); break;
+              case 'loop': {
+                const visit = (loops.get(node.id) ?? 0) + 1;
+                route = String(visit <= (c.limit ?? 1));
+                loops.set(node.id, route === 'true' ? visit : 0);
+                break;
+              }
+              case 'fail': throw new Error(c.message || 'Explicit failure');
+              case 'flow': {
+                const child = library.get(c.flowId);
+                if (!child) throw new Error(`Unknown workflow ${c.flowId}`);
+                output = await execute(child, value, [...ancestors, flow.id], signal, branch);
+                break;
+              }
+              case 'parallel':
+                output = await executeParallel(c, value, [...ancestors, flow.id], signal, branch);
+                break;
+              case 'model':
+                if (!options.model) throw new Error('No model provider configured');
+                output = await options.model(c, value, {signal, ...branch, flowId: flow.id, nodeId: node.id, depth: ancestors.length, outputType: node.outputType ?? 'any', attempt});
+                break;
             }
-            case 'fail': throw new Error(c.message || 'Explicit failure');
-            case 'flow': {
-              const child = library.get(c.flowId);
-              if (!child) throw new Error(`Unknown workflow ${c.flowId}`);
-              output = await execute(child, value, [...ancestors, flow.id]);
-              break;
+            signal?.throwIfAborted();
+            requireType(output, node.outputType, 'output');
+          } catch (error) {
+            signal?.throwIfAborted();
+            const message = error instanceof Error ? error.message : String(error);
+            if (attempt <= (c.retries ?? 0)) {
+              await emit({ nodeId: node.id, status: 'retrying', attempt, message });
+              if (c.delayMs) await sleep(c.delayMs, undefined, {signal});
+              continue;
             }
-            case 'model':
-              if (!options.model) throw new Error('No model provider configured');
-              output = await options.model(c, value, {signal: options.signal, flowId: flow.id, nodeId: node.id, depth: ancestors.length, outputType: node.outputType ?? 'any', attempt});
-              break;
+            failure = new Error(`${flow.id}/${node.id}: ${message}`, { cause: error });
+            output = { message, nodeId: node.id, flowId: flow.id, attempt };
+            route = 'error';
+            await emit({nodeId: node.id, status: 'failed', attempt, message});
+            break;
           }
-          options.signal?.throwIfAborted();
-          requireType(output, node.outputType, 'output');
-        } catch (error) {
-          options.signal?.throwIfAborted();
-          const message = error instanceof Error ? error.message : String(error);
-          if (attempt <= (c.retries ?? 0)) {
-            await emit({ nodeId: node.id, status: 'retrying', attempt, message });
-            if (c.delayMs) await sleep(c.delayMs, undefined, {signal: options.signal});
-            continue;
-          }
-          failure = new Error(`${flow.id}/${node.id}: ${message}`, { cause: error });
-          output = { message, nodeId: node.id, flowId: flow.id, attempt };
-          route = 'error';
-          await emit({nodeId: node.id, status: 'failed', attempt, message});
+          await emit({nodeId: node.id, status: 'succeeded', attempt});
           break;
         }
-        await emit({nodeId: node.id, status: 'succeeded', attempt});
-        break;
-      }
 
-      const edges = (outgoing.get(node.id) ?? []).filter(edge => {
-        const on = edge.on ?? 'success';
-        return (on === route || (route !== 'error' && on === 'success')) && (!edge.condition || matches(output, edge.condition));
-      });
-      if (!edges.length) {
-        if (failure) throw failure;
-        results.push(output);
-        continue;
-      }
-      const next = [];
-      for (const edge of edges) {
-        const forwarded = lookup(output, edge.path);
-        if (forwarded === undefined) {
-          const message = `Missing value at ${edge.path}`;
-          await emit({nodeId: node.id, edgeId: edge.id, status: 'failed', message});
-          throw new Error(`${flow.id}/${edge.id}: ${message}`);
+        const edges = (outgoing.get(node.id) ?? []).filter(edge => {
+          const on = edge.on ?? 'success';
+          return (on === route || (route !== 'error' && on === 'success')) && (!edge.condition || matches(output, edge.condition));
+        });
+        if (!edges.length) {
+          if (failure) throw failure;
+          results.push(output);
+          continue;
         }
-        await emit({nodeId: node.id, edgeId: edge.id, status: 'traversed'});
-        next.push({ node: nodes.get(edge.to), value: forwarded, loops: new Map(loops) });
+        const next = [];
+        for (const edge of edges) {
+          const forwarded = lookup(output, edge.path);
+          if (forwarded === undefined) {
+            const message = `Missing value at ${edge.path}`;
+            await emit({nodeId: node.id, edgeId: edge.id, status: 'failed', message});
+            throw new Error(`${flow.id}/${edge.id}: ${message}`);
+          }
+          await emit({nodeId: node.id, edgeId: edge.id, status: 'traversed'});
+          next.push({ node: nodes.get(edge.to), value: forwarded, loops: new Map(loops) });
+        }
+        pending.push(...next.reverse());
       }
-      pending.push(...next.reverse());
+    } catch (error) {
+      if (signal?.aborted && activeNode) await emit({nodeId: activeNode, status: 'cancelled', message: signal.reason?.message ?? 'Cancelled'});
+      throw error;
     }
     return results.length === 1 ? results[0] : results;
   }
-  return execute(graph, input, []);
+  return execute(graph, input, [], options.signal);
 }

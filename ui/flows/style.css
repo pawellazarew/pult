@@ -443,3 +443,47 @@ label.field {
   overflow-wrap: anywhere;
   line-height: 1.2;
 }
+.socket.error {
+  width: 17px;
+  height: 17px;
+  top: 52px;
+  right: -9px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--fail-edge);
+  border-radius: 5px;
+  color: var(--fail);
+  background: var(--panel);
+}
+.socket.error .ic {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+}
+.socket.error:hover,
+.socket.error.pending {
+  border-color: var(--fail);
+  background: var(--fail-soft);
+}
+.glyph[data-kind="parallel"] {
+  color: var(--accent);
+}
+.node small.parallel-summary {
+  margin-top: 2px;
+  font: 10px/1.2 var(--body);
+  color: var(--accent);
+}
+.branch-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+}
+.branch-row .field {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 6px;
+}
+#inspector .branch-row .btn {
+  margin: 0 0 6px;
+  padding: 0 5px;
+}
