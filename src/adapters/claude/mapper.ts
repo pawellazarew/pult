@@ -269,14 +269,35 @@ export function createClaudeMapper(opts: MapperOptions): ClaudeMapper {
           }
           return out
         }
+        if (subtype === 'task_started') {
+          const id = str(ev['task_id'])
+          if (id && ev['is_backgrounded'] === true) {
+            const toolUseId = str(ev['tool_use_id'])
+            const type = str(ev['task_type'])
+            const description = str(ev['description'])
+            out.drafts.push({ ...base, kind: 'background.task', data: {
+              id, status: 'running', ...(toolUseId && { toolUseId }), ...(type && { type }),
+              ...(description && { description: redactString(description) }),
+            } })
+          }
+          return out
+        }
         if (subtype === 'task_notification') {
           const id = str(ev['tool_use_id'])
           const status = str(ev['status'])
-          if (id && agentIds.has(id) && !finishedAgents.has(id) &&
-              (status === 'completed' || status === 'failed' || status === 'stopped')) {
+          const taskId = str(ev['task_id'])
+          const terminal = status === 'completed' || status === 'failed' || status === 'stopped'
+          if (taskId && terminal) {
+            const summary = str(ev['summary'])
+            out.drafts.push({ ...base, kind: 'background.task', data: {
+              id: taskId, status, ...(id && { toolUseId: id }),
+              ...(summary && { summary: redactString(summary) }),
+            } })
+          }
+          if (id && agentIds.has(id) && !finishedAgents.has(id) && terminal) {
             finishedAgents.add(id)
             out.drafts.push({ ...base, kind: 'agent.finished', data: {
-              toolUseId: id, isError: status !== 'completed', content: redact(stripBlobs(ev['summary'] ?? '')),
+              toolUseId: id, status, isError: status !== 'completed', content: redact(stripBlobs(ev['summary'] ?? '')),
             } })
           }
           out.signals.push({ kind: 'task_notification', status })
@@ -294,7 +315,7 @@ export function createClaudeMapper(opts: MapperOptions): ClaudeMapper {
         }
         // Жизненный цикл отдельной фоновой задачи: старт, ход, правка статуса. Список целиком
         // приходит в `background_tasks_changed`, текст субагента — через --forward-subagent-text.
-        if (subtype === 'task_started' || subtype === 'task_progress' || subtype === 'task_updated') return out
+        if (subtype === 'task_progress' || subtype === 'task_updated') return out
         // `status` и `thinking_tokens` в словарь не переводятся: они не меняют ни статус, ни
         // содержимое, а поток ими забит.
         if (subtype !== 'status' && subtype !== 'thinking_tokens') unknown(`system/${subtype ?? '?'}`)

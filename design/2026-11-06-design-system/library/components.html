@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Пульт · Библиотека компонентов</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="components.css">
+<script src="components.js" defer></script>
+</head>
+<body data-theme="light">
+<div class="layout">
+  <aside class="sidebar">
+    <a class="brand" href="#top"><span class="mark" aria-hidden="true">⌁</span>Пульт</a>
+    <nav aria-label="Разделы библиотеки">
+      <a href="#color">Цвет</a>
+      <a href="#type">Типографика</a>
+      <a href="#space">Расстояния</a>
+      <a href="#buttons">Кнопки</a>
+      <a href="#status">Статусы</a>
+      <a href="#composer">Поле ввода</a>
+      <a href="#inbox">Карточка Inbox</a>
+    </nav>
+    <a class="guide" href="../DESIGN-SYSTEM.md">Правила применения ↗</a>
+  </aside>
+
+  <main id="top">
+    <header class="page-head">
+      <h1>Библиотека компонентов</h1>
+      <div class="theme" role="group" aria-label="Тема доски">
+        <button type="button" aria-pressed="true" data-set-theme="light">Светлая</button>
+        <button type="button" aria-pressed="false" data-set-theme="dark">Тёмная</button>
+      </div>
+    </header>
+
+    <section id="color" aria-labelledby="color-title">
+      <h2 id="color-title">Цвет</h2>
+      <div class="swatches">
+        <div class="swatch" data-token="ground"><i></i><strong>Фон</strong><code></code></div>
+        <div class="swatch" data-token="panel"><i></i><strong>Панель</strong><code></code></div>
+        <div class="swatch" data-token="sidebar"><i></i><strong>Навигация</strong><code></code></div>
+        <div class="swatch" data-token="ink"><i></i><strong>Текст</strong><code></code></div>
+        <div class="swatch" data-token="accent"><i></i><strong>Акцент</strong><code></code></div>
+        <div class="swatch" data-token="wait"><i></i><strong>Ожидание</strong><code></code></div>
+        <div class="swatch" data-token="ok"><i></i><strong>Успех</strong><code></code></div>
+        <div class="swatch" data-token="fail"><i></i><strong>Ошибка</strong><code></code></div>
+      </div>
+    </section>
+
+    <div class="columns">
+      <section id="type" aria-labelledby="type-title">
+        <h2 id="type-title">Типографика</h2>
+        <div class="specimen type-list">
+          <div><code>24 · Geologica</code><span class="display">Что делаем?</span></div>
+          <div><code>16 · Onest</code><strong>Округление лимитов</strong></div>
+          <div><code>15 · Onest</code><span class="body-sample">Проверю изменения в проекте.</span></div>
+          <div><code>14 · Onest</code><span class="row-sample">Проверка интерфейса</span></div>
+          <div><code>12 · Onest</code><span class="meta">Обновлено только что</span></div>
+          <div><code>12 · JetBrains Mono</code><code class="code-sample">ui/src/Header.tsx</code></div>
+        </div>
+      </section>
+      <section id="space" aria-labelledby="space-title">
+        <h2 id="space-title">Расстояния</h2>
+        <div class="specimen space-list">
+          <div><code>4 px</code><i style="--size:4"></i></div>
+          <div><code>8 px</code><i style="--size:8"></i></div>
+          <div><code>12 px</code><i style="--size:12"></i></div>
+          <div><code>16 px</code><i style="--size:16"></i></div>
+          <div><code>24 px</code><i style="--size:24"></i></div>
+          <div><code>32 px</code><i style="--size:32"></i></div>
+        </div>
+      </section>
+    </div>
+
+    <section id="buttons" aria-labelledby="buttons-title">
+      <h2 id="buttons-title">Кнопки</h2>
+      <div class="specimen button-specimen" tabindex="0" role="region" aria-label="Матрица состояний кнопок">
+        <table>
+          <thead><tr><th scope="col">Вариант</th><th scope="col">Обычная</th><th scope="col">Наведение</th><th scope="col">Фокус</th><th scope="col">Недоступна</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Основная</th><td><span class="control primary">Отправить</span></td><td><span class="control primary sample-hover">Отправить</span></td><td><span class="control primary sample-focus">Отправить</span></td><td><span class="control primary sample-disabled">Отправить</span></td></tr>
+            <tr><th scope="row">Нейтральная</th><td><span class="control neutral">Отмена</span></td><td><span class="control neutral sample-hover">Отмена</span></td><td><span class="control neutral sample-focus">Отмена</span></td><td><span class="control neutral sample-disabled">Отмена</span></td></tr>
+            <tr><th scope="row">Команда панели</th><td><span class="control quiet">Файлы</span></td><td><span class="control quiet sample-hover">Файлы</span></td><td><span class="control quiet sample-focus">Файлы</span></td><td><span class="control quiet sample-disabled">Файлы</span></td></tr>
+            <tr><th scope="row">Остановка</th><td><span class="control danger"><i class="stop"></i>Стоп</span></td><td><span class="control danger sample-hover"><i class="stop"></i>Стоп</span></td><td><span class="control danger sample-focus"><i class="stop"></i>Стоп</span></td><td><span class="control danger sample-disabled"><i class="stop"></i>Стоп</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="status" aria-labelledby="status-title">
+      <h2 id="status-title">Статусы агента</h2>
+      <div class="specimen status-samples">
+        <span class="status running"><i class="dot"></i>Работает</span>
+        <span class="status waiting"><i class="dot"></i>Ждёт ответа</span>
+        <span class="status done"><b aria-hidden="true">✓</b>Готово</span>
+        <span class="status failed"><b aria-hidden="true">!</b>Ошибка</span>
+        <span class="status queued"><b aria-hidden="true">≡</b>В очереди</span>
+      </div>
+    </section>
+
+    <div class="columns examples">
+      <section id="composer" aria-labelledby="composer-title">
+        <h2 id="composer-title">Поле ввода</h2>
+        <div class="specimen stage">
+          <form class="composer">
+            <div class="composer-state">
+              <label class="sr-only" for="scenario">Состояние агента</label>
+              <select id="scenario">
+                <option value="idle">Агент свободен</option>
+                <option value="busy">Агент работает</option>
+              </select>
+            </div>
+            <label class="sr-only" for="message">Сообщение агенту</label>
+            <textarea id="message" placeholder="Напиши сообщение"></textarea>
+            <div class="composer-tools">
+              <span class="model">Codex <span>·</span> Спрашивать</span>
+              <button class="control primary" id="send" disabled>Отправить</button>
+            </div>
+          </form>
+          <p class="feedback" id="send-feedback" role="status"></p>
+        </div>
+      </section>
+
+      <section id="inbox" aria-labelledby="inbox-title">
+        <h2 id="inbox-title">Карточка Inbox</h2>
+        <div class="specimen stage">
+          <article class="request">
+            <header><strong>Команда в терминале</strong><span class="provider">Codex</span></header>
+            <p class="request-agent">Проверка интерфейса</p>
+            <pre><code>npm run ui:test</code></pre>
+            <p>Агент просит запустить тесты в папке проекта.</p>
+            <div class="decision">
+              <button class="control neutral" type="button" data-decision="Разрешено один раз">Разрешить один раз</button>
+              <button class="control neutral" type="button" data-decision="Запрос отклонён">Отказать</button>
+            </div>
+            <p class="feedback" id="decision-feedback" role="status"></p>
+          </article>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+</body>
+</html>

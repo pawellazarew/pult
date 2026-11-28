@@ -83,6 +83,8 @@ function fontsPlugin(faces) {
         const cssPath = join(OUT, 'app.css')
         const body = readFileSync(cssPath, 'utf8')
         if (!body.startsWith('@font-face')) writeFileSync(cssPath, faces + body)
+        cpSync(join(UI, 'flows'), join(OUT, 'flows'), {recursive:true})
+        copyFileSync(join(ROOT, 'design/2026-11-06-design-system/tokens.css'), join(OUT, 'flows/design-tokens.css'))
         copyFileSync(join(UI, 'index.html'), join(OUT, 'index.html'))
         if (WATCH) process.stdout.write(`build-ui: ${new Date().toLocaleTimeString()} собрано\n`)
       })
@@ -91,7 +93,7 @@ function fontsPlugin(faces) {
 }
 
 const appOptions = (faces) => ({
-  entryPoints: { app: join(UI, 'src', 'main.tsx') },
+  entryPoints: { app: join(UI, 'src', 'main.tsx'), 'flows/appearance': join(UI, 'src', 'flowAppearance.ts') },
   outdir: OUT,
   bundle: true,
   format: 'esm',

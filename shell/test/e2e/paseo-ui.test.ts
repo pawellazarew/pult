@@ -101,6 +101,7 @@ describe('accepted workspace: modes, general conversations and subagent history'
     const row = h.win.locator('[data-testid="agent-row"][data-agent="parent"]')
     // Свежий субагент: прошлый тест остановил родителя, и его субагенты уже «прерваны».
     await emit('agent.spawned', { toolUseId: 'dot-child', subagentType: 'dot_check', description: 'Проверяет точку' })
+    await h.win.getByTestId('subagent').filter({ hasText: 'dot_check' }).waitFor()
     await h.win.getByTestId('subagents-open').click()
     await h.win.getByTestId('subagent-open').filter({ hasText: 'dot_check' }).click()
     const tab = h.win.locator('[data-testid="subagent-tab"]').filter({ hasText: 'dot_check' })
@@ -125,6 +126,45 @@ describe('accepted workspace: modes, general conversations and subagent history'
     assert.ok(await waitFor(async () => await dotState(row) === 'failed'), 'failed row')
     assert.equal(await look(tab), await look(row))
     await h.screen('status-dot-failed')
+    await h.win.getByTestId('subagent-return').click()
+  })
+
+  it('opens background work beside subagents and restores its reported failure from history', async () => {
+    const c = await h.client()
+    const sessions = async () => (await c.request('agent.list') as {sessions: {name: string}[]}).sessions.map(s => s.name).sort()
+    const before = await sessions()
+    const emit = (kind: string, data: Record<string, unknown>) =>
+      c.request('events.emit', { sessionId: 'parent', provider: 'claude', kind, data })
+    const task = { id: 'bg-build', type: 'local_bash', description: 'Проверить сборку' }
+    const open = async () => {
+      await h.win.getByTestId('subagent').filter({ hasText: task.description }).waitFor()
+      await h.win.getByTestId('subagents-open').click()
+      const entry = h.win.getByTestId('subagent-open').filter({ hasText: task.description })
+      await entry.waitFor()
+      assert.equal(await entry.count(), 1)
+      await entry.click()
+      await h.win.getByTestId('subagent-view').waitFor()
+    }
+    await h.win.getByTestId('composer').fill('Вернуться к сборке')
+    await emit('background.changed', { count: 1, tasks: [task] })
+    await emit('background.task', { ...task, status: 'running', toolUseId: 'build-tool' })
+    await open()
+    assert.equal(await h.win.getByTestId('composer').isVisible(), false)
+    assert.match(await h.win.getByTestId('subagent-view').innerText(), /Работает/)
+    await emit('background.changed', { count: 0, tasks: [] })
+    const summary = 'Сборка завершилась с кодом 2'
+    await emit('background.task', { ...task, status: 'failed', summary })
+    const result = h.win.getByTestId('background-result')
+    await result.waitFor()
+    assert.ok((await result.innerText()).includes(summary))
+    assert.match(await h.win.getByTestId('subagent-view').innerText(), /Ошибка/)
+    await h.win.getByTestId('subagent-return').click()
+    assert.equal(await h.win.getByTestId('composer').inputValue(), 'Вернуться к сборке')
+    await h.reopen()
+    await h.win.locator('[data-testid="agent-row"][data-agent="parent"]').click()
+    await open()
+    assert.ok((await h.win.getByTestId('background-result').innerText()).includes(summary))
+    assert.deepEqual(await sessions(), before)
     await h.win.getByTestId('subagent-return').click()
   })
 

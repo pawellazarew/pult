@@ -4,7 +4,7 @@ import { getLanguage, t } from '../lib/i18n.js'
 import { ProviderIcon } from './ProviderIcon.js'
 import { StatusDot } from './StatusDot.js'
 import type { DotState } from './StatusDot.js'
-import { archiveFinished, parseSubagentKeys, subagentViews, visibleSubagents } from '../model/subagents.js'
+import { archiveFinished, currentSubagentKey, parseSubagentKeys, subagentViews, visibleSubagents } from '../model/subagents.js'
 import type { SubagentView } from '../model/subagents.js'
 // Центр окна: разговор с выбранным агентом (docs/12 §3 п.2). Вся логика ленты — в model/conversation.ts;
 // здесь только отрисовка, прокрутка «прилипает» к низу, пока человек сам не отлистал вверх.
@@ -202,7 +202,7 @@ export function Conversation(p: ConversationProps): ReactElement {
     })
   }, [])
   const foldState = useMemo<FoldState>(() => ({ open: folds, set: setFold }), [folds, setFold])
-  const views = subagentViews(p.items)
+  const views = useMemo(() => subagentViews(p.items), [p.items])
   const stateKey = `pult.subagents.${agent.name}`
   const readKeys = (suffix: string): string[] => { try { return parseSubagentKeys(window.localStorage.getItem(`${stateKey}.${suffix}`)) } catch { return [] } }
   const [childTabs, setChildTabs] = useState<string[]>(() => readKeys('tabs'))
@@ -213,8 +213,19 @@ export function Conversation(p: ConversationProps): ReactElement {
   const closeChildrenMenu = useCallback(() => setChildrenMenu(null), [])
   const parentScroll = useRef(0)
   const childPositions = useRef(new Map<string, number>())
+  useEffect(() => {
+    // Merge aliases once a snapshot task is linked to its provider's original card.
+    const canonical = (key: string): string => currentSubagentKey(views, key)
+    const tabs = [...new Set(childTabs.map(canonical))]
+    if (tabs.length !== childTabs.length || tabs.some((key, i) => key !== childTabs[i])) setChildTabs(tabs)
+    if (activeChild && canonical(activeChild) !== activeChild) setActiveChild(canonical(activeChild))
+    const original = [...hiddenChildren]
+    const hidden = original.map(canonical)
+    if (hidden.some((key, i) => key !== original[i])) setHiddenChildren(new Set(hidden))
+  }, [views, childTabs, activeChild, hiddenChildren])
   const child = views.find((view) => view.key === activeChild)
   const visibleChildren = visibleSubagents(views, hiddenChildren)
+  const hasBackground = views.some(({ item }) => item.background)
   useEffect(() => { try { window.localStorage.setItem(`${stateKey}.tabs`, JSON.stringify(childTabs)); window.localStorage.setItem(`${stateKey}.hidden`, JSON.stringify([...hiddenChildren])) } catch { /* optional view preferences */ } }, [childTabs, hiddenChildren, stateKey])
   const openChild = (key: string): void => {
     if (!activeChild) parentScroll.current = feed.current?.scrollTop ?? 0
@@ -350,14 +361,14 @@ export function Conversation(p: ConversationProps): ReactElement {
         <ConversationMenu agent={agent} extras={p.menuExtras} menu={p.menu} busy={sv.busy} onRemove={p.onRemove} />
       </header>
 
-      {childTabs.length > 0 && <div className="subagent-tabs" role="tablist" aria-label={t('Родитель и субагенты')} data-testid="subagent-tabs">
+      {childTabs.length > 0 && <div className="subagent-tabs" role="tablist" aria-label={hasBackground ? t('Беседа и задачи') : t('Родитель и субагенты')} data-testid="subagent-tabs">
         <button type="button" role="tab" aria-selected={activeChild === null} onClick={() => { setActiveChild(null); requestAnimationFrame(() => { if (feed.current) feed.current.scrollTop = parentScroll.current }) }} data-testid="subagent-parent-tab">{agentLabel(agent)}</button>
         {childTabs.map((key) => { const view = views.find((v) => v.key === key); return <div key={key} className={`subagent-tab${activeChild === key ? ' active' : ''}`}>
-          <button type="button" role="tab" aria-selected={activeChild === key} onClick={() => openChild(key)} data-testid="subagent-tab" data-child={key}><ProviderIcon provider={agent.provider} /><StatusDot state={view ? itemDotState(view.item.state) : 'idle'} label={view ? itemStateLabel(view.item.state) : t('Остановлен')} testId="subagent-tab-state" />{view?.item.subagentType ?? view?.item.description ?? t('Субагент')}</button>
-          <button type="button" className="subagent-tab-close" aria-label={t('Закрыть вкладку субагента')} onClick={() => { setChildTabs((before) => before.filter((k) => k !== key)); if (activeChild === key) returnToParent() }}><Icon name="x" /></button>
+          <button type="button" role="tab" aria-selected={activeChild === key} onClick={() => openChild(key)} data-testid="subagent-tab" data-child={key} title={childTitle(view?.item)}><ProviderIcon provider={agent.provider} /><StatusDot state={view ? itemDotState(view.item.state) : 'idle'} label={view ? itemStateLabel(view.item.state) : t('Остановлен')} testId="subagent-tab-state" />{childTitle(view?.item)}</button>
+          <button type="button" className="subagent-tab-close" aria-label={view?.item.background ? t('Закрыть вкладку задачи') : t('Закрыть вкладку субагента')} onClick={() => { setChildTabs((before) => before.filter((k) => k !== key)); if (activeChild === key) returnToParent() }}><Icon name="x" /></button>
         </div> })}
       </div>}
-      {activeChild !== null && <SubagentHistory child={child ?? null} positions={childPositions.current} props={childProps} parentLabel={child?.parentKey ? views.find((view) => view.key === child.parentKey)?.item.subagentType ?? agentLabel(agent) : agentLabel(agent)} onParent={returnToParent} />}
+      {activeChild !== null && <SubagentHistory child={child ?? null} positions={childPositions.current} props={childProps} parentLabel={child?.parentKey ? childTitle(views.find((view) => view.key === child.parentKey)?.item) : agentLabel(agent)} onParent={returnToParent} />}
       {limited && activeChild === null && (
         <div className="strip strip-wait" data-testid="limit-strip">
           <Icon name="clock" />
@@ -407,10 +418,10 @@ export function Conversation(p: ConversationProps): ReactElement {
       }}>{t("К последним ↓")}</button>}
       </div>
 
-      {activeChild === null && views.length > 0 && <div className="subagent-track"><button type="button" className="subagent-pill" aria-haspopup="menu" aria-expanded={childrenMenu !== null} data-testid="subagents-open" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setChildrenMenu(childrenMenu ? null : { x: r.left, y: r.top - 6 }) }}><Icon name="agents" />{visibleChildren.length ? `${visibleChildren.length} ${plural(visibleChildren.length, t('субагент'), t('субагента'), t('субагентов'))}` : t('Архив субагентов')}</button></div>}
-      {childrenMenu && <ContextMenu at={childrenMenu} above label={t('Субагенты')} testId="subagents-menu" onClose={closeChildrenMenu} items={[
-        ...(visibleChildren.some((view) => view.item.state !== 'running') ? [{ label: t('Архивировать завершённые субагенты'), testId: 'archive-finished-subagents', onSelect: () => setHiddenChildren(archiveFinished(views, hiddenChildren)) }, 'sep' as const] : []),
-        ...(showArchived ? views : visibleChildren).map((view) => ({ label: `${view.item.subagentType ?? view.item.description ?? t('Субагент')} · ${view.item.state === 'running' ? t('Работает') : view.item.state === 'ok' ? t('Завершён') : view.item.state === 'error' ? t('Ошибка') : t('Остановлен')}`, onSelect: () => openChild(view.key), testId: 'subagent-open' })),
+      {activeChild === null && views.length > 0 && <div className="subagent-track"><button type="button" className="subagent-pill" aria-haspopup="menu" aria-expanded={childrenMenu !== null} data-testid="subagents-open" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setChildrenMenu(childrenMenu ? null : { x: r.left, y: r.top - 6 }) }}><Icon name="agents" />{childCount(visibleChildren, hasBackground)}</button></div>}
+      {childrenMenu && <ContextMenu at={childrenMenu} above label={hasBackground ? t('Задачи беседы') : t('Субагенты')} testId="subagents-menu" onClose={closeChildrenMenu} items={[
+        ...(visibleChildren.some((view) => view.item.state !== 'running') ? [{ label: hasBackground ? t('Архивировать завершённые задачи') : t('Архивировать завершённые субагенты'), testId: 'archive-finished-subagents', onSelect: () => setHiddenChildren(archiveFinished(views, hiddenChildren)) }, 'sep' as const] : []),
+        ...(showArchived ? views : visibleChildren).map((view) => ({ label: `${view.item.background ? childKind(view.item) + ' · ' + childTitle(view.item) : childTitle(view.item)} · ${itemStateLabel(view.item.state)}`, onSelect: () => openChild(view.key), testId: 'subagent-open' })),
         ...(hiddenChildren.size ? ['sep' as const, { label: showArchived ? t('Скрыть архив') : t('Показать архив'), onSelect: () => setShowArchived((before) => !before), testId: 'subagents-archive-toggle' }] : []),
       ]} />}
       {activeChild === null && p.onQueueRemove && (agent.queue?.length || agent.queuePaused || qe.edit || qe.notice) ? (
@@ -431,6 +442,36 @@ export function Conversation(p: ConversationProps): ReactElement {
 }
 
 
+function childKind(item: AgentItem): string {
+  if (!item.background) return t('Субагент')
+  if (['command', 'local_bash'].includes(item.background.type)) return t('Фоновая команда')
+  if (['subagent', 'local_agent'].includes(item.background.type)) return t('Фоновый субагент')
+  return t('Фоновая задача')
+}
+
+function childTitle(item?: AgentItem): string {
+  if (!item) return t('Субагент')
+  return item.background
+    ? item.description?.trim() || item.subagentType || item.background.id
+    : item.subagentType || item.description || t('Субагент')
+}
+
+function childCount(views: readonly SubagentView[], hasBackground: boolean): string {
+  if (!views.length) return hasBackground ? t('Архив задач') : t('Архив субагентов')
+  const tasks = views.filter(({ item }) => item.background).length
+  const agents = views.length - tasks
+  return [
+    agents && `${agents} ${plural(agents, t('субагент'), t('субагента'), t('субагентов'))}`,
+    tasks && `${tasks} ${plural(tasks, t('фоновая задача'), t('фоновые задачи'), t('фоновых задач'))}`,
+  ].filter(Boolean).join(' · ')
+}
+
+function backgroundResult(item: AgentItem): ReactElement | null {
+  return item.background?.summary
+    ? <section className="subagent-task" data-testid="background-result"><strong>{t('Итог задачи')}</strong><div className="message-preview">{item.background.summary}</div></section>
+    : null
+}
+
 function SubagentHistory({ child, positions, props, parentLabel, onParent }: { child: SubagentView | null; positions: Map<string, number>; props: ConversationProps; parentLabel: string; onParent(): void }): ReactElement {
   const box = useRef<HTMLDivElement>(null)
   const prev = useRef<string | null>(null)
@@ -442,13 +483,14 @@ function SubagentHistory({ child, positions, props, parentLabel, onParent }: { c
       prev.current = child.key
     }
     else if (box.current && follows.current) box.current.scrollTop = box.current.scrollHeight
-  }, [child?.key, child?.item.items, positions])
+  }, [child?.key, child?.item.items, child?.item.background?.summary, positions])
   return <div className="subagent-view" data-testid="subagent-view">
     <div className="subagent-feed feed" ref={box} onScroll={() => { if (child && box.current) { positions.set(child.key, box.current.scrollTop); follows.current = box.current.scrollHeight - box.current.scrollTop - box.current.clientHeight < 80 } }}>
-      <div className="feed-inner"><div className="subagent-heading"><span>{child?.item.subagentType ?? t('Субагент')}</span>{child && <span className={`t-${stateTone(child.item.state)}`}>{itemStateLabel(child.item.state)}</span>}</div>
+      <div className="feed-inner"><div className="subagent-heading"><span>{child?.item.background ? childKind(child.item) + ' · ' : ''}{childTitle(child?.item)}</span>{child && <span className={`t-${stateTone(child.item.state)}`}>{itemStateLabel(child.item.state)}</span>}</div>
         {props.earlier?.more && <button type="button" className="btn earlier" disabled={props.earlier.loading} onClick={props.onLoadEarlier}>{props.earlier.loading ? t('Загружаю…') : t('Показать раньше')}</button>}
-        {child?.item.description && <p className="subagent-task">{child.item.description}</p>}
-        {child && child.item.items.length ? <ActivityItems items={child.item.items} props={props} /> : <p className="mut">{props.historyLoading ? t('Загружаю историю…') : t('История субагента пока недоступна')}</p>}
+        {child?.item.description && child.item.description !== childTitle(child.item) && <p className="subagent-task">{child.item.description}</p>}
+        {child && child.item.items.length ? <ActivityItems items={child.item.items} props={props} /> : child?.item.background?.summary ? null : <p className="mut">{props.historyLoading ? t('Загружаю историю…') : child?.item.background ? t('История задачи пока недоступна') : t('История субагента пока недоступна')}</p>}
+        {child && backgroundResult(child.item)}
       </div>
     </div>
     <div className="parent-callout"><Icon name="model" /><span>{parentLabel}</span><button type="button" className="btn" onClick={onParent} data-testid="subagent-return">← {t('Открыть родителя')}</button></div>
@@ -911,19 +953,21 @@ const ToolRow = memo(function ToolRow({ it, loadEvents }: { it: ToolItem; loadEv
 })
 
 function SubAgent({ it, ...p }: { it: AgentItem } & ConversationProps): ReactElement {
+  const background = it.background
+  const title = childTitle(it)
   return (
-    <div className="it it-agent" data-provider={p.agent.provider} data-testid="subagent" data-event-id={it.id}>
-      <Gutter who={t("суб")} cls={`who-${p.agent.provider}`} ts={it.ts} />
+    <div className="it it-agent" data-background-type={background?.type} data-provider={p.agent.provider} data-testid="subagent" data-event-id={it.id}>
+      <Gutter who={background ? t("фон") : t("суб")} cls={`who-${p.agent.provider}`} ts={it.ts} />
       <div className="body">
         <div className="sub-head">
-          <button type="button" className="subagent-open-inline" onClick={() => { const view = subagentViews(p.items).find((v) => v.item === it); if (view) p.onOpenSubagent?.(view.key) }} data-testid="subagent-open-inline"><Icon name="agents" />{t("Открыть чат субагента")}</button>
-          <span className="lbl">{t("субагент")}</span>
-          <strong>{it.subagentType ?? 'agent'}</strong>
-          <span className="desc">{it.description ?? ''}</span>
+          <button type="button" className="subagent-open-inline" onClick={() => { const view = subagentViews(p.items).find((v) => v.item === it); if (view) p.onOpenSubagent?.(view.key) }} data-testid="subagent-open-inline"><Icon name={background ? "clock" : "agents"} />{background ? t("Открыть задачу") : t("Открыть чат субагента")}</button>
+          <span className="lbl">{background ? childKind(it) : t("субагент")}</span>
+          <strong title={title} className={background ? "desc" : undefined}>{title}</strong>
+          {it.description && title !== it.description && <span className="desc">{it.description}</span>}
           <span className={`st t-${stateTone(it.state)}`} data-testid="subagent-state" data-state={it.state}><StateMark state={it.state} /></span>
         </div>
-        {it.items.length > 0 && (
-          <Fold id={subagentBodyKey(it.key)} className="sub-body" summary={t("История субагента")}>{() => <ActivityItems items={it.items} props={p} />}</Fold>
+        {(it.items.length > 0 || background?.summary) && (
+          <Fold id={subagentBodyKey(it.key)} className="sub-body" summary={background ? t("История задачи") : t("История субагента")}>{() => <><ActivityItems items={it.items} props={p} />{backgroundResult(it)}</>}</Fold>
         )}
       </div>
     </div>

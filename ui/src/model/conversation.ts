@@ -82,6 +82,7 @@ export interface ToolItem extends Base {
 export interface AgentItem extends Base {
   type: 'agent'
   toolUseId: string
+  background?: { id: string; type: string; toolUseId?: string; summary?: string; lastEventId?: number }
   subagentType?: string
   description?: string
   model?: string
@@ -132,7 +133,7 @@ function findAgentPath(items: readonly ConvItem[], toolUseId: string): number[] 
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i] as ConvItem
     if (it.type !== 'agent') continue
-    if (it.toolUseId === toolUseId) return [i]
+    if ((!it.key.startsWith('bg:') && it.toolUseId === toolUseId) || it.background?.toolUseId === toolUseId) return [i]
     const inner = findAgentPath(it.items, toolUseId)
     if (inner) return [i, ...inner]
   }
@@ -207,13 +208,113 @@ export function toolInputText(input: Record<string, unknown>): string {
 
 function scopePath(items: readonly ConvItem[], parentId: string | undefined): number[] {
   if (!parentId) return []
-  return findAgentPath(items, parentId) ?? []
+  const agentPath = findAgentPath(items, parentId)
+  if (agentPath) return agentPath
+  const task = locate(items, it => it.type === 'agent' && it.background?.id === parentId)
+  return task ? [...task.path,task.index] : []
 }
 
 const push = (conv: Conversation, ev: PultEvent, item: ConvItem, parentId?: string): Conversation => ({
   lastId: ev.id,
   items: withScope(conv.items, scopePath(conv.items, parentId), (scope) => [...scope, item]),
 })
+
+type ItemLocation = NonNullable<ReturnType<typeof locate>>
+
+function itemAt(items: readonly ConvItem[], location: ItemLocation): ConvItem {
+  return scopeAt(items, location.path)[location.index]!
+}
+
+function findInScope(items: readonly ConvItem[], parentId: string | undefined, test: (it: ConvItem) => boolean): ItemLocation | null {
+  if (!parentId) return locate(items, test)
+  const path = scopePath(items, parentId)
+  const scope = scopeAt(items, path)
+  for (let i = scope.length - 1; i >= 0; i--) if (test(scope[i]!)) return {path, index: i}
+  return null
+}
+
+function taskState(status: unknown): ItemState | undefined {
+  switch (status) {
+    case 'running': return 'running'
+    case 'completed': return 'ok'
+    case 'failed': return 'error'
+    case 'interrupted':
+    case 'stopped': return 'stopped'
+    default: return undefined
+  }
+}
+
+function backgroundKey(items: readonly ConvItem[], parentPath: number[], id: string): string {
+  const ancestors: string[] = []
+  for (const index of parentPath) {
+    const parent = items[index] as AgentItem
+    ancestors.push(parent.toolUseId)
+    items = parent.items
+  }
+  return `bg:${JSON.stringify([...ancestors,id])}`
+}
+
+/** One task may first appear in a snapshot and only later acquire its provider tool id. */
+function upsertBackground(conv: Conversation, ev: PultEvent, data: Record<string, unknown>, state: ItemState): Conversation {
+  const id = str(data['id'])
+  if (!id) return conv
+  const parentId = str(data['parentId']) ?? ev.parentId
+  const toolUseId = str(data['toolUseId']) ?? (ev.provider === 'codex' ? id : undefined)
+  const sameTask = (it: ConvItem): boolean => it.type === 'agent' && it.background?.id === id
+  let items = conv.items
+  let at = findInScope(items, parentId, sameTask)
+  const existing = at ? itemAt(items,at) as AgentItem : undefined
+  const sameCall = (it: ConvItem): boolean => !!toolUseId && (it.type === 'tool' || it.type === 'agent') &&
+    (it.type === 'agent' && it.background ? it.background.toolUseId === toolUseId : it.toolUseId === toolUseId)
+  let call = toolUseId ? findInScope(items, parentId, sameCall) : null
+  // Identity can arrive after both the anonymous task and a normal provider card.
+  if (at && call && itemAt(items, at) !== itemAt(items, call)) {
+    const duplicate = at
+    items = withScope(items, duplicate.path, scope => scope.filter((_,i) => i !== duplicate.index))
+    at = null
+    call = findInScope(items, parentId, sameCall)
+  }
+  at ??= call
+  const prev = at ? itemAt(items, at) : undefined
+  const agent = prev?.type === 'agent' ? prev : existing
+  const description = str(data['description']) || agent?.description
+  const type = str(data['type']) || agent?.background?.type || 'task'
+  const summary = str(data['summary']) || agent?.background?.summary
+  const alias = toolUseId || agent?.background?.toolUseId
+  const background = {id, type, ...(alias ? {toolUseId:alias} : {}), ...(summary ? {summary} : {}), lastEventId:ev.id}
+  const projected: AgentItem = {
+    ...(agent ?? {key:backgroundKey(items, at?.path ?? scopePath(items,parentId), id), id:prev?.id ?? ev.id, ts:prev?.ts ?? ev.ts,
+      toolUseId:`background:${id}`, type:'agent', items:prev?.type === 'tool' ? [prev] : []}),
+    state, background, ...(agent && prev?.type === 'tool' ? {items:[...agent.items,prev]} : {}), ...(description ? {description} : {}),
+  }
+  if (state === 'running') delete projected.endTs
+  else projected.endTs = ev.ts
+  if (at) return {lastId:ev.id, items:replaceAt(items, at, () => projected)}
+  return push({...conv,items}, ev, projected, parentId)
+}
+
+function applyBackgroundSnapshot(conv: Conversation, ev: PultEvent): Conversation {
+  const raw = ev.data['tasks']
+  if (!Array.isArray(raw) && ev.data['count'] !== 0) return {...conv,lastId:ev.id}
+  const live = new Set<string>()
+  let next = conv
+  for (const value of Array.isArray(raw) ? raw : []) {
+    const task = obj(value)
+    const id = str(task?.['id'])
+    if (!task || !id) continue
+    live.add(id)
+    next = upsertBackground(next, ev, task, 'running')
+  }
+  const closeMissing = (scope: readonly ConvItem[]): ConvItem[] => scope.map(item => {
+    if (item.type !== 'agent') return item
+    const children = closeMissing(item.items)
+    const changed = children.some((child,i) => child !== item.items[i])
+    const absent = item.background && !live.has(item.background.id) && item.state === 'running'
+    if (!changed && !absent) return item
+    return {...item, ...(changed ? {items:children} : {}), ...(absent ? {state:'stopped' as const,endTs:ev.ts} : {})}
+  })
+  return {lastId:ev.id,items:withScope(next.items, scopePath(next.items,ev.parentId), closeMissing)}
+}
 
 // --- причины провала ------------------------------------------------------------
 
@@ -319,8 +420,23 @@ export function applyConversation(conv: Conversation, ev: PultEvent): Conversati
       }, parentId)
     }
 
+    case 'background.changed':
+      return applyBackgroundSnapshot(conv, ev)
+    case 'background.task': {
+      const state = taskState(d['status'])
+      return state ? {...upsertBackground(conv, ev, d, state), lastId:ev.id} : {...conv,lastId:ev.id}
+    }
+
     case 'tool.called': {
       const toolUseId = str(d['toolUseId']) ?? key
+      const owner = findInScope(conv.items, parentId, it => it.type === 'agent' && it.background?.toolUseId === toolUseId)
+      if (owner) {
+        const tool: ToolItem = {...base,type:'tool',toolUseId,name:str(d['name']) ?? 'tool',input:obj(d['input']) ?? {},state:'running'}
+        return {lastId:ev.id,items:replaceAt(conv.items,owner,it => {
+          const agent = it as AgentItem
+          return {...agent,items:[...agent.items,tool]}
+        })}
+      }
       return push(conv, ev, {
         ...base, type: 'tool', toolUseId,
         name: str(d['name']) ?? 'tool',
@@ -332,13 +448,13 @@ export function applyConversation(conv: Conversation, ev: PultEvent): Conversati
 
     case 'tool.finished': {
       const toolUseId = str(d['toolUseId'])
-      const isError = d['isError'] === true
+      const isError = d['isError'] === true || (num(d['exitCode']) ?? 0) !== 0 || d['status'] === 'failed'
       const result = resultText(d['content'])
       const exitCode = num(d['exitCode'])
       const images = Array.isArray(d['images']) ? d['images'].filter((x): x is string => typeof x === 'string') : []
       const where = toolUseId ? locate(conv.items, (it) => it.type === 'tool' && it.toolUseId === toolUseId) : null
       const patch = {
-        state: (isError ? 'error' : 'ok') as ItemState,
+        state: (d['status'] === 'interrupted' || d['status'] === 'stopped' ? 'stopped' : isError ? 'error' : 'ok') as ItemState,
         endTs: ev.ts,
         endId: ev.id,
         ...(result !== undefined ? { result } : {}),
@@ -346,7 +462,19 @@ export function applyConversation(conv: Conversation, ev: PultEvent): Conversati
         ...(exitCode !== undefined ? { exitCode } : {}),
         ...(d['elided'] === true ? { elided: true } : {}),
       }
+      if (toolUseId && (ev.provider === 'codex' || isError)) {
+        const owner = findInScope(conv.items, parentId, it => it.type === 'agent' && it.background?.toolUseId === toolUseId)
+        if (owner) conv = {...conv,items:replaceAt(conv.items,owner,it => ({...(it as AgentItem),state:patch.state,endTs:ev.ts}))}
+      }
       if (where) return { lastId: ev.id, items: replaceAt(conv.items, where, (it) => ({ ...(it as ToolItem), ...patch })) }
+      if (toolUseId) {
+        const owner = findInScope(conv.items,parentId,it => it.type === 'agent' && it.background?.toolUseId === toolUseId)
+        if (owner) return {lastId:ev.id,items:replaceAt(conv.items,owner,it => {
+          const agent = it as AgentItem
+          const tool: ToolItem = {...base,type:'tool',toolUseId,name:str(d['name']) ?? 'tool',input:{},...patch}
+          return {...agent,items:[...agent.items,tool]}
+        })}
+      }
       // Конец без начала (у codex часть элементов начала не пишет): строка сразу законченная.
       return push(conv, ev, {
         ...base, type: 'tool', toolUseId: toolUseId ?? key,
@@ -359,6 +487,9 @@ export function applyConversation(conv: Conversation, ev: PultEvent): Conversati
       const subagentType = str(d['subagentType'])
       const description = str(d['description'])
       const model = str(d['model'])
+      const owner = findInScope(conv.items,parentId,it => it.type === 'agent' && it.background?.toolUseId === toolUseId)
+      if (owner) return {lastId:ev.id,items:replaceAt(conv.items,owner,it => ({...(it as AgentItem),
+        ...(subagentType ? {subagentType} : {}), ...(description ? {description} : {}), ...(model ? {model} : {})}))}
       return push(conv, ev, {
         ...base, type: 'agent', toolUseId, state: 'running', items: [],
         ...(subagentType ? { subagentType } : {}), ...(description ? { description } : {}), ...(model ? { model } : {}),
@@ -376,7 +507,7 @@ export function applyConversation(conv: Conversation, ev: PultEvent): Conversati
       return {
         lastId: ev.id,
         items: replaceAt(conv.items, { path: parentPath, index }, (it) => ({
-          ...(it as AgentItem), state: isError ? 'error' : 'ok', endTs: ev.ts,
+          ...(it as AgentItem), state: taskState(d['status']) ?? (isError ? 'error' : 'ok'), endTs: ev.ts,
         })),
       }
     }
@@ -536,6 +667,7 @@ function settle(conv: Conversation, id: number, stoppedAt?: string): Conversatio
     if (it.type === 'model' && it.streaming) { changed = true; return { ...it, streaming: false } }
     if (it.type === 'tool' && stoppedAt && it.state === 'running') { changed = true; return { ...it, state: 'stopped', endTs: stoppedAt } }
     if (it.type === 'agent') {
+      if (it.background && stoppedAt) return it
       const inner = fix(it.items)
       const innerChanged = inner.some((x, i) => x !== it.items[i])
       const stop = stoppedAt !== undefined && it.state === 'running'
@@ -609,6 +741,10 @@ export function expirePermissionsBefore(conv: Conversation, beforeId: number): C
     if (it.type === 'perm' && it.state === 'pending' && it.id < beforeId) { changed = true; return { ...it, state: 'expired' } }
     if (it.type === 'agent') {
       const inner = fix(it.items)
+      if (it.background && (it.background.lastEventId ?? it.id) < beforeId && it.state === 'running') {
+        changed = true
+        return {...it,state:'stopped',items:inner.map(child => child.type === 'tool' && child.state === 'running' ? {...child,state:'stopped'} : child)}
+      }
       return inner.some((x, i) => x !== it.items[i]) ? { ...it, items: inner } : it
     }
     return it
