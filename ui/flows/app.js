@@ -83,10 +83,10 @@ const messages = {
   "Редактор потоков": "Workflow editor",
   Потоки: "Flows",
   "Открыть поток": "Open workflow",
-  "＋ Новый": "＋ New",
+  Новый: "New",
   Импорт: "Import",
   Экспорт: "Export",
-  "▶ Запустить": "▶ Run",
+  Запустить: "Run",
   Блоки: "Blocks",
   Подпотоки: "Subflows",
   "Холст графа": "Workflow canvas",
@@ -115,17 +115,56 @@ const $ = (id) => document.getElementById(id);
 const api = (method, path, body) =>
   window.parent.pultFlows.request(method, path, body);
 const uid = () => crypto.randomUUID();
+// Simple 24px outline icons use the same stroke treatment as Pult controls.
+const paths = {
+  start: "M7 4l13 8-13 8z",
+  end: "M6 6h12v12H6z",
+  pass: "M4 12h16m-6-6 6 6-6 6",
+  constant: "M7 4H4v16h3m10-16h3v16h-3M9 10h6m-6 4h6",
+  pick: "M4 5h16M4 12h8m-8 7h8m5-10 3 3-3 3",
+  condition: "M5 20v-7a5 5 0 0 1 5-5h8m-4-4 4 4-4 4M5 14c0 3 2 4 5 4h8",
+  loop: "M3 10a8 8 0 0 1 13-4l4 3m0-6v6h-6M21 14a8 8 0 0 1-13 4l-4-3m0 6v-6h6",
+  fail: "M12 3 2 20h20zM12 9v4m0 3v.1",
+  flow: "M3 4h6v6H3zM15 14h6v6h-6zM6 10v7h9",
+  model: "M6 6h12v12H6zM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4",
+  plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
+  fit: "M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6",
+  import: "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
+  export: "M12 15V3m-5 5 5-5 5 5M4 16v5h16v-5",
+};
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "ic");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.7");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", paths[name]);
+  svg.append(path);
+  return svg;
+}
+function glyph(kind) {
+  const holder = el("span", "glyph");
+  holder.dataset.kind = kind;
+  holder.append(icon(kind));
+  return holder;
+}
 const kinds = {
-  start: [t("Старт"), "↳"],
-  end: [t("Результат"), "◼"],
-  pass: [t("Передача"), "→"],
-  constant: [t("Значение"), "≡"],
-  pick: [t("Поле"), "⌗"],
-  condition: [t("Условие"), "⑂"],
-  loop: [t("Цикл"), "⟳"],
-  fail: [t("Ошибка"), "!"],
-  flow: [t("Подпоток"), "⊞"],
-  model: [t("Модель"), "✦"],
+  start: t("Старт"),
+  end: t("Результат"),
+  pass: t("Передача"),
+  constant: t("Значение"),
+  pick: t("Поле"),
+  condition: t("Условие"),
+  loop: t("Цикл"),
+  fail: t("Ошибка"),
+  flow: t("Подпоток"),
+  model: t("Модель"),
 };
 const types = ["any", "string", "number", "boolean", "object", "array", "null"];
 const outcomes = ["success", "error", "true", "false"];
@@ -142,7 +181,7 @@ const defaults = {
 const newNode = (kind, x, y) => ({
   id: uid(),
   kind,
-  label: kinds[kind][0],
+  label: kinds[kind],
   x,
   y,
   inputType: "any",
@@ -189,7 +228,13 @@ function el(tag, cls, txt) {
   return e;
 }
 function button(text, fn, cls) {
-  const b = el("button", cls, text);
+  const b = el(
+    "button",
+    cls?.includes("socket")
+      ? cls
+      : ["btn", cls === "danger" ? "btn-danger" : "", cls || ""].join(" "),
+    text,
+  );
   b.onclick = fn;
   return b;
 }
@@ -283,9 +328,7 @@ function wires() {
     elem("path", {
       d,
       class:
-        "wire " +
-        (e.on === "error" ? "err " : "") +
-        (e.id === selected ? "active" : ""),
+        "wire " + "route-" + e.on + " " + (e.id === selected ? "active" : ""),
       opacity: e.enabled === false ? 0.35 : 1,
     });
     const hit = elem("path", { d, class: "hit" });
@@ -298,7 +341,7 @@ function wires() {
       elem("text", {
         x: p.x,
         y: p.y - 6,
-        fill: "#abc8bb",
+        class: "edge-label route-" + e.on,
         "font-size": 11,
         "text-anchor": "middle",
         "pointer-events": "none",
@@ -354,6 +397,7 @@ function draw() {
     box.tabIndex = 0;
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", n.label);
+    box.title = n.label;
     box.style.left = n.x + "px";
     box.style.top = n.y + "px";
     const caption = el("div", "caption");
@@ -361,7 +405,7 @@ function draw() {
       el("b", "", n.label),
       el("small", "", n.inputType + " → " + n.outputType),
     );
-    box.append(el("span", "glyph", kinds[n.kind]?.[1] || "?"), caption);
+    box.append(glyph(n.kind), caption);
     const sockets =
       n.kind === "end" ? ["in"] : n.kind === "start" ? ["out"] : ["in", "out"];
     for (const side of sockets) {
@@ -484,14 +528,17 @@ function menu() {
     sel.add(new Option(g.name, g.id));
   const list = $("children");
   list.replaceChildren();
-  for (const g of library.filter((g) => g.id !== graph.id))
-    list.append(button("⊞  " + g.name, () => add("flow", g)));
+  for (const g of library.filter((g) => g.id !== graph.id)) {
+    const b = button(g.name, () => add("flow", g));
+    b.prepend(glyph("flow"));
+    list.append(b);
+  }
   if (!list.children.length)
     list.append(el("small", "", t("Сохранённые потоки появятся здесь.")));
 }
 const storedInput = new Map();
 function field(root, title, value, onChange, opts = {}) {
-  const label = el("label", "", title),
+  const label = el("label", "field", title),
     tag = opts.options ? "select" : opts.multi ? "textarea" : "input",
     f = el(tag);
   if (opts.options)
@@ -541,7 +588,7 @@ function inspect() {
     e = graph.edges.find((e) => e.id === selected);
   const f = (...args) => field(side, ...args);
   if (n) {
-    side.append(el("h2", "", kinds[n.kind][0]));
+    side.append(el("h2", "", kinds[n.kind]));
     f(t("Название блока"), n.label, (v) => {
       n.label = v;
       draw();
@@ -793,9 +840,42 @@ function handler(fn) {
     }
   };
 }
-for (const [kind, [name, icon]] of Object.entries(kinds)) {
+for (const id of [
+  "new",
+  "import",
+  "export",
+  "save",
+  "run",
+  "minus",
+  "plus",
+  "fit",
+  "togglelog",
+]) {
+  const b = $(id);
+  b.classList.add("btn");
+  if (
+    ["new", "import", "export", "minus", "plus", "fit", "togglelog"].includes(
+      id,
+    )
+  )
+    b.classList.add("btn-ghost");
+  const name = {
+    new: "plus",
+    run: "start",
+    import: "import",
+    export: "export",
+    minus: "minus",
+    plus: "plus",
+    fit: "fit",
+  }[id];
+  if (name) {
+    if (id === "minus" || id === "plus") b.replaceChildren();
+    b.prepend(icon(name));
+  }
+}
+for (const [kind, name] of Object.entries(kinds)) {
   const b = button("", () => add(kind));
-  b.append(el("span", "glyph", icon), document.createTextNode(name));
+  b.append(glyph(kind), document.createTextNode(name));
   $("kinds").append(b);
 }
 $("library").onchange = handler((e) => {

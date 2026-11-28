@@ -4,14 +4,16 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Редактор потоков</title>
+    <link rel="stylesheet" href="../app.css" />
     <link rel="stylesheet" href="./style.css" />
+    <script src="./appearance.js" type="module"></script>
     <script src="./app.js" type="module"></script>
   </head>
   <body>
     <header>
-      <b class="brand"><span>⌘</span> Потоки</b
+      <b class="brand">Потоки</b
       ><select id="library" aria-label="Открыть поток"></select
-      ><button id="new" title="Новый поток">＋ Новый</button>
+      ><button id="new" title="Новый поток">Новый</button>
       <div class="spacer"></div>
       <button id="import">Импорт</button
       ><input
@@ -20,8 +22,8 @@
         accept=".json,application/json"
         hidden
       /><button id="export">Экспорт</button><button id="save">Сохранить</button
-      ><button class="primary" id="run" data-testid="flow-run">
-        ▶ Запустить
+      ><button class="btn btn-primary" id="run" data-testid="flow-run">
+        Запустить
       </button>
     </header>
     <main>

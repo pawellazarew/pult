@@ -673,6 +673,17 @@ it('редактор флоу открывается из Пульта и вып
       return editor
     }
     const editor = await openEditor()
+    await h.win.getByTestId('open-settings').click()
+    for (const theme of ['dark', 'light']) {
+      await h.win.locator('#appearance-theme').selectOption(theme)
+      await editor.locator('html[data-theme="' + theme + '"]').waitFor()
+      const palette = (page: Page) => page.evaluate(() => {
+        const css = getComputedStyle(document.body)
+        return [css.getPropertyValue('--ground').trim(), css.getPropertyValue('--accent').trim(), css.fontFamily]
+      })
+      assert.deepEqual(await palette(editor), await palette(h.win))
+    }
+    await h.win.keyboard.press('Escape')
     await editor.getByRole('button', { name: /Запустить/ }).click()
     await editor.locator('#status').filter({ hasText: /^Готово$/ }).waitFor({ timeout: 15_000 })
     const runs = path.join(h.home, 'flows', 'runs')
