@@ -70,7 +70,8 @@ export function RuntimePanel({ bridge, sessionId, obstructed, onClose }: { bridg
   const web = kind === 'web'
   const nativeEligible = web && expanded && attached && human && !!bridge.runtimeView && !!bridge.runtimePreview
   const nativeWeb = nativeEligible && slotVisible
-  const picture = frame ? runtimeImage(frame, expanded && web) : null
+  const localWebPreview = web && !!bridge.runtimePreview
+  const picture = frame ? runtimeImage(frame, localWebPreview) : null
   const syncUrl = useCallback((result: RuntimeResult): void => {
     if (typeof result.url === 'string' && result.url.length <= 8192 && (!human || document.activeElement !== urlInput.current)) setUrl(result.url)
   }, [human])
@@ -160,19 +161,19 @@ export function RuntimePanel({ bridge, sessionId, obstructed, onClose }: { bridg
     const epoch = lifetime.current
     const poll = async (): Promise<void> => {
       try {
-        const result = (expanded || nativeWeb) && web && bridge.runtimePreview
+        const result = web && bridge.runtimePreview
           ? await bridge.runtimePreview(sessionId, nativeWeb)
           : await bridge.call('runtime.perform', { sessionId, targetId, action: 'screenshot' }) as RuntimeResult
         if (!alive || epoch !== lifetime.current || activeTarget.current !== targetId) return
         syncUrl(result)
-        if (runtimeImage(result, expanded && web)) { setFrame(result); setFrameAt(Date.now()) }
+        if (runtimeImage(result, localWebPreview)) { setFrame(result); setFrameAt(Date.now()) }
         else if (web && nativeWeb) setFrame(previous => ({ ...previous, ...result }))
       } catch (e) { if (alive && epoch === lifetime.current) setError(errorText(e)) }
       if (alive) timer = setTimeout(() => { void poll() }, 1000)
     }
     void poll()
     return () => { alive = false; if (timer) clearTimeout(timer) }
-  }, [attached, targetId, visible, obstructed, nativeWeb, bridge, sessionId, syncUrl, expanded, web, target?.capabilities.join(',')])
+  }, [attached, targetId, visible, obstructed, nativeWeb, bridge, sessionId, syncUrl, localWebPreview, web, target?.capabilities.join(',')])
 
   // Native contents live above the renderer; hide them whenever a modal could overlap.
   useLayoutEffect(() => {

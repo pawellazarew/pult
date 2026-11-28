@@ -12,9 +12,10 @@ import type { RuntimeResult } from '../../../src/runtimes/types.js'
 
 type NativeTracePhase = 'installed' | 'contents_created' | 'attach_ready' | 'visibility' | 'bounds' | 'cdp_enter' | 'cdp_settle' | 'window_event' | 'debugger_detach' | 'predicate'
 type NativeTraceEvent = { ms: number; phase: NativeTracePhase } & Record<string, number | boolean | string>
+type NativeCaptureTrace = { enteredMs: number; settledMs?: number; ok?: boolean }
 type NativeTrace = {
   push(phase: NativeTracePhase, data?: Record<string, number | boolean | string>): void
-  snapshot(): unknown
+  snapshot(): { firstCapture: NativeCaptureTrace | null }
   owns(contents: import('electron').WebContents): boolean
 }
 type NativeTraceGlobal = typeof globalThis & { __pultNativeVisibilityTrace?: NativeTrace }
@@ -132,7 +133,7 @@ for (const dpr of [1, 2]) describe(`fixed viewport, actual Electron display DPR 
       const counts: Record<NativeTracePhase, number> = { installed: 0, contents_created: 0, attach_ready: 0, visibility: 0, bounds: 0, cdp_enter: 0, cdp_settle: 0, window_event: 0, debugger_detach: 0, predicate: 0 }
       let total = 0, predicateErrors = 0
       let ownedContents: import('electron').WebContents | undefined
-      let firstCapture: { enteredMs: number; settledMs?: number; ok?: boolean } | undefined
+      let firstCapture: NativeCaptureTrace | undefined
       const elapsed = (): number => Math.round((performance.now() - started) * 10) / 10
       const trace: NativeTrace = {
         push(phase, data = {}) {
@@ -153,7 +154,7 @@ for (const dpr of [1, 2]) describe(`fixed viewport, actual Electron display DPR 
         contents.debugger.sendCommand = (method, ...args) => {
           const kind = method === 'Page.captureScreenshot' ? 'capture' : method === 'Emulation.setDeviceMetricsOverride' ? 'emulation' : 'other'
           trace.push('cdp_enter', { kind })
-          const capture: { enteredMs: number; settledMs?: number; ok?: boolean } | undefined = kind === 'capture' && !firstCapture ? (firstCapture = { enteredMs: elapsed() }) : undefined
+          const capture: NativeCaptureTrace | undefined = kind === 'capture' && !firstCapture ? (firstCapture = { enteredMs: elapsed() }) : undefined
           const settled = (ok: boolean): void => { if (capture) { capture.settledMs = elapsed(); capture.ok = ok }; trace.push('cdp_settle', { kind, ok }) }
           try { return send(method, ...args).then(value => { settled(true); return value }, error => { settled(false); throw error }) }
           catch (error) { settled(false); throw error }
@@ -186,6 +187,10 @@ for (const dpr of [1, 2]) describe(`fixed viewport, actual Electron display DPR 
 
   it('retains the same target, form, scroll, cookies and breakpoint through thumbnail/expanded/native/collapse', async () => {
     assert.equal(await h.win.evaluate(() => devicePixelRatio), dpr)
+    const thumbnail = h.win.getByTestId('runtime-screen').locator('img')
+    assert.ok(await waitFor(async () => await thumbnail.count() === 1 && await thumbnail.evaluate(img => (img as HTMLImageElement).naturalWidth > 0)), 'browser thumbnail loaded')
+    const cdpCapture = await h.app.evaluate(() => (globalThis as NativeTraceGlobal).__pultNativeVisibilityTrace?.snapshot().firstCapture)
+    assert.equal(cdpCapture, null, 'thumbnail capture must not hold the browser queue on a CDP screenshot')
     await h.app.evaluate(async ({ webContents }, base) => {
       const wc = webContents.getAllWebContents().find(w => w.getURL() === base)!
       await wc.executeJavaScript('document.querySelector("input").value="unsaved native form";scrollTo(0,350)')

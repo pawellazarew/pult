@@ -4,6 +4,19 @@ import { approvalContext } from '../dist/adapters/approvalContext.js'
 import { userTurnLine } from '../dist/adapters/claude/argv.js'
 
 describe('контекст режима для модели', () => {
+  it('Codex и Claude получают приоритет встроенного браузера независимо от режима доступа', () => {
+    for (const provider of ['codex', 'claude'] as const) {
+      for (const mode of ['ask', 'read-only', 'workspace', 'full'] as const) {
+        const context = approvalContext(provider, mode, true)
+        assert.match(context, /по умолчанию используй встроенный браузер Пульта.*`pult_runtime`.*`discover`.*`attach`/)
+        assert.match(context, /пользователь явно просит.*Google Chrome/)
+        assert.match(context, /только при технической недоступности встроенного или отсутствии нужной функции/)
+        assert.match(context, /дождись возврата управления/)
+      }
+    }
+    assert.doesNotMatch(approvalContext('zcode', 'full', false), /встроенный браузер Пульта/)
+  })
+
   it('Codex workspace объясняет never, наследование песочницы и ложный вывод об авторизации', () => {
     const text = approvalContext('codex', 'workspace', true)
     assert.match(text, /Правки в папке без вопросов/)
