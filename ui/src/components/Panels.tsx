@@ -83,7 +83,7 @@ export function Inbox({ items, cards = [], systemCards = [], filter = 'all', cou
             title={t`Следующая сессия, которая ждёт тебя: ошибки → запросы → готовые (${attentionKeys(IS_MAC).next})`}
             onClick={onNextWaiting}>{t("ждут ")}{waitingCount}<Kbd>{attentionKeys(IS_MAC).next}</Kbd></button>
         )}
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} title={t("Скрыть")} aria-label={t("Скрыть")}><Icon name="x" /></button>
+        <button type="button" className="btn btn-ghost btn-sm inbox-close" onClick={onClose} title={t("Скрыть")} aria-label={t("Скрыть")}><Icon name="x" /></button>
       </div>
       <div className="inbox-list">
         {shown === 0 ? (
