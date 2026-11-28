@@ -116,5 +116,13 @@ it('the same narrow desktop chat keeps working-turn actions inside the composer'
   await settle()
   await h.screen('narrow-composer-files-working')
   await geometry('Проверь пример интерфейса')
+  for (const label of ['Уточнить сейчас', 'В очередь']) {
+    const visibleWidth = await h.win.getByRole('button', { name: label, exact: true }).evaluate((button) => {
+      const range = document.createRange()
+      range.selectNodeContents(button.lastChild!)
+      return range.getBoundingClientRect().width
+    })
+    assert.ok(visibleWidth > 30, `action label is hidden: ${label}`)
+  }
   for (const id of ['steer', 'stop-turn', 'send']) await h.win.getByTestId(id).click({ trial: true })
 })

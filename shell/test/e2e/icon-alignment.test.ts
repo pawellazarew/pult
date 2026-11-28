@@ -3,10 +3,8 @@ import { after, before, describe, it } from 'node:test'
 import { launch, waitFor } from './harness.js'
 import type { Harness } from './harness.js'
 
-const COMPOSER_BUTTONS = [
-  '[data-testid="send"]',
+const COMPOSER_ICONS = [
   '[data-testid="stop-turn"]',
-  '[data-testid="steer"]',
   '.composer .attach-picker',
   '.composer .dictation-mic',
   '.composer .dictation-options',
@@ -49,13 +47,30 @@ describe('icon-only controls stay visually centered', () => {
     }
   }
 
+  const checkComposer = async (): Promise<void> => {
+    for (const selector of COMPOSER_ICONS) await centered(selector)
+    for (const id of ['send', 'steer']) {
+      const layout = await h.win.getByTestId(id).evaluate(button => {
+        const icon = button.querySelector('svg')!.getBoundingClientRect()
+        const label = document.createRange()
+        label.selectNodeContents(button.lastChild!)
+        const text = label.getBoundingClientRect()
+        const bounds = button.getBoundingClientRect()
+        return { gap: text.left - icon.right, textWidth: text.width, rightInset: bounds.right - text.right,
+          leftInset: icon.left - bounds.left, iconHeight: icon.height }
+      })
+      assert.ok(layout.iconHeight > 0 && layout.textWidth > 0 && layout.gap > 0 &&
+        layout.leftInset >= 0 && layout.rightInset >= 0, `${id}: ${JSON.stringify(layout)}`)
+    }
+  }
+
   it('centers composer, chrome, footer and dialog buttons while retaining text-button spacing', async () => {
-    for (const selector of COMPOSER_BUTTONS) await centered(selector)
+    await checkComposer()
     await centered('.workspace-actions .chrome-icon')
     await centered('.sidebar-footer .footer-icon:has(svg)')
     await h.shot('composer-icons-desktop')
     await h.scheme('dark')
-    for (const selector of COMPOSER_BUTTONS) await centered(selector)
+    await checkComposer()
     await h.shot('composer-icons-dark')
     await h.win.getByTestId('open-maintenance').click()
     await h.win.getByTestId('maintenance-panel').waitFor()
@@ -70,7 +85,7 @@ describe('icon-only controls stay visually centered', () => {
     await h.win.getByTestId('maintenance-panel').getByRole('button', { name: 'Закрыть', exact: true }).click()
   })
 
-  it('keeps every composer control centered and reachable at a phone width', async () => {
+  it('keeps icons and labels aligned and composer controls reachable at a phone width', async () => {
     await h.app.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0]!
       window.setMinimumSize(240, 320)
@@ -78,8 +93,8 @@ describe('icon-only controls stay visually centered', () => {
     })
     assert.ok(await waitFor(async () => h.win.evaluate(() => innerWidth === 390)))
     await h.win.evaluate(async () => { await document.fonts.ready })
-    for (const selector of COMPOSER_BUTTONS) {
-      await centered(selector)
+    await checkComposer()
+    for (const selector of [...COMPOSER_ICONS, '[data-testid="send"]', '[data-testid="steer"]']) {
       const rect = await h.win.locator(selector).boundingBox()
       assert.ok(rect && rect.x >= 0 && rect.x + rect.width <= 391, `${selector} left the viewport`)
     }

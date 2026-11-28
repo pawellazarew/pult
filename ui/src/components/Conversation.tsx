@@ -634,8 +634,8 @@ function ChatFooter({ agent, usage, now, onReveal, onHelp, onConfigure, catalog,
       <span className="composer-preferences">
         {onConfigure ? <>
           <button type="button" className="settings model-picker" data-testid="conv-settings" aria-haspopup="menu" aria-expanded={menuAt !== null && selection === 'model'} title={t('Модель')} onClick={(e) => openSettings(e,'model')}><ProviderIcon provider={agent.provider} /><span data-testid="conv-model">{agent.model ?? (provider === 'claude' ? 'Claude' : provider === 'zcode' ? 'GLM' : 'Codex')}</span><Icon name="chevd" /></button>
-          {provider !== 'zcode' && <button type="button" className="settings effort-picker" data-testid="conv-effort" aria-haspopup="menu" aria-expanded={menuAt !== null && selection === 'effort'} title={t('Усилие')} aria-label={t`Усилие: ${agent.effort ?? t('по умолчанию')}`} onClick={(e) => openSettings(e,'effort')}><Icon name="gauge" /><span>{agent.effort ?? t('по умолчанию')}</span><Icon name="chevd" /></button>}
           <button type="button" className="settings approval-picker" data-testid="conv-access" aria-haspopup="menu" aria-expanded={menuAt !== null && selection === 'approval'} title={approvalTitle} aria-label={approvalTitle} onClick={(e) => openSettings(e,'approval')}><Icon name="shield" className={`ic${chip.red ? ' t-fail' : ''}`} />{approvalSpan}<Icon name="chevd" /></button>
+          {provider !== 'zcode' && <button type="button" className="settings effort-picker" data-testid="conv-effort" aria-haspopup="menu" aria-expanded={menuAt !== null && selection === 'effort'} title={t('Усилие')} aria-label={t`Усилие: ${agent.effort ?? t('по умолчанию')}`} onClick={(e) => openSettings(e,'effort')}><Icon name="gauge" /><span>{agent.effort ?? t('по умолчанию')}</span><Icon name="chevd" /></button>}
           {provider === 'codex' && <button type="button" className={`settings speed-picker${agent.serviceTier === 'fast' ? ' fast' : ''}`} data-testid="conv-speed" aria-haspopup="menu" aria-expanded={menuAt !== null && selection === 'speed'} title={`Speed: ${agent.serviceTier === 'fast' ? 'Fast' : 'Normal'}`} aria-label={`Speed: ${agent.serviceTier === 'fast' ? 'Fast' : 'Normal'}`} onClick={(e) => openSettings(e,'speed')}><Icon name="bolt" /></button>}
         </> : <>{modelSpan}{approvalSpan}</>}
         {agent.background && <span className="bg" data-testid="conv-background" title={agent.background.tasks.join('\n')}>{t("в фоне · ")}{agent.background.count}</span>}
@@ -1005,8 +1005,8 @@ function placeholderFor(p: { link: ConnState['state']; needsYou: boolean; busy: 
   // (connView → banner:null), и «запусти кнопкой сверху» сразу после нажатия этой кнопки врало бы.
   if (p.link === 'connecting') return t('подключаюсь к демону…')
   if (p.link === 'down') return t('демон недоступен — открой состояние подключения')
-  if (p.needsYou) return p.queueable ? t('сессия ждёт твоего решения по запросу выше — реплика встанет в очередь') : t('сессия ждёт твоего решения по запросу выше')
-  if (p.busy) return p.queueable ? t('Добавь уточнение или следующую задачу…') : t('сессия делает ход — дождись конца или нажми «Стоп»')
+  if (p.needsYou) return p.queueable ? t('Ответь на запрос выше или напиши в очередь…') : t('сессия ждёт твоего решения по запросу выше')
+  if (p.busy) return p.queueable ? t('Напиши сообщение…') : t('сессия делает ход — дождись конца или нажми «Стоп»')
   if (p.disabled) return t('лимит исчерпан — дождись сброса')
   return t`реплика для ${p.label}`
 }
@@ -1274,7 +1274,7 @@ function Composer({ hidden = false, busy, needsYou, permFocused, link, disabled,
           requestAnimationFrame(() => ta.current?.focus())
         }} />
         {attached.enabled && <><input ref={picker} className="attach-picker-input" type="file" multiple data-testid="attachment-picker" onChange={(e) => { attached.addFiles(Array.from(e.target.files ?? [])); e.target.value = '' }} /><button type="button" className="btn attach-picker" title={t("Прикрепить файлы")} aria-label={t("Прикрепить файлы")} onClick={() => picker.current?.click()} disabled={blocked}><Icon name="plus" /></button></>}
-        {steerable && busy && !needsYou && <button type="button" className="btn" data-testid="steer" title={t("Уточнить текущую задачу без остановки")} aria-label={t("Уточнить сейчас")} onClick={() => void send('steer')} disabled={blocked || dictating || (!text.trim() && !attached.items.length)}><Icon name="steer" /><span className="sr-only">{t("Уточнить сейчас")}</span></button>}
+        {steerable && busy && !needsYou && <button type="button" className="btn" data-testid="steer" title={t("Уточнить текущую задачу без остановки")} aria-label={t("Уточнить сейчас")} onClick={() => void send('steer')} disabled={blocked || dictating || (!text.trim() && !attached.items.length)}><Icon name="steer" />{t("Уточнить сейчас")}</button>}
         {busy && <button type="button" className="btn btn-danger composer-stop" onClick={onStop} data-testid="stop-turn" title={t("Остановить ход")} aria-label={t("Остановить ход")}><Icon name="stop" />{t("Стоп")}</button>}
         <button type="button" className="btn btn-primary" onClick={() => void send()} disabled={blocked || dictating || (!text.trim() && !attached.items.length)} data-testid="send"
           title={busy && queueable ? t("В очередь") : t("Отправить")} aria-label={busy && queueable ? t("В очередь") : t("Отправить")}>
