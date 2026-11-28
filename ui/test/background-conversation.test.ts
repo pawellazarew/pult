@@ -81,3 +81,31 @@ test('a task survives partial pages and live events, then stops on daemon restar
   ui = applyEvent(ui,{...event('daemon.started',{}),sessionId:'daemon'})
   assert.equal((ui.sessions['work']?.conv.items[0] as AgentItem).state,'stopped')
 })
+
+test('late correlation preserves the selected synthetic key and the actual command details', () => {
+  const start = snapshot(task)
+  const standalone = foldConversation([start])
+  const merged = foldConversation([
+    event('tool.called',{toolUseId:'c',name:'Bash',input:{command:'npm test'}}),
+    event('background.task',{...task,toolUseId:'c',status:'running'}),
+    event('status.changed',{status:'failed'}),
+  ],standalone)
+  const rows = merged.items.filter((it): it is AgentItem => it.type === 'agent')
+  assert.equal(rows.length,1)
+  assert.equal(merged.items.some(it=>it.type === 'tool'),false)
+  assert.equal(rows[0]?.key,standalone.items[0]?.key)
+  assert.equal(rows[0]?.state,'running')
+  assert.deepEqual((rows[0]?.items[0] as ToolItem).input,{command:'npm test'})
+})
+
+test('interrupted Codex agent and legacy nonzero command exit retain their actual outcomes', () => {
+  const conv = foldConversation([
+    event('agent.spawned',{toolUseId:'agent'},'codex'),
+    event('tool.called',{toolUseId:'cmd',name:'commandExecution'},'codex'),
+    event('background.changed',{tasks:[{id:'agent',type:'subagent'},{id:'cmd',type:'command'}]},'codex'),
+    event('agent.finished',{toolUseId:'agent',status:'interrupted',isError:true},'codex'),
+    event('tool.finished',{toolUseId:'cmd',status:'completed',isError:false,exitCode:127},'codex'),
+    event('background.changed',{tasks:[]},'codex')
+  ])
+  assert.deepEqual(conv.items.map(it => (it as AgentItem).state),['stopped','error'])
+})

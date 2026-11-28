@@ -208,7 +208,10 @@ export function toolInputText(input: Record<string, unknown>): string {
 
 function scopePath(items: readonly ConvItem[], parentId: string | undefined): number[] {
   if (!parentId) return []
-  return findAgentPath(items, parentId) ?? []
+  const agentPath = findAgentPath(items, parentId)
+  if (agentPath) return agentPath
+  const task = locate(items, it => it.type === 'agent' && it.background?.id === parentId)
+  return task ? [...task.path,task.index] : []
 }
 
 const push = (conv: Conversation, ev: PultEvent, item: ConvItem, parentId?: string): Conversation => ({
@@ -235,6 +238,7 @@ function taskState(status: unknown): ItemState | undefined {
     case 'running': return 'running'
     case 'completed': return 'ok'
     case 'failed': return 'error'
+    case 'interrupted':
     case 'stopped': return 'stopped'
     default: return undefined
   }
@@ -249,6 +253,7 @@ function upsertBackground(conv: Conversation, ev: PultEvent, data: Record<string
   const sameTask = (it: ConvItem): boolean => it.type === 'agent' && it.background?.id === id
   let items = conv.items
   let at = findInScope(items, parentId, sameTask)
+  const existing = at ? itemAt(items,at) as AgentItem : undefined
   const sameCall = (it: ConvItem): boolean => !!toolUseId && (it.type === 'tool' || it.type === 'agent') &&
     (it.type === 'agent' && it.background ? it.background.toolUseId === toolUseId : it.toolUseId === toolUseId)
   let call = toolUseId ? findInScope(items, parentId, sameCall) : null
@@ -261,7 +266,7 @@ function upsertBackground(conv: Conversation, ev: PultEvent, data: Record<string
   }
   at ??= call
   const prev = at ? itemAt(items, at) : undefined
-  const agent = prev?.type === 'agent' ? prev : undefined
+  const agent = prev?.type === 'agent' ? prev : existing
   const description = str(data['description']) || agent?.description
   const type = str(data['type']) || agent?.background?.type || 'task'
   const summary = str(data['summary']) || agent?.background?.summary
@@ -270,7 +275,7 @@ function upsertBackground(conv: Conversation, ev: PultEvent, data: Record<string
   const projected: AgentItem = {
     ...(agent ?? {key:`bg:${ev.id}:${id}`, id:prev?.id ?? ev.id, ts:prev?.ts ?? ev.ts,
       toolUseId:`background:${id}`, type:'agent', items:prev?.type === 'tool' ? [prev] : []}),
-    state, background, ...(description ? {description} : {}),
+    state, background, ...(agent && prev?.type === 'tool' ? {items:[...agent.items,prev]} : {}), ...(description ? {description} : {}),
   }
   if (state === 'running') delete projected.endTs
   else projected.endTs = ev.ts
@@ -433,13 +438,13 @@ export function applyConversation(conv: Conversation, ev: PultEvent): Conversati
 
     case 'tool.finished': {
       const toolUseId = str(d['toolUseId'])
-      const isError = d['isError'] === true
+      const isError = d['isError'] === true || (num(d['exitCode']) ?? 0) !== 0 || d['status'] === 'failed'
       const result = resultText(d['content'])
       const exitCode = num(d['exitCode'])
       const images = Array.isArray(d['images']) ? d['images'].filter((x): x is string => typeof x === 'string') : []
       const where = toolUseId ? locate(conv.items, (it) => it.type === 'tool' && it.toolUseId === toolUseId) : null
       const patch = {
-        state: (isError ? 'error' : 'ok') as ItemState,
+        state: (d['status'] === 'interrupted' || d['status'] === 'stopped' ? 'stopped' : isError ? 'error' : 'ok') as ItemState,
         endTs: ev.ts,
         endId: ev.id,
         ...(result !== undefined ? { result } : {}),
@@ -652,6 +657,7 @@ function settle(conv: Conversation, id: number, stoppedAt?: string): Conversatio
     if (it.type === 'model' && it.streaming) { changed = true; return { ...it, streaming: false } }
     if (it.type === 'tool' && stoppedAt && it.state === 'running') { changed = true; return { ...it, state: 'stopped', endTs: stoppedAt } }
     if (it.type === 'agent') {
+      if (it.background && stoppedAt) return it
       const inner = fix(it.items)
       const innerChanged = inner.some((x, i) => x !== it.items[i])
       const stop = stoppedAt !== undefined && it.state === 'running'
@@ -727,7 +733,7 @@ export function expirePermissionsBefore(conv: Conversation, beforeId: number): C
       const inner = fix(it.items)
       if (it.background && (it.background.lastEventId ?? it.id) < beforeId && it.state === 'running') {
         changed = true
-        return {...it,state:'stopped',items:inner}
+        return {...it,state:'stopped',items:inner.map(child => child.type === 'tool' && child.state === 'running' ? {...child,state:'stopped'} : child)}
       }
       return inner.some((x, i) => x !== it.items[i]) ? { ...it, items: inner } : it
     }
