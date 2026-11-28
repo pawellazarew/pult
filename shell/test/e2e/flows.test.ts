@@ -3,7 +3,7 @@
 // «Стоп» посреди хода; закрыть окно посреди хода — ход дошёл, после открытия история на месте.
 
 import assert from 'node:assert/strict'
-import { existsSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import type { Page } from 'playwright-core'
@@ -660,4 +660,89 @@ describe('окно: рабочие сценарии', () => {
     assert.match(await feedText(win), /Реплика перед закрытием окна/)
     await h.shot('reopened')
   })
+})
+
+it('редактор флоу открывается из Пульта и выполняет пример', async () => {
+  const h = await launch({ name: 'workflow-editor' })
+  try {
+    const openEditor = async (): Promise<Page> => {
+      const [editor] = await Promise.all([
+        h.app.waitForEvent('window', { timeout: 10_000 }),
+        h.win.getByTestId('open-flows').click({ timeout: 10_000 }),
+      ])
+      return editor
+    }
+    const editor = await openEditor()
+    await editor.getByRole('button', { name: /Запустить/ }).click()
+    await editor.locator('#status').filter({ hasText: /^Готово$/ }).waitFor({ timeout: 15_000 })
+    const runs = path.join(h.home, 'flows', 'runs')
+    const journals = readdirSync(runs).filter(file => file.endsWith('.jsonl'))
+    assert.equal(journals.length, 1)
+    const events = readFileSync(path.join(runs, journals[0]!), 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line) as { nodeId?: string; status: string })
+    assert.ok(events.some(event => event.nodeId && event.status === 'succeeded'))
+
+    const rendererId = await h.app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/flows/index.html'))
+      if (!win) throw Error('Не найдено окно редактора')
+      const id = win.webContents.id
+      win.webContents.forcefullyCrashRenderer()
+      return id
+    })
+    const crashes = path.join(h.home, 'logs', 'app-crashes.jsonl')
+    assert.ok(await waitFor(async () => existsSync(crashes) && readFileSync(crashes, 'utf8').trim().split('\n').some(line => {
+      const record = JSON.parse(line)
+      if (record.reason !== 'renderer') return false
+      const detail = JSON.parse(record.detail)
+      return detail.id === rendererId && typeof detail.reason === 'string' && typeof detail.exitCode === 'number'
+    })), 'В файле нет причины падения процесса редактора')
+    const restored = await openEditor()
+    const history = restored.getByRole('combobox', { name: 'История запусков' })
+    await history.selectOption(journals[0]!.slice(0, -'.jsonl'.length))
+    await restored.locator('#status').filter({ hasText: /^Готово$/ }).waitFor()
+    assert.match(await restored.locator('#log').innerText(), /Результат/)
+    await restored.close()
+  } finally {
+    await h.close()
+  }
+})
+
+it('редактор флоу связывает ответ модели с ходом демона', async () => {
+  const h = await launch({ name: 'workflow-model' })
+  try {
+    const client = await h.client()
+    const name = 'workflow-model'
+    await client.request('agent.start', { name, kind: 'claude', cwd: h.workDir(name, { scenario: 'simple' }) })
+    const [editor] = await Promise.all([
+      h.app.waitForEvent('window', { timeout: 10_000 }),
+      h.win.getByTestId('open-flows').click(),
+    ])
+    const common = { inputType: 'any', outputType: 'any', y: 0 }
+    const graph = {
+      id: 'test-model', name: 'Тест модели',
+      nodes: [
+        { ...common, id: 'start', label: 'Старт', x: 0, kind: 'start', config: {} },
+        { ...common, id: 'model', label: 'Ответ модели', x: 250, kind: 'model', outputType: 'string', config: { model: name, prompt: 'Ответь словом PULT' } },
+      ],
+      edges: [{ id: 'next', from: 'start', to: 'model', on: 'success' }],
+    }
+    await editor.locator('input[type=file]').setInputFiles({
+      name: 'test-model.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(graph)),
+    })
+    await editor.locator('#nodes').getByText('Ответ модели', { exact: true }).waitFor()
+    await editor.getByRole('button', { name: /Запустить/ }).click()
+    await editor.locator('#status').filter({ hasText: /^Готово$|^Ошибка$/ }).waitFor({ timeout: 20_000 })
+    const log = await editor.locator('#log').innerText()
+    assert.equal(await editor.locator('#status').innerText(), 'Готово', log)
+    const reply = await client.request('agent.wait', { name, until: ['idle','done'], timeoutMs: 3000 }) as { turnId?: string; text?: string }
+    assert.ok(reply.turnId && reply.text?.includes('PULT'))
+    assert.ok(log.includes(reply.turnId), 'Журнал запуска должен указывать тот же ход, что и демон')
+    const runs = path.join(h.home, 'flows', 'runs')
+    const [file] = readdirSync(runs).filter(f => f.endsWith('.json'))
+    assert.ok(file)
+    assert.equal(JSON.parse(readFileSync(path.join(runs, file), 'utf8')).output, reply.text)
+    await editor.close()
+  } finally {
+    await h.close()
+  }
 })

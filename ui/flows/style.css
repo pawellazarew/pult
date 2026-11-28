@@ -1,0 +1,394 @@
+:root {
+  font:
+    14px "Geist",
+    "Helvetica Neue",
+    sans-serif;
+  color: #dfe6e5;
+  background: #111617;
+  color-scheme: dark;
+  --line: #313a3b;
+  --mint: #8dedc3;
+  --muted: #a1aeac;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+header,
+.consolehead,
+.tools,
+.pair {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+header {
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+  background: #191f20;
+}
+.brand {
+  font-size: 19px;
+  letter-spacing: -1px;
+  margin-right: 10px;
+  white-space: nowrap;
+}
+.brand span {
+  color: var(--mint);
+  font-size: 26px;
+  vertical-align: middle;
+}
+.spacer {
+  flex: 1;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  background: #202728;
+  border: 1px solid #3a4545;
+  border-radius: 6px;
+  padding: 7px 10px;
+  min-width: 0;
+}
+button {
+  cursor: pointer;
+}
+button:hover {
+  background: #2f3a38;
+  border-color: #69837b;
+}
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--mint);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+.primary {
+  background: var(--mint);
+  color: #12231d;
+  border-color: transparent;
+  font-weight: 650;
+}
+.primary:hover {
+  background: #b1f8d8;
+}
+.spacer {
+  min-width: 0;
+}
+main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 172px minmax(120px, 1fr) 250px;
+}
+aside {
+  background: #191f20;
+  overflow: auto;
+  padding: 18px 14px;
+}
+h2 {
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin: 0 0 12px;
+  text-transform: uppercase;
+}
+aside h2:not(:first-child) {
+  margin-top: 24px;
+}
+.palette {
+  border-right: 1px solid var(--line);
+}
+.palette button {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border-color: transparent;
+  padding: 8px 3px;
+}
+.palette button:hover {
+  background: #283231;
+}
+.glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  background: #24463b;
+  color: #a8eccf;
+  border-radius: 6px;
+  font: bold 15px monospace;
+  margin-right: 8px;
+}
+.muted,
+small {
+  color: var(--muted);
+}
+#board {
+  position: relative;
+  overflow: hidden;
+  background-color: #121819;
+  background-image: radial-gradient(#34413e 1px, transparent 1.2px);
+  background-size: 20px 20px;
+  touch-action: none;
+}
+#world {
+  position: absolute;
+  transform-origin: 0 0;
+}
+#wires {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+}
+.wire {
+  stroke: #79968c;
+  stroke-width: 2;
+  fill: none;
+  pointer-events: none;
+}
+.wire.err {
+  stroke: #e59087;
+  stroke-dasharray: 5 3;
+}
+.wire.active {
+  stroke: #9ff6ce;
+  stroke-width: 3;
+}
+.hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 17;
+  cursor: pointer;
+  pointer-events: stroke;
+}
+.node {
+  width: 168px;
+  height: 76px;
+  position: absolute;
+  display: flex;
+  align-items: center;
+  padding: 10px 15px;
+  background: #212b2c;
+  border: 1px solid #53635f;
+  border-radius: 11px;
+  box-shadow: 0 5px 12px #0003;
+  cursor: grab;
+  user-select: none;
+}
+.node.sel {
+  border-color: var(--mint);
+  box-shadow: 0 0 0 2px #8dedc329;
+}
+.node .glyph {
+  flex: none;
+}
+.node b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node small {
+  font-size: 10px;
+  display: block;
+  margin-top: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.node .caption {
+  min-width: 0;
+}
+.socket {
+  position: absolute;
+  padding: 0;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #90b6a8;
+  background: #182620;
+  border-radius: 100%;
+  top: 30px;
+}
+.socket.in {
+  left: -8px;
+}
+.socket.out {
+  right: -8px;
+}
+.socket.pending {
+  background: var(--mint);
+}
+.state {
+  position: absolute;
+  color: var(--mint);
+  bottom: -18px;
+  left: 4px;
+  font-size: 10px;
+}
+.tools {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  padding: 4px;
+  background: #1b2222;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.tools button {
+  padding: 3px 8px;
+  border: 0;
+  background: transparent;
+}
+.tools output {
+  font: 12px monospace;
+}
+#inspector {
+  border-left: 1px solid var(--line);
+}
+label {
+  display: grid;
+  gap: 5px;
+  margin: 12px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+input,
+textarea,
+select {
+  width: 100%;
+}
+header select {
+  width: auto;
+  max-width: 190px;
+}
+textarea {
+  resize: vertical;
+  font: 12px/1.5 monospace;
+}
+.danger {
+  color: #f3afa9;
+}
+.console {
+  border-top: 1px solid var(--line);
+  background: #151b1c;
+}
+.consolehead {
+  padding: 8px 16px;
+}
+.consolehead button {
+  font-size: 12px;
+}
+#status {
+  color: var(--mint);
+  font: 12px monospace;
+}
+#log {
+  height: 72px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  padding: 8px 18px;
+  color: #b6c5bf;
+  font: 12px/1.6 monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.expanded #log {
+  height: 34vh;
+}
+#notice {
+  position: fixed;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #29433b;
+  color: white;
+  max-width: min(600px, 90%);
+  border-radius: 8px;
+  padding: 0;
+}
+#notice:not(:empty) {
+  padding: 10px 16px;
+}
+p {
+  line-height: 1.5;
+}
+.pair label {
+  width: 50%;
+}
+@media (max-width: 850px) {
+  main {
+    grid-template-columns: 120px minmax(120px, 1fr) 180px;
+  }
+  aside {
+    padding: 12px 8px;
+  }
+  .brand {
+    font-size: 16px;
+  }
+  header {
+    gap: 4px;
+    padding: 6px;
+  }
+  header button {
+    font-size: 12px;
+  }
+}
+@media (max-width: 570px) {
+  main {
+    grid-template-columns: minmax(140px, 1fr) 145px;
+    grid-template-rows: 45px 1fr;
+  }
+  .palette {
+    grid-column: 1/-1;
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+    padding: 0;
+    overflow-x: auto;
+  }
+  .palette h2 {
+    display: none;
+  }
+  .palette div {
+    display: flex;
+  }
+  .palette button {
+    width: auto;
+  }
+  .consolehead {
+    padding: 4px;
+  }
+  #log {
+    height: 44px;
+  }
+}
+.node[data-status="failed"] {
+  border-color: #e8968a;
+}
+.node[data-status="failed"] .state,
+#status[data-status="failed"] {
+  color: #f7a697;
+}
+.node[data-status="retrying"] .state {
+  color: #e8bf76;
+}
+.node[data-status="running"] {
+  border-color: #78c8ee;
+}
+.node[data-status="running"] .state {
+  color: #89ceef;
+}

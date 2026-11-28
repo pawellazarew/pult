@@ -11,11 +11,12 @@ import { getLanguage, isLanguageSetting } from '../../src/i18n/core.js'
 // сокета и PULT_HOME виден ему в daemon.status/doctor.run — это не секрет: без токена рукопожатие
 // не пройдёт, а песочница рендерера unix-сокетов не открывает).
 
-import { realpathSync, readFileSync, writeFileSync, statSync, accessSync, constants as fsConstants } from 'node:fs'
+import { createFlowService } from "./flows/service.mjs"
+import { appendFileSync, mkdirSync, renameSync, existsSync, realpathSync, readFileSync, writeFileSync, statSync, accessSync, constants as fsConstants } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
-  app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, protocol, session, shell, systemPreferences, Tray, WebContentsView,
+  app, BrowserWindow, clipboard, crashReporter, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, protocol, session, shell, systemPreferences, Tray, WebContentsView,
 } from 'electron'
 import type { IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, NativeImage, WebContents } from 'electron'
 import { readScopedImage } from '../../src/core/images.js'
@@ -81,6 +82,26 @@ function log(msg: string, extra?: Record<string, unknown>): void {
 
 let mainWindow: BrowserWindow | null = null
 let link: DaemonLink | null = null
+let flowWindow: BrowserWindow | null = null
+let flowRequest: ReturnType<typeof createFlowService> | null = null
+function crashRecord(reason: string, detail: string): void {
+  try {
+    const dir = path.join(pultHome || process.env.PULT_HOME || path.join(app.getPath('home'), '.pult'), 'logs')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const file = path.join(dir, 'app-crashes.jsonl')
+    if (existsSync(file) && statSync(file).size > 2_000_000) renameSync(file, file + '.1')
+    appendFileSync(file, JSON.stringify({ time: new Date().toISOString(), reason, detail: redactString(detail.slice(0,16000)) }) + '\n', {mode: 0o600})
+  } catch { /* A failed disk must not mask the original crash. */ }
+}
+process.on('uncaughtExceptionMonitor', err => crashRecord('main', err.stack || err.message))
+app.on('render-process-gone', (_event, contents, detail) => {
+  if (detail.reason === 'clean-exit') return
+  crashRecord('renderer', JSON.stringify({id:contents.id, ...detail}))
+  if (flowWindow?.webContents === contents) flowWindow.destroy()
+})
+app.on('child-process-gone', (_event, detail) => {
+  if (detail.reason !== 'clean-exit') crashRecord('child', JSON.stringify(detail))
+})
 let uiRoot = ''
 /** PULT_HOME — из paths() пакета, как у демона; пусто до boot. */
 let speech: LocalSpeech | null = null
@@ -161,7 +182,7 @@ function registerAppProtocol(): void {
   })
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(flows = false): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -187,10 +208,18 @@ function createWindow(): BrowserWindow {
   })
   win.once('ready-to-show', () => win.show())
   win.on('focus', () => { void link?.checkConnection() })
-  win.on('closed', () => { speech?.cancel(); microphoneUntil = 0; if (mainWindow === win) mainWindow = null })
+  win.on('closed', () => {
+    if (flows) {
+      flowWindow = null
+    } else {
+      speech?.cancel()
+      microphoneUntil = 0
+      if (mainWindow === win) mainWindow = null
+    }
+  })
   const wcId = win.webContents.id
   win.webContents.once('destroyed', () => link?.unsubscribePrefix(`${wcId}:`))
-  void win.loadURL(APP_INDEX)
+  void win.loadURL(flows ? APP_ORIGIN + '/flows/index.html' : APP_INDEX)
   return win
 }
 
@@ -459,6 +488,24 @@ async function imageForSession(sessionId: unknown, source: unknown) {
 }
 
 function registerIpc(): void {
+  ipcMain.handle('pult:open-flows', (e) => {
+    if (!trusted(e) || e.senderFrame?.url !== APP_INDEX) throw Error('Недоверенное окно')
+    flowWindow ??= createWindow(true)
+    if (flowWindow.isMinimized()) flowWindow.restore()
+    flowWindow.show()
+    flowWindow.focus()
+  })
+  ipcMain.handle('pult:flows', (e, method: string, route: string, body: unknown) => {
+    if (!trusted(e) || e.sender !== flowWindow?.webContents || e.senderFrame?.url !== APP_ORIGIN + '/flows/index.html') throw Error('Недоверенное окно')
+    if (method === 'POST' && route === '/api/crash') {
+      const crash = body as {message?:string;stack?:string} | null
+      crashRecord('flows', String(crash?.stack || crash?.message || 'Unknown error'))
+      return {}
+    }
+    if (!pultHome || !link) throw Error('Пульт ещё не готов')
+    flowRequest ??= createFlowService(pultHome, (m,p) => link!.call(m,p))
+    return flowRequest(method, route, body)
+  })
   ipcMain.on(IPC.reloadWindow, (e) => { if (trusted(e)) e.sender.reload() })
   ipcMain.on(IPC.languageGet, (e) => { e.returnValue = trusted(e) ? { language: getLanguage(), override: isLanguageSetting(process.env['PULT_LANG']) ? process.env['PULT_LANG'] : null } : { language: 'en', override: null } })
   ipcMain.handle(IPC.speech, async (e, action: unknown, wav: unknown, language: unknown): Promise<CallReply> => {
@@ -939,6 +986,12 @@ if (TEST_MODE) app.commandLine.appendSwitch('use-mock-keychain')
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
+  try {
+    const dumpDir = path.join(process.env.PULT_HOME || path.join(app.getPath('home'), '.pult'), 'logs', 'crash-dumps')
+    mkdirSync(dumpDir, {recursive: true, mode: 0o700})
+    app.setPath('crashDumps', dumpDir)
+    crashReporter.start({uploadToServer: false})
+  } catch (error) { log('Crash reporter unavailable', {error: String(error)}) }
   app.on('second-instance', (_e, argv) => {
     // Отвергнутая или отброшенная ссылка ведёт себя как второй запуск без ссылки: окно поднимается.
     const raw = linkFromArgv(argv)
@@ -956,6 +1009,7 @@ if (!app.requestSingleInstanceLock()) {
   if (TEST_MODE) (globalThis as LinkTestGlobals).__pultTestProtocolClient = registerScheme
   hardenWebContents()
   app.whenReady().then(boot).catch((e: unknown) => {
+    crashRecord('startup', (e as Error)?.stack || String(e))
     log(tr('старт оболочки провалился'), { error: (e as Error).message })
     linkGate.drop()
     dialog.showErrorBox(tr('Пульт не запустился'), (e as Error).message)

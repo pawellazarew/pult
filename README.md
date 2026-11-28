@@ -31,6 +31,14 @@ active turns. An executable change is not treated as proof of native protocol or
 Your messages longer than 500 characters start collapsed. Use **Expand / Collapse** to read the full
 message. Model replies show their full Markdown. Copy copies the complete original text, and search opens a matching message.
 
+## Workflow editor
+
+Open **Workflow editor** using the branch icon in the sidebar footer. Set the run input as JSON, select a node to configure input and output types, or select a connection to configure routing and field selection. Model nodes use the selected Pult session, including its history, permissions and model settings.
+
+Import and save a Pult workflow JSON to make it available as a reusable node in another workflow. Each run records node attempts, transitions, nested steps and failures. Graphs live in `~/.pult/flows/library/` and execution history in `~/.pult/flows/runs/`. Closing the editor keeps the run active while Pult is running. Quitting the application interrupts the run. Electron process failures are recorded in `~/.pult/logs/app-crashes.jsonl` and native crash dumps in `~/.pult/logs/crash-dumps/`. All paths respect `PULT_HOME`.
+
+Try the example with `{"failed": 0}` and then `{"failed": 1}` to exercise both branches. [Sample test-report workflow](docs/examples/check-test-report.json)
+
 ## Codex questions and mid-turn updates
 
 Codex questions appear as forms with choices and a custom answer field. Draft answers survive switching

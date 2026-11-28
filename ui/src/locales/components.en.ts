@@ -1,5 +1,6 @@
 /** English translations of application-owned component text. Placeholder values remain untouched. */
 export const componentsEn: Readonly<Record<string, string>> = {
+  "Редактор флоу": "Workflow editor",
   "Подробнее": "Details",
   "Обновление CLI": "CLI update",
   "Переподключаю CLI…": "Reconnecting CLIs…",
