@@ -123,7 +123,7 @@ describe('очередь реплик под полем ввода', () => {
     const h = html(Conversation, convProps(a))
     assert.match(h, /data-testid="send"[^>]*>.*В очередь/)
     assert.doesNotMatch(h, /data-testid="send"[^>]*disabled/, 'кнопка не заперта ходом (заперта только пустым полем)')
-    assert.match(h, /Добавь уточнение или следующую задачу/)
+    assert.match(h, /placeholder="Напиши сообщение…"/)
     assert.doesNotMatch(h, /Enter поставит|нажми ↑\/↓/)
     assert.equal((h.match(/data-testid="queue-item"/g) ?? []).length, 2)
     assert.match(text(h), /1 первая.*2 вторая/)

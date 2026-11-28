@@ -98,8 +98,8 @@
 .composer .composer-preferences .settings:hover { background: var(--sunk); }
 .composer .composer-preferences .settings > .provider-icon { width: 16px; height: 16px; }
 .composer .composer-preferences .settings > .ic { transform: none; }
-.composer-actions { flex: none; display: flex; gap: 4px; align-items: center; }
-.composer .composer-actions > .btn-primary, .composer .composer-actions > .composer-stop { width: 32px; height: 32px; padding: 7px; border-radius: 50%; font-size: 0; justify-content: center; gap: 0; }
+.composer-actions { flex: none; display: flex; flex-wrap: wrap; max-width: 100%; gap: 4px; align-items: center; }
+.composer .composer-actions > .composer-stop { width: 32px; height: 32px; padding: 7px; border-radius: 50%; font-size: 0; justify-content: center; gap: 0; }
 .composer .composer-actions > .btn-primary .ic, .composer .composer-actions > .composer-stop .ic { width: 18px; height: 18px; }
 .composer .composer-actions > .attach-picker { width: 30px; height: 30px; border: 0; padding: 0; justify-content: center; gap: 0; background: transparent; color: var(--mut); }
 .composer .composer-actions > .attach-picker > .ic { width: 18px; height: 18px; }
@@ -157,7 +157,7 @@
   .composer { padding: 10px var(--composer-gutter) max(10px, env(safe-area-inset-bottom)); }.composer .box { padding: 8px; }
   .composer .chat-status { flex: 1 1 190px; min-width: min(100%,190px); }.composer-toolbar { gap: 3px; }
   .composer .chat-status .settings { max-width: 140px; gap: 4px; overflow: hidden; font-size: 11px; }
-  .composer .chat-status .approval { max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .composer .chat-status .approval { white-space: nowrap; }
   .composer-actions { gap: 2px; }
   .parent-callout { width: calc(100% - 16px); padding: 10px; margin-bottom: max(8px,env(safe-area-inset-bottom)); }.parent-callout .btn { font-size: 11px; padding: 0 8px; }
   .app[data-interface-mode="focus"] .grid > .agents-col { width: 64px; }
@@ -182,19 +182,17 @@
 .speed-picker.fast { color: var(--accent); }.speed-picker > .ic { width: 17px; height: 17px; }
 @media(max-width:760px) {
   .composer .model-picker { max-width: 116px; }
-  .composer .effort-picker > span, .composer .approval-picker .approval, .composer .settings > .ic:last-child:not(:only-child) { display: none; }
-  .composer .effort-picker, .composer .approval-picker, .composer .speed-picker { width: 28px; min-width: 28px; padding: 5px; }
+  .composer .effort-picker > span, .composer .settings > .ic:last-child:not(:only-child) { display: none; }
+  .composer .effort-picker, .composer .speed-picker { width: 28px; min-width: 28px; padding: 5px; }
   .composer .settings { font-size: 11px; }
 }
 
 /* Keep controls in their own row when a narrow screen cannot fit the active-turn actions. */
 .composer .composer-actions > .btn { flex: none; }
-.composer .composer-actions > .btn[data-testid="steer"] { width: 30px; padding: 0; font-size: 0; justify-content: center; gap: 0; }
-.composer .composer-actions > .btn[data-testid="steer"] > .ic { width: 18px; height: 18px; }
 .composer .dictation-mic { width: 32px; padding: 0; justify-content: center; border: 0; background: transparent; }
 .composer .dictation-options { width: 20px; padding: 0; justify-content: center; gap: 0; border: 0; background: transparent; }
 @media(max-width:760px) {
-  .composer .composer-actions > .btn-primary, .composer .composer-actions > .composer-stop, .composer .dictation-mic { width: 34px; height: 34px; }
+  .composer .composer-actions > .composer-stop, .composer .dictation-mic { width: 34px; height: 34px; }
 }
 
 /* Service notices live in the overlay so status changes never resize the workspace. */
