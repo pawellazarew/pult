@@ -84,6 +84,7 @@ function fontsPlugin(faces) {
         const body = readFileSync(cssPath, 'utf8')
         if (!body.startsWith('@font-face')) writeFileSync(cssPath, faces + body)
         cpSync(join(UI, 'flows'), join(OUT, 'flows'), {recursive:true})
+        copyFileSync(join(ROOT, 'design/2026-11-06-design-system/tokens.css'), join(OUT, 'flows/design-tokens.css'))
         copyFileSync(join(UI, 'index.html'), join(OUT, 'index.html'))
         if (WATCH) process.stdout.write(`build-ui: ${new Date().toLocaleTimeString()} собрано\n`)
       })

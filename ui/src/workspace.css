@@ -255,3 +255,15 @@
 }
 
 .release-activity { display: block; margin-top: 6px; font-size: 12px; color: var(--faint); }
+
+.sidebar-top .flows-link[aria-current="page"], .rail-flows[aria-current="page"] {
+  color: var(--ink);
+  background: var(--selected);
+}
+.rail-flows { width: 100%; height: auto; padding-block: 4px; gap: 2px; font-size: var(--text-xs, 11px); }
+.flow-screen { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.flow-screen[hidden] { display: none; }
+.flow-screen > iframe { display: block; flex: 1; width: 100%; min-height: 0; border: 0; background: var(--ground); }
+.flow-screen > .conv-head .conv-title { flex: 1; }
+.app[data-conn="down"] .flows-active { filter: none; opacity: 1; }
+.app[data-conn="down"] .grid :is(.flow-screen button, [data-testid="open-flows"]) { pointer-events: auto; }

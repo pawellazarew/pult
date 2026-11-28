@@ -1,5 +1,7 @@
-const english = window.pultFlows?.language === "en";
+const bridge = window.parent.pultFlows;
+const english = bridge?.language === "en";
 const messages = {
+  Инспектор: "Inspector",
   Параллельно: "Parallel",
   "Выход ошибки": "Error output",
   "Вход следующего блока получит объект ошибки с причиной и номером попытки.":
@@ -141,8 +143,7 @@ if (english) {
       if (n.hasAttribute(key)) n.setAttribute(key, t(n.getAttribute(key)));
 }
 const $ = (id) => document.getElementById(id);
-const api = (method, path, body) =>
-  window.parent.pultFlows.request(method, path, body);
+const api = (method, path, body) => bridge.request(method, path, body);
 const uid = () => crypto.randomUUID();
 // Simple 24px outline icons use the same stroke treatment as Pult controls.
 const paths = {
@@ -157,6 +158,8 @@ const paths = {
   fail: "M12 3 2 20h20zM12 9v4m0 3v.1",
   flow: "M3 4h6v6H3zM15 14h6v6h-6zM6 10v7h9",
   model: "M6 6h12v12H6zM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4",
+  palette: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  inspector: "M3 4h18v16H3zM13 4v16",
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",
   fit: "M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6",
@@ -305,13 +308,16 @@ function view() {
   $("zoom").textContent = Math.round(scale * 100) + "%";
 }
 function zoomAt(k, x, y) {
+  autoFit = false;
   const s = Math.max(0.18, Math.min(2.5, scale * k));
   offset.x = x - ((x - offset.x) * s) / scale;
   offset.y = y - ((y - offset.y) * s) / scale;
   scale = s;
   view();
 }
+let autoFit = true;
 function fit() {
+  autoFit = true;
   const ax = graph.nodes.map((n) => n.x),
     ay = graph.nodes.map((n) => n.y),
     r = $("board").getBoundingClientRect();
@@ -330,7 +336,7 @@ function fit() {
   };
   view();
 }
-const portY = (n, side) => n.y + (side === "error" ? 61 : 38);
+const portY = (n, side) => n.y + (side === "error" ? 62 : 38);
 function wires() {
   const svg = $("wires");
   svg.replaceChildren();
@@ -382,7 +388,20 @@ function wires() {
     }
   }
 }
-function choose(id) {
+function showPanel(name) {
+  document.body.dataset.panel = name || "";
+  for (const id of ["palette", "inspector"])
+    $("toggle-" + id).setAttribute("aria-expanded", String(id === name));
+}
+for (const id of ["palette", "inspector"]) {
+  const b = $("toggle-" + id);
+  b.title = b.textContent.trim();
+  b.setAttribute("aria-label", b.title);
+  b.prepend(icon(id));
+  b.onclick = () => showPanel(document.body.dataset.panel === id ? null : id);
+}
+function choose(id, panel = id ? "inspector" : null) {
+  showPanel(panel);
   selected = id;
   pending = null;
   draw();
@@ -596,6 +615,7 @@ function field(root, title, value, onChange, opts = {}) {
   const label = el("label", "field", title),
     tag = opts.options ? "select" : opts.multi ? "textarea" : "input",
     f = el(tag);
+  f.setAttribute("aria-label", title);
   if (opts.options)
     for (const o of opts.options) {
       const [val, txt] = Array.isArray(o) ? o : [o, o];
@@ -949,7 +969,8 @@ function inspect() {
       ),
     );
   }
-  if (selected) side.append(button(t("Настройки потока"), () => choose(null)));
+  if (selected)
+    side.append(button(t("Настройки потока"), () => choose(null, "inspector")));
 }
 function guard() {
   if (invalid.size)
@@ -1007,6 +1028,7 @@ function open(g, isDirty = false) {
   clearInvalid();
   pending = null;
   selected = null;
+  showPanel(null);
   states = {};
   runToken++;
   $("run").disabled = false;
@@ -1059,13 +1081,21 @@ for (const id of [
     fit: "fit",
   }[id];
   if (name) {
+    if (["new", "import", "export"].includes(id)) {
+      const label = b.textContent.trim();
+      b.setAttribute("aria-label", label);
+      b.title = label;
+      b.replaceChildren(el("span", "action-label", label));
+    }
     if (id === "minus" || id === "plus") b.replaceChildren();
     b.prepend(icon(name));
   }
 }
 for (const [kind, name] of Object.entries(kinds)) {
   const b = button("", () => add(kind));
-  b.append(glyph(kind), document.createTextNode(name));
+  b.title = name;
+  b.setAttribute("aria-label", name);
+  b.append(glyph(kind), el("span", "palette-label", name));
   $("kinds").append(b);
 }
 $("library").onchange = handler((e) => {
@@ -1129,6 +1159,7 @@ $("board").onpointerdown = (e) => {
   drag(
     e,
     (dx, dy) => {
+      autoFit = false;
       offset = { x: x + dx, y: y + dy };
       view();
     },
@@ -1221,7 +1252,7 @@ $("run").onclick = handler(async () => {
   try {
     payload = JSON.parse(input);
   } catch {
-    choose(null);
+    choose(null, "inspector");
     throw Error(t("Вход запуска должен содержать корректный JSON"));
   }
   const token = ++runToken;
@@ -1270,6 +1301,25 @@ history.onchange = handler(async () => {
   if (history.value) await watch(history.value, ++runToken);
 });
 window.addEventListener("keydown", (e) => {
+  if (
+    window !== window.parent &&
+    (e.metaKey || e.ctrlKey) &&
+    [",", "n", "k"].includes(e.key.toLowerCase())
+  ) {
+    e.preventDefault();
+    window.parent.postMessage(
+      {
+        type: "pult:flow-shortcut",
+        key: e.key,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+      },
+      "*",
+    );
+    return;
+  }
   if (e.key === "Escape") choose(null);
   if ((e.metaKey || e.ctrlKey) && e.key === "s") {
     e.preventDefault();
@@ -1311,4 +1361,7 @@ async function init() {
     inspect();
   } catch {}
 }
+new ResizeObserver(([entry]) => {
+  if (autoFit && entry.contentRect.width && entry.contentRect.height) fit();
+}).observe($("board"));
 init();

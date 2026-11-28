@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Редактор потоков</title>
+    <link rel="stylesheet" href="./design-tokens.css" />
     <link rel="stylesheet" href="../app.css" />
     <link rel="stylesheet" href="./style.css" />
     <script src="./appearance.js" type="module"></script>
@@ -11,10 +12,25 @@
   </head>
   <body>
     <header>
-      <b class="brand">Потоки</b
-      ><select id="library" aria-label="Открыть поток"></select
+      <button
+        id="toggle-palette"
+        class="btn btn-ghost panel-toggle"
+        aria-controls="palette"
+        aria-expanded="false"
+      >
+        Блоки
+      </button>
+      <select id="library" aria-label="Открыть поток"></select
       ><button id="new" title="Новый поток">Новый</button>
       <div class="spacer"></div>
+      <button
+        id="toggle-inspector"
+        class="btn btn-ghost panel-toggle"
+        aria-controls="inspector"
+        aria-expanded="false"
+      >
+        Инспектор
+      </button>
       <button id="import">Импорт</button
       ><input
         id="file"
@@ -27,7 +43,7 @@
       </button>
     </header>
     <main>
-      <aside class="palette">
+      <aside id="palette" class="palette">
         <h2>Блоки</h2>
         <div id="kinds"></div>
         <h2>Подпотоки</h2>

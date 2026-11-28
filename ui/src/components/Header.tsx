@@ -33,7 +33,6 @@ export function Header(p: {
   const tone = !up ? daemonTone : p.noticeTone === 'fail' || p.doctorTone === 'fail' || p.guard.tone === 'fail' ? 'fail' : p.noticeTone === 'wait' || p.doctorTone === 'wait' ? 'wait' : 'ok'
   const uptime = p.status ? p.status.uptimeMs + Math.max(0, p.now - p.statusAt) : null
   return <footer className="sidebar-footer" aria-label={t('Помощь и настройки')} data-testid="sidebar-footer">
-    {typeof window !== 'undefined' && 'pultFlows' in window && <button type="button" className="footer-icon" data-testid="open-flows" title={t('Редактор флоу')} aria-label={t('Редактор флоу')} onClick={() => (window as unknown as {pultFlows:{open():Promise<void>}}).pultFlows.open()}><Icon name="branch" /></button>}
     {p.onAddProject && <button type="button" className="footer-icon" title={t('Добавить проект')} aria-label={t('Добавить проект')} onClick={p.onAddProject}><Icon name="folder-plus" /></button>}
     <button type="button" className="footer-icon" aria-pressed={p.inboxOpen} onClick={p.onInbox} data-testid="toggle-inbox" title="Inbox" aria-label={`Inbox: ${p.inboxCount}`}><Icon name="inbox" />{p.inboxCount > 0 && <span className="footer-badge" data-testid="inbox-count">{p.inboxCount}</span>}</button>
     <details ref={health} className="health-menu" data-testid="health-menu">

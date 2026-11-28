@@ -204,12 +204,8 @@ const bridge: PultBridge = {
   },
 }
 
-if (location.pathname === '/flows/index.html') {
-  contextBridge.exposeInMainWorld('pultFlows', {
-    language: getLanguage(),
-    request: (method: string, route: string, body?: unknown) => ipcRenderer.invoke('pult:flows', method, route, body),
-  })
-} else {
-  contextBridge.exposeInMainWorld('pultFlows', { open: () => ipcRenderer.invoke('pult:open-flows') })
-  contextBridge.exposeInMainWorld('pult', bridge)
-}
+contextBridge.exposeInMainWorld('pultFlows', {
+  language: getLanguage(),
+  request: (method: string, route: string, body?: unknown) => ipcRenderer.invoke('pult:flows', method, route, body),
+})
+contextBridge.exposeInMainWorld('pult', bridge)

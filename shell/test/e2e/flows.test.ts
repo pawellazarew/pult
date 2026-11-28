@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import type { Page } from 'playwright-core'
+import type { FrameLocator, Page } from 'playwright-core'
 import { launch, ONE_PX_PNG, waitFor } from './harness.js'
 import type { Harness } from './harness.js'
 
@@ -662,28 +662,36 @@ describe('окно: рабочие сценарии', () => {
   })
 })
 
+async function openFlowWorkspace(page: Page): Promise<FrameLocator> {
+  await page.getByTestId('open-flows').click()
+  const editor = page.frameLocator('[data-testid="flow-workspace"]')
+  await editor.getByTestId('flow-run').waitFor()
+  return editor
+}
+
 it('редактор флоу открывается из Пульта и выполняет пример', async () => {
   const h = await launch({ name: 'workflow-editor' })
   try {
-    const openEditor = async (): Promise<Page> => {
-      const [editor] = await Promise.all([
-        h.app.waitForEvent('window', { timeout: 10_000 }),
-        h.win.getByTestId('open-flows').click({ timeout: 10_000 }),
-      ])
-      return editor
-    }
-    const editor = await openEditor()
+    const editor = await openFlowWorkspace(h.win)
+    assert.equal(h.app.windows().length, 1)
+    if (!await editor.getByLabel('Название', { exact: true }).isVisible()) await editor.locator('#toggle-inspector').click()
+    await editor.getByLabel('Название', { exact: true }).fill('Мой черновик флоу')
+    await h.win.getByTestId('new-agent').first().click()
+    await h.win.getByTestId('draft-input').waitFor()
+    await openFlowWorkspace(h.win)
+    assert.equal(await editor.getByLabel('Название', { exact: true }).inputValue(), 'Мой черновик флоу')
     await h.win.getByTestId('open-settings').click()
     for (const theme of ['dark', 'light']) {
       await h.win.locator('#appearance-theme').selectOption(theme)
-      await editor.locator('html[data-theme="' + theme + '"]').waitFor()
-      const palette = (page: Page) => page.evaluate(() => {
+      await editor.locator('html[data-theme="' + theme + '"]').waitFor({ state: 'attached' })
+      const palette = (page: Page | FrameLocator) => page.locator('body').evaluate(() => {
         const css = getComputedStyle(document.body)
         return [css.getPropertyValue('--ground').trim(), css.getPropertyValue('--accent').trim(), css.fontFamily]
       })
       assert.deepEqual(await palette(editor), await palette(h.win))
     }
     await h.win.keyboard.press('Escape')
+    if (!await h.win.getByTestId('flow-workspace').isVisible()) await openFlowWorkspace(h.win)
     await editor.getByRole('button', { name: /Запустить/ }).click()
     await editor.locator('#status').filter({ hasText: /^Готово$/ }).waitFor({ timeout: 15_000 })
     const runs = path.join(h.home, 'flows', 'runs')
@@ -693,8 +701,9 @@ it('редактор флоу открывается из Пульта и вып
       .map(line => JSON.parse(line) as { nodeId?: string; status: string })
     assert.ok(events.some(event => event.nodeId && event.status === 'succeeded'))
 
-    const rendererId = await h.app.evaluate(({ BrowserWindow }) => {
-      const win = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/flows/index.html'))
+    const rendererId = await h.app.evaluate(({ app, BrowserWindow }) => {
+      process.once('SIGUSR2', () => app.emit('activate'))
+      const [win] = BrowserWindow.getAllWindows()
       if (!win) throw Error('Не найдено окно редактора')
       const id = win.webContents.id
       win.webContents.forcefullyCrashRenderer()
@@ -707,12 +716,14 @@ it('редактор флоу открывается из Пульта и вып
       const detail = JSON.parse(record.detail)
       return detail.id === rendererId && typeof detail.reason === 'string' && typeof detail.exitCode === 'number'
     })), 'В файле нет причины падения процесса редактора')
-    const restored = await openEditor()
+    assert.ok(await waitFor(async () => h.win.isClosed()), 'После падения главное окно должно закрыться')
+    const reopened = h.app.waitForEvent('window', { timeout: 15_000 })
+    h.app.process().kill('SIGUSR2')
+    const restored = await openFlowWorkspace(await reopened)
     const history = restored.getByRole('combobox', { name: 'История запусков' })
     await history.selectOption(journals[0]!.slice(0, -'.jsonl'.length))
     await restored.locator('#status').filter({ hasText: /^Готово$/ }).waitFor()
     assert.match(await restored.locator('#log').innerText(), /Результат/)
-    await restored.close()
   } finally {
     await h.close()
   }
@@ -725,10 +736,7 @@ it('редактор флоу связывает ответ модели с хо
     const client = await h.client()
     const name = 'workflow-model'
     await client.request('agent.start', { name, kind: 'claude', cwd: h.workDir(name, { scenario: 'simple' }) })
-    const [editor] = await Promise.all([
-      h.app.waitForEvent('window', { timeout: 10_000 }),
-      h.win.getByTestId('open-flows').click(),
-    ])
+    const editor = await openFlowWorkspace(h.win)
     const common = { inputType: 'any', outputType: 'any', y: 0 }
     const graph = {
       id: 'test-model', name: 'Тест модели',
@@ -753,7 +761,6 @@ it('редактор флоу связывает ответ модели с хо
     const [file] = readdirSync(runs).filter(f => f.endsWith('.json'))
     assert.ok(file)
     assert.equal(JSON.parse(readFileSync(path.join(runs, file), 'utf8')).output, reply.text)
-    await editor.close()
   } finally {
     await h.close()
   }
@@ -763,10 +770,7 @@ it('редактор флоу запускает параллельные вет
   const h = await launch({ name: 'workflow-parallel' })
   try {
     await h.win.locator('.app[data-conn="up"]').waitFor()
-    const [editor] = await Promise.all([
-      h.app.waitForEvent('window'),
-      h.win.getByTestId('open-flows').click(),
-    ])
+    const editor = await openFlowWorkspace(h.win)
     const block = (id: string, kind: string, x: number, config: Record<string, unknown> = {}) =>
       ({ id, label: id, kind, x, y: 0, inputType: 'any', outputType: 'any', config })
     const child = (id: string, succeeds: boolean) => ({
@@ -779,12 +783,13 @@ it('редактор флоу запускает параллельные вет
       nodes: [block('launch', 'start', 0), block('recover', 'constant', 550, { value: 'handled' })],
       edges: [],
     }
-    await editor.evaluate(async graphs => {
-      const bridge = (window as unknown as { pultFlows: { request(method: string, route: string, body: unknown): Promise<unknown> } }).pultFlows
+    await editor.locator('body').evaluate(async (_body, graphs) => {
+      const bridge = (window.parent as unknown as { pultFlows: { request(method: string, route: string, body: unknown): Promise<unknown> } }).pultFlows
       for (const graph of graphs) await bridge.request('PUT', '/api/library', graph)
     }, [child('alpha', true), child('beta', true), child('broken', false), parent])
-    await editor.reload()
+    await editor.locator('body').evaluate(() => location.reload())
     await editor.locator('#library').selectOption('parent')
+    if (!await editor.locator('#kinds').isVisible()) await editor.locator('#toggle-palette').click()
     await editor.locator('#kinds').getByRole('button', { name: 'Параллельно' }).click()
     const add = editor.getByRole('button', { name: 'Добавить ветку' })
     for (const [index, name] of ['alpha', 'beta'].entries()) {
@@ -830,7 +835,6 @@ it('редактор флоу запускает параллельные вет
     const saved = JSON.parse(readFileSync(target, 'utf8'))
     assert.ok(saved.edges.some((e: { on: string; to: string }) => e.on === 'error' && e.to === 'recover'))
     assert.deepEqual(saved.nodes.find((n: { kind: string }) => n.kind === 'parallel').config.branches, ['alpha', 'broken'])
-    await editor.close()
   } finally {
     await h.close()
   }

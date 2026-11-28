@@ -82,7 +82,6 @@ function log(msg: string, extra?: Record<string, unknown>): void {
 
 let mainWindow: BrowserWindow | null = null
 let link: DaemonLink | null = null
-let flowWindow: BrowserWindow | null = null
 let flowRequest: ReturnType<typeof createFlowService> | null = null
 function crashRecord(reason: string, detail: string): void {
   try {
@@ -97,7 +96,7 @@ process.on('uncaughtExceptionMonitor', err => crashRecord('main', err.stack || e
 app.on('render-process-gone', (_event, contents, detail) => {
   if (detail.reason === 'clean-exit') return
   crashRecord('renderer', JSON.stringify({id:contents.id, ...detail}))
-  if (flowWindow?.webContents === contents) flowWindow.destroy()
+  if (mainWindow?.webContents === contents) mainWindow.destroy()
 })
 app.on('child-process-gone', (_event, detail) => {
   if (detail.reason !== 'clean-exit') crashRecord('child', JSON.stringify(detail))
@@ -182,7 +181,7 @@ function registerAppProtocol(): void {
   })
 }
 
-function createWindow(flows = false): BrowserWindow {
+function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -209,17 +208,13 @@ function createWindow(flows = false): BrowserWindow {
   win.once('ready-to-show', () => win.show())
   win.on('focus', () => { void link?.checkConnection() })
   win.on('closed', () => {
-    if (flows) {
-      flowWindow = null
-    } else {
-      speech?.cancel()
-      microphoneUntil = 0
-      if (mainWindow === win) mainWindow = null
-    }
+    speech?.cancel()
+    microphoneUntil = 0
+    if (mainWindow === win) mainWindow = null
   })
   const wcId = win.webContents.id
   win.webContents.once('destroyed', () => link?.unsubscribePrefix(`${wcId}:`))
-  void win.loadURL(flows ? APP_ORIGIN + '/flows/index.html' : APP_INDEX)
+  void win.loadURL(APP_INDEX)
   return win
 }
 
@@ -488,15 +483,8 @@ async function imageForSession(sessionId: unknown, source: unknown) {
 }
 
 function registerIpc(): void {
-  ipcMain.handle('pult:open-flows', (e) => {
-    if (!trusted(e) || e.senderFrame?.url !== APP_INDEX) throw Error('Недоверенное окно')
-    flowWindow ??= createWindow(true)
-    if (flowWindow.isMinimized()) flowWindow.restore()
-    flowWindow.show()
-    flowWindow.focus()
-  })
   ipcMain.handle('pult:flows', (e, method: string, route: string, body: unknown) => {
-    if (!trusted(e) || e.sender !== flowWindow?.webContents || e.senderFrame?.url !== APP_ORIGIN + '/flows/index.html') throw Error('Недоверенное окно')
+    if (!trusted(e) || e.sender !== mainWindow?.webContents || e.senderFrame !== e.sender.mainFrame || e.senderFrame.url !== APP_INDEX) throw Error('Недоверенное окно')
     if (method === 'POST' && route === '/api/crash') {
       const crash = body as {message?:string;stack?:string} | null
       crashRecord('flows', String(crash?.stack || crash?.message || 'Unknown error'))

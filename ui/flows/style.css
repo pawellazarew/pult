@@ -1,4 +1,7 @@
+/* The graph's 168 × 76 geometry and port offsets are shared with SVG routing. */
 body {
+  --gutter: var(--space-16);
+  container: flow-workspace / inline-size;
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -9,26 +12,21 @@ header,
 .pair {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-8);
 }
 header {
-  min-height: 54px;
-  padding: 9px 18px;
+  min-height: calc(var(--control-md) + 16px);
+  padding: var(--space-8) var(--gutter);
   border-bottom: 1px solid var(--hair);
   background: var(--ground);
-  flex-wrap: wrap;
-}
-.brand {
-  font: 550 17px var(--disp);
-  margin-right: 8px;
-  white-space: nowrap;
+  flex-wrap: nowrap;
 }
 .spacer {
   flex: 1;
   min-width: 0;
 }
 button.btn {
-  border-radius: 7px;
+  border-radius: var(--radius-md);
 }
 input,
 select,
@@ -41,8 +39,8 @@ select {
   color: var(--ink);
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 7px;
-  padding: 5px 7px;
+  border-radius: var(--radius-md);
+  padding: var(--space-4) var(--space-6);
 }
 header select {
   width: auto;
@@ -52,6 +50,7 @@ header select {
 main {
   flex: 1;
   min-height: 0;
+  position: relative;
   display: grid;
   grid-template-columns: clamp(160px, 15vw, 210px) minmax(120px, 1fr) clamp(
       220px,
@@ -62,36 +61,36 @@ main {
 aside {
   overflow: auto;
   min-width: 0;
-  padding: 18px 16px;
+  padding: var(--space-16) var(--space-16);
 }
 aside h2 {
-  margin: 0 0 12px;
-  font: 550 14px var(--disp);
+  margin: 0 0 var(--space-12);
+  font: 550 var(--text-base) var(--disp);
   color: var(--ink);
 }
 .palette {
   background: var(--sidebar);
   border-right: 1px solid var(--hair);
-  padding-inline: 10px;
+  padding-inline: var(--space-10);
 }
 .palette h2 {
-  margin-left: 7px;
+  margin-left: var(--space-6);
 }
 .palette h2:not(:first-child) {
   border-top: 1px solid var(--hair);
-  margin: 14px 0 8px;
-  padding: 16px 7px 0;
+  margin: var(--space-12) 0 var(--space-8);
+  padding: var(--space-16) var(--space-6) 0;
 }
 .palette button {
-  height: 34px;
+  height: var(--control-lg);
   max-width: 100%;
   width: 100%;
   justify-content: flex-start;
-  gap: 9px;
+  gap: var(--space-8);
   background: transparent;
   border-color: transparent;
   text-align: left;
-  padding: 0 8px;
+  padding: 0 var(--space-8);
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -101,11 +100,11 @@ aside h2 {
 }
 .palette small {
   display: block;
-  padding: 5px 7px;
+  padding: var(--space-4) var(--space-6);
 }
 .muted,
 small {
-  color: var(--faint);
+  color: var(--mut);
   line-height: 1.5;
 }
 .glyph {
@@ -115,7 +114,7 @@ small {
   color: var(--mut);
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .glyph[data-kind="model"],
 .glyph[data-kind="flow"] {
@@ -151,7 +150,7 @@ small {
   overflow: visible;
 }
 .wire {
-  stroke: var(--faint);
+  stroke: var(--mut);
   stroke-width: 1.8;
   fill: none;
   pointer-events: none;
@@ -179,7 +178,7 @@ small {
   pointer-events: stroke;
 }
 .edge-label {
-  font: 550 11px var(--body);
+  font: 550 var(--text-xs) var(--body);
   fill: var(--mut);
   stroke: var(--ground);
   stroke-width: 4px;
@@ -200,18 +199,18 @@ small {
   height: 76px;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 10px 12px;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-12);
   color: var(--ink);
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   box-shadow: 0 2px 4px color-mix(in srgb, var(--ink) 8%, transparent);
   cursor: grab;
   user-select: none;
 }
 .node:hover {
-  border-color: var(--faint);
+  border-color: var(--mut);
 }
 .node:active {
   cursor: grabbing;
@@ -236,11 +235,11 @@ small {
   white-space: nowrap;
 }
 .node b {
-  font: 550 13px var(--disp);
+  font: 550 var(--text-md) var(--disp);
 }
 .node small {
-  font: 10px/1.4 var(--mono);
-  margin-top: 5px;
+  font: var(--text-2xs) / 1.4 var(--mono);
+  margin-top: var(--space-4);
 }
 .socket {
   position: absolute;
@@ -248,7 +247,7 @@ small {
   top: 30px;
   width: 14px;
   height: 14px;
-  border: 2px solid var(--faint);
+  border: 2px solid var(--line-strong);
   border-radius: 50%;
   background: var(--panel);
   cursor: crosshair;
@@ -268,9 +267,9 @@ small {
   position: absolute;
   bottom: -19px;
   left: 4px;
-  font: 550 11px/1.4 var(--body);
+  font: 550 var(--text-xs) / 1.4 var(--body);
   background: var(--ground);
-  padding: 0 3px;
+  padding: 0 var(--space-2);
 }
 [data-status="succeeded"] {
   --state-color: var(--ok);
@@ -295,20 +294,20 @@ small {
   position: absolute;
   bottom: 16px;
   left: 16px;
-  padding: 3px;
-  gap: 1px;
+  padding: var(--space-2);
+  gap: var(--space-0);
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
 }
 .tools .btn {
-  height: 26px;
-  padding: 0 6px;
+  height: var(--control-sm);
+  padding: 0 var(--space-6);
 }
 .tools output {
   min-width: 36px;
   text-align: center;
-  font: 11px var(--mono);
+  font: var(--text-xs) var(--mono);
   color: var(--mut);
 }
 #inspector {
@@ -316,11 +315,11 @@ small {
   border-left: 1px solid var(--hair);
 }
 #inspector .btn {
-  margin: 4px 5px 4px 0;
+  margin: var(--space-4) var(--space-4) var(--space-4) 0;
 }
 label.field {
-  margin: 12px 0;
-  font-size: 12px;
+  margin: var(--space-12) 0;
+  font-size: var(--text-sm);
   color: var(--mut);
   font-weight: 500;
 }
@@ -332,31 +331,31 @@ label.field {
 }
 .field textarea {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 #inspector p {
   line-height: 1.55;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 .console {
   border-top: 1px solid var(--hair);
   background: var(--panel);
 }
 .consolehead {
-  min-height: 42px;
-  padding: 6px 16px;
+  min-height: calc(var(--control-md) + 12px);
+  padding: var(--space-6) var(--space-16);
 }
 .consolehead b {
-  font: 550 13px var(--disp);
+  font: 550 var(--text-md) var(--disp);
 }
 .consolehead select {
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 #status {
   display: inline-flex;
-  gap: 6px;
+  gap: var(--space-6);
   align-items: center;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
 }
 #status::before {
   content: "";
@@ -369,10 +368,10 @@ label.field {
   height: 74px;
   overflow: auto;
   border-top: 1px solid var(--hair);
-  padding: 7px 16px;
+  padding: var(--space-6) var(--space-16);
   color: var(--mut);
   background: var(--ground);
-  font: 11.5px/1.65 var(--mono);
+  font: var(--text-xs) / 1.6 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -385,55 +384,14 @@ label.field {
   left: 50%;
   transform: translateX(-50%);
   max-width: min(600px, 90%);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--panel);
   color: var(--ink);
 }
 #notice:not(:empty) {
-  padding: 8px 12px;
+  padding: var(--space-8) var(--space-12);
   border: 1px solid var(--line);
   box-shadow: var(--shadow);
-}
-@media (max-width: 850px) {
-  main {
-    grid-template-columns: 135px minmax(120px, 1fr) 190px;
-  }
-  aside {
-    padding: 12px 8px;
-  }
-  header {
-    padding: 6px;
-    gap: 4px;
-  }
-}
-@media (max-width: 570px) {
-  main {
-    grid-template-columns: minmax(140px, 1fr) 145px;
-    grid-template-rows: 45px 1fr;
-  }
-  .palette {
-    grid-column: 1/-1;
-    display: flex;
-    align-items: center;
-    white-space: nowrap;
-    padding: 0;
-    overflow-x: auto;
-  }
-  .palette h2 {
-    display: none;
-  }
-  .palette div {
-    display: flex;
-  }
-  .palette button {
-    width: auto;
-  }
-  .consolehead {
-    padding: 4px;
-  }
-  #log {
-    height: 44px;
-  }
 }
 .node b {
   display: -webkit-box;
@@ -446,12 +404,12 @@ label.field {
 .socket.error {
   width: 17px;
   height: 17px;
-  top: 52px;
+  top: 53px;
   right: -9px;
   display: grid;
   place-items: center;
   border: 1px solid var(--fail-edge);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--fail);
   background: var(--panel);
 }
@@ -469,21 +427,165 @@ label.field {
   color: var(--accent);
 }
 .node small.parallel-summary {
-  margin-top: 2px;
-  font: 10px/1.2 var(--body);
+  margin-top: var(--space-2);
+  font: var(--text-2xs) / 1.2 var(--body);
   color: var(--accent);
 }
 .branch-row {
   display: flex;
   align-items: flex-end;
-  gap: 3px;
+  gap: var(--space-2);
 }
 .branch-row .field {
   flex: 1;
   min-width: 0;
-  margin-bottom: 6px;
+  margin-bottom: var(--space-6);
 }
 #inspector .branch-row .btn {
-  margin: 0 0 6px;
-  padding: 0 5px;
+  margin: 0 0 var(--space-6);
+  padding: 0 var(--space-4);
+}
+
+header .btn,
+.consolehead .btn,
+header select,
+.consolehead select,
+.field input,
+.field select {
+  height: var(--control-md);
+}
+header .btn,
+.consolehead .btn {
+  flex: none;
+}
+header select {
+  min-width: 0;
+  flex: 0 1 auto;
+  text-overflow: ellipsis;
+}
+header .panel-toggle {
+  display: none;
+}
+.palette-label {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.socket::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+}
+.socket {
+  z-index: 1;
+}
+@container flow-workspace (max-width:1000px) {
+  main {
+    display: block;
+  }
+  #board {
+    position: absolute;
+    inset: 0 0 0 44px;
+  }
+  .palette,
+  #inspector {
+    position: absolute;
+    inset-block: 0;
+    z-index: var(--z-popover);
+  }
+  .palette {
+    width: 44px;
+    inset-inline-start: 0;
+    padding: var(--space-8) var(--space-4);
+  }
+  .palette h2,
+  .palette #children,
+  .palette-label {
+    display: none;
+  }
+  .palette button {
+    height: var(--control-lg);
+    padding: 0;
+    justify-content: center;
+  }
+  body[data-panel="palette"] .palette {
+    width: min(220px, 65%);
+    padding: var(--gutter);
+    box-shadow: var(--shadow);
+  }
+  body[data-panel="palette"] .palette h2,
+  body[data-panel="palette"] .palette #children,
+  body[data-panel="palette"] .palette-label {
+    display: block;
+  }
+  body[data-panel="palette"] .palette button {
+    justify-content: flex-start;
+    padding-inline: var(--space-6);
+  }
+  #inspector {
+    display: none;
+    right: 0;
+    width: min(260px, 54%);
+    box-shadow: var(--shadow);
+  }
+  body[data-panel="inspector"] #inspector {
+    display: block;
+  }
+  header .panel-toggle {
+    display: inline-flex;
+  }
+  header .panel-toggle[aria-expanded="true"] {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  header,
+  .consolehead {
+    gap: var(--space-4);
+    padding-inline: var(--space-12);
+  }
+}
+@container flow-workspace (max-width:800px) {
+  header .panel-toggle,
+  header :is(#new, #import, #export) {
+    padding: 0;
+    justify-content: center;
+    width: var(--control-md);
+    gap: 0;
+  }
+  header .panel-toggle {
+    font-size: 0 !important;
+  }
+  header .action-label {
+    display: none;
+  }
+  header select {
+    max-width: min(32cqw, 220px);
+  }
+}
+@container flow-workspace (max-width:520px) {
+  .consolehead b {
+    font-size: var(--text-sm);
+  }
+  .consolehead select {
+    width: auto !important;
+    max-width: 25cqw !important;
+  }
+  header,
+  .consolehead {
+    padding-inline: var(--space-6);
+  }
+}
+
+/* Native selects center the option text themselves. Pult field padding is for
+   auto-height inputs and would clip the text inside these fixed-height rows. */
+#inspector .field select,
+#inspector .field input,
+header select,
+.consolehead select {
+  padding-block: 0;
+  line-height: var(--leading-none);
 }
