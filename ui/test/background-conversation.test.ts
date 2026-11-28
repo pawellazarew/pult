@@ -109,3 +109,17 @@ test('interrupted Codex agent and legacy nonzero command exit retain their actua
   ])
   assert.deepEqual(conv.items.map(it => (it as AgentItem).state),['stopped','error'])
 })
+
+test('same background id in two parent scopes has independent stable UI keys', () => {
+  const tasks = [
+    event('agent.spawned',{toolUseId:'left'}),
+    event('agent.spawned',{toolUseId:'right'}),
+    event('background.task',{...task,status:'running'},'claude','left'),
+    event('background.task',{...task,status:'running'},'claude','right'),
+  ]
+  const conv = foldConversation(tasks)
+  const keys = conv.items.map(it=>(it as AgentItem).items[0]?.key)
+  assert.ok(keys.every(key => key?.startsWith('bg:')))
+  assert.notEqual(keys[0],keys[1])
+  assert.deepEqual(foldConversation(tasks).items.map(it=>(it as AgentItem).items[0]?.key),keys)
+})

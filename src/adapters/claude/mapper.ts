@@ -297,7 +297,7 @@ export function createClaudeMapper(opts: MapperOptions): ClaudeMapper {
           if (id && agentIds.has(id) && !finishedAgents.has(id) && terminal) {
             finishedAgents.add(id)
             out.drafts.push({ ...base, kind: 'agent.finished', data: {
-              toolUseId: id, isError: status !== 'completed', content: redact(stripBlobs(ev['summary'] ?? '')),
+              toolUseId: id, status, isError: status !== 'completed', content: redact(stripBlobs(ev['summary'] ?? '')),
             } })
           }
           out.signals.push({ kind: 'task_notification', status })

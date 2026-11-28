@@ -244,6 +244,16 @@ function taskState(status: unknown): ItemState | undefined {
   }
 }
 
+function backgroundKey(items: readonly ConvItem[], parentPath: number[], id: string): string {
+  const ancestors: string[] = []
+  for (const index of parentPath) {
+    const parent = items[index] as AgentItem
+    ancestors.push(parent.toolUseId)
+    items = parent.items
+  }
+  return `bg:${JSON.stringify([...ancestors,id])}`
+}
+
 /** One task may first appear in a snapshot and only later acquire its provider tool id. */
 function upsertBackground(conv: Conversation, ev: PultEvent, data: Record<string, unknown>, state: ItemState): Conversation {
   const id = str(data['id'])
@@ -273,7 +283,7 @@ function upsertBackground(conv: Conversation, ev: PultEvent, data: Record<string
   const alias = toolUseId || agent?.background?.toolUseId
   const background = {id, type, ...(alias ? {toolUseId:alias} : {}), ...(summary ? {summary} : {}), lastEventId:ev.id}
   const projected: AgentItem = {
-    ...(agent ?? {key:`bg:${ev.id}:${id}`, id:prev?.id ?? ev.id, ts:prev?.ts ?? ev.ts,
+    ...(agent ?? {key:backgroundKey(items, at?.path ?? scopePath(items,parentId), id), id:prev?.id ?? ev.id, ts:prev?.ts ?? ev.ts,
       toolUseId:`background:${id}`, type:'agent', items:prev?.type === 'tool' ? [prev] : []}),
     state, background, ...(agent && prev?.type === 'tool' ? {items:[...agent.items,prev]} : {}), ...(description ? {description} : {}),
   }
