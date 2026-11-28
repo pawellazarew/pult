@@ -186,6 +186,10 @@ for (const dpr of [1, 2]) describe(`fixed viewport, actual Electron display DPR 
 
   it('retains the same target, form, scroll, cookies and breakpoint through thumbnail/expanded/native/collapse', async () => {
     assert.equal(await h.win.evaluate(() => devicePixelRatio), dpr)
+    const thumbnail = h.win.getByTestId('runtime-screen').locator('img')
+    assert.ok(await waitFor(async () => await thumbnail.count() === 1 && await thumbnail.evaluate(img => (img as HTMLImageElement).naturalWidth > 0)), 'browser thumbnail loaded')
+    const cdpCapture = await h.app.evaluate(() => (globalThis as NativeTraceGlobal).__pultNativeVisibilityTrace?.snapshot().firstCapture)
+    assert.equal(cdpCapture, null, 'thumbnail capture must not hold the browser queue on a CDP screenshot')
     await h.app.evaluate(async ({ webContents }, base) => {
       const wc = webContents.getAllWebContents().find(w => w.getURL() === base)!
       await wc.executeJavaScript('document.querySelector("input").value="unsaved native form";scrollTo(0,350)')
