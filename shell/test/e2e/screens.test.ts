@@ -119,8 +119,19 @@ describe('скриншоты экранов (демо)', () => {
           const w = h.querySelector('.waited')!.getBoundingClientRect()
           return Math.abs((l.top + l.bottom) / 2 - (w.top + w.bottom) / 2)
         })
-        return { diffs, heads }
+        const bounds = (selector: string) => inbox.querySelector(selector)!.getBoundingClientRect()
+        const next = bounds('.inbox-next')
+        const close = bounds('.inbox-close')
+        const actions = Array.from(inbox.querySelectorAll('.perm-actions button')).map((button) => {
+          const card = button.closest('.perm')!.getBoundingClientRect()
+          const buttonRect = button.getBoundingClientRect()
+          return Math.max(buttonRect.right - card.right, buttonRect.bottom - card.bottom)
+        })
+        return { diffs, heads, actions, headerOverlap: next.right - close.left }
       })
+      assert.ok(layout.headerOverlap <= 0, 'кнопка «Ждут» налезает на закрытие Inbox')
+      assert.ok(layout.actions.length > 0, 'в Inbox нет действий')
+      for (const over of layout.actions) assert.ok(over <= 1, `действие выходит за границы карточки на ${over}px`)
       assert.ok(layout.diffs.length > 0, 'в Inbox нет диффа')
       for (const over of layout.diffs) assert.ok(over <= 1, `дифф в Inbox шире колонки на ${over}px`)
       for (const dy of layout.heads) assert.ok(dy <= 3, `«ждёт …» ушло со строки заголовка (${dy}px)`)
