@@ -204,4 +204,8 @@ const bridge: PultBridge = {
   },
 }
 
+contextBridge.exposeInMainWorld('pultFlows', {
+  language: getLanguage(),
+  request: (method: string, route: string, body?: unknown) => ipcRenderer.invoke('pult:flows', method, route, body),
+})
 contextBridge.exposeInMainWorld('pult', bridge)

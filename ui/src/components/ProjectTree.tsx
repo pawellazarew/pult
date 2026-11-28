@@ -27,6 +27,8 @@ import { LOUD_STATES, StatusDot, toneState } from './StatusDot.js'
 export interface ProjectTreeProps {
   mode?: 'normal'|'expanded'|'focus'
   groups: readonly ProjectGroup[]
+  flowsActive?: boolean
+  onOpenFlows?(): void
   selected: string | null
   /**
    * Реплика, отправленная из поля ввода этого окна (не из очереди и не из CLI): когда её ход начнётся и чат встанет
@@ -209,9 +211,14 @@ export function ProjectTree(p: ProjectTreeProps): ReactElement {
       if (shortcut) { if (p.collapsed.has(project)) p.onToggle(project); setRevealRequest((n) => n + 1) }
       p.onSelect(name)
     }} onMenu={sessionMenu} />
+  const flowsLink = p.onOpenFlows && <button type="button" className={p.mode === 'focus' ? 'rail-group rail-flows' : 'btn new-chat flows-link'}
+    data-testid="open-flows" aria-current={p.flowsActive ? 'page' : undefined} title={t('Редактор флоу')} onClick={p.onOpenFlows}>
+    <Icon name="branch" /><span>{t('Потоки')}</span>
+  </button>
   if (p.mode === 'focus') return <nav className="agents project-rail" aria-label={t("Проекты и сессии")}>
     <span className="sidebar-brand-mark" aria-hidden="true"><Icon name="mark" /></span>
     <button type="button" className="rail-new" onClick={() => p.onNew(null)} aria-label={t('Новый чат')} title={t('Новый чат')} data-testid="new-agent"><Icon name="plus" /></button>
+    {flowsLink}
     {(p.onNewTemporary || temporaryChats.length > 0) && <button type="button" className="rail-group temporary-rail" aria-label={t('Временные чаты')} title={t('Временные чаты')} aria-current={p.activeTemporaryId ? 'true' : undefined} data-testid="temporary-rail" onClick={openTemporaryRail}><Icon name="clock" />{temporaryChats.some((chat) => temporaryBusy(chat.status)) && <StatusDot state="working" className="temporary-busy-dot" />}</button>}
     <div className="rail-groups">{p.groups.map((group) => <button key={group.path} type="button" className="rail-group" aria-current={group.path === selectedProject} title={group.name} aria-label={group.name} data-testid="rail-project" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ at: { x: r.right + 6, y: r.top }, testId: 'rail-chats', items: [{ heading: group.name }, { label: t('Новый чат'), testId: 'rail-new-chat', onSelect: () => p.onNew(group.scope === 'general' ? null : group.path) }, 'sep', ...group.sessions.map((a) => ({ label: agentLabel(a), checked: a.name === p.selected, testId: 'rail-chat', onSelect: () => p.onSelect(a.name) }))] }) }}>{group.scope === 'general' ? <Icon name="model" /> : group.name.slice(0,2)}{group.waiting > 0 && <StatusDot state="waiting" size="md" className="rail-wait" />}</button>)}</div>
     {menu && <ContextMenu at={menu.at} items={menu.items.map((entry) => typeof entry === 'object' && 'testId' in entry && entry.testId === 'temporary-new' ? newTemporaryItem() : entry)} onClose={closeMenu} testId={menu.testId} />}
@@ -222,6 +229,7 @@ export function ProjectTree(p: ProjectTreeProps): ReactElement {
         <div className="temporary-new-chooser"><button type="button" className="btn new-chat" onClick={() => p.onNew(null)} data-testid="new-agent">
           <Icon name="edit" />{t("Новый чат")}<span className="grow" /><Kbd>{`${CMD}N`}</Kbd>
         </button>{p.onNewTemporary && <button type="button" className="chrome-icon temporary-new-menu" aria-label={t('Выбрать тип нового чата')} title={t('Выбрать тип нового чата')} aria-haspopup="menu" aria-expanded={menu?.testId === 'temporary-new-menu-list'} data-testid="temporary-new-menu" onClick={openNewMenu}><Icon name="chevd" /></button>}</div>
+        {flowsLink}
         <label className="chat-search"><Icon name="search" /><input value={query} onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {

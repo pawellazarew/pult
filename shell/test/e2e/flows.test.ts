@@ -3,10 +3,10 @@
 // «Стоп» посреди хода; закрыть окно посреди хода — ход дошёл, после открытия история на месте.
 
 import assert from 'node:assert/strict'
-import { existsSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import type { Page } from 'playwright-core'
+import type { FrameLocator, Page } from 'playwright-core'
 import { launch, ONE_PX_PNG, waitFor } from './harness.js'
 import type { Harness } from './harness.js'
 
@@ -282,6 +282,8 @@ describe('окно: рабочие сценарии', () => {
     assert.ok(await waitFor(async () => (await inboxCount()) === '1', 15_000), 'запрос не дошёл до Inbox')
     const card = h.win.getByTestId('inbox').getByTestId('perm-card')
     await card.waitFor({ timeout: 5000 })
+    // The permission event can arrive before agent.list supplies the session title and provider.
+    await card.locator('.who').filter({ hasText: 'Поправь округление' }).waitFor({ timeout: 10_000 })
     assert.match((await card.textContent()) ?? '', /Правка файла.*Поправь округление/)
     assert.match((await card.textContent()) ?? '', /Math\.floor/, 'дифф правки виден в карточке')
     // Строка ждущей сессии подсвечена (в своём проекте она первая). Ждём: карточка приходит событием
@@ -660,4 +662,183 @@ describe('окно: рабочие сценарии', () => {
     assert.match(await feedText(win), /Реплика перед закрытием окна/)
     await h.shot('reopened')
   })
+})
+
+async function openFlowWorkspace(page: Page): Promise<FrameLocator> {
+  await page.getByTestId('open-flows').click()
+  const editor = page.frameLocator('[data-testid="flow-workspace"]')
+  await editor.getByTestId('flow-run').waitFor()
+  return editor
+}
+
+it('редактор флоу открывается из Пульта и выполняет пример', async () => {
+  const h = await launch({ name: 'workflow-editor' })
+  try {
+    const editor = await openFlowWorkspace(h.win)
+    assert.equal(h.app.windows().length, 1)
+    if (!await editor.getByLabel('Название', { exact: true }).isVisible()) await editor.locator('#toggle-inspector').click()
+    await editor.getByLabel('Название', { exact: true }).fill('Мой черновик флоу')
+    await h.win.getByTestId('new-agent').first().click()
+    await h.win.getByTestId('draft-input').waitFor()
+    await openFlowWorkspace(h.win)
+    assert.equal(await editor.getByLabel('Название', { exact: true }).inputValue(), 'Мой черновик флоу')
+    await h.win.getByTestId('open-settings').click()
+    for (const theme of ['dark', 'light']) {
+      await h.win.locator('#appearance-theme').selectOption(theme)
+      await editor.locator('html[data-theme="' + theme + '"]').waitFor({ state: 'attached' })
+      const palette = (page: Page | FrameLocator) => page.locator('body').evaluate(() => {
+        const css = getComputedStyle(document.body)
+        return [css.getPropertyValue('--ground').trim(), css.getPropertyValue('--accent').trim(), css.fontFamily]
+      })
+      assert.deepEqual(await palette(editor), await palette(h.win))
+    }
+    await h.win.keyboard.press('Escape')
+    if (!await h.win.getByTestId('flow-workspace').isVisible()) await openFlowWorkspace(h.win)
+    await editor.getByRole('button', { name: /Запустить/ }).click()
+    await editor.locator('#status').filter({ hasText: /^Готово$/ }).waitFor({ timeout: 15_000 })
+    const runs = path.join(h.home, 'flows', 'runs')
+    const journals = readdirSync(runs).filter(file => file.endsWith('.jsonl'))
+    assert.equal(journals.length, 1)
+    const events = readFileSync(path.join(runs, journals[0]!), 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line) as { nodeId?: string; status: string })
+    assert.ok(events.some(event => event.nodeId && event.status === 'succeeded'))
+
+    const rendererId = await h.app.evaluate(({ app, BrowserWindow }) => {
+      process.once('SIGUSR2', () => app.emit('activate'))
+      const [win] = BrowserWindow.getAllWindows()
+      if (!win) throw Error('Не найдено окно редактора')
+      const id = win.webContents.id
+      win.webContents.forcefullyCrashRenderer()
+      return id
+    })
+    const crashes = path.join(h.home, 'logs', 'app-crashes.jsonl')
+    assert.ok(await waitFor(async () => existsSync(crashes) && readFileSync(crashes, 'utf8').trim().split('\n').some(line => {
+      const record = JSON.parse(line)
+      if (record.reason !== 'renderer') return false
+      const detail = JSON.parse(record.detail)
+      return detail.id === rendererId && typeof detail.reason === 'string' && typeof detail.exitCode === 'number'
+    })), 'В файле нет причины падения процесса редактора')
+    assert.ok(await waitFor(async () => h.win.isClosed()), 'После падения главное окно должно закрыться')
+    const reopened = h.app.waitForEvent('window', { timeout: 15_000 })
+    h.app.process().kill('SIGUSR2')
+    const restored = await openFlowWorkspace(await reopened)
+    const history = restored.getByRole('combobox', { name: 'История запусков' })
+    await history.selectOption(journals[0]!.slice(0, -'.jsonl'.length))
+    await restored.locator('#status').filter({ hasText: /^Готово$/ }).waitFor()
+    assert.match(await restored.locator('#log').innerText(), /Результат/)
+  } finally {
+    await h.close()
+  }
+})
+
+it('редактор флоу связывает ответ модели с ходом демона', async () => {
+  const h = await launch({ name: 'workflow-model' })
+  try {
+    await h.win.locator('.app[data-conn="up"]').waitFor({ timeout: 20_000 })
+    const client = await h.client()
+    const name = 'workflow-model'
+    await client.request('agent.start', { name, kind: 'claude', cwd: h.workDir(name, { scenario: 'simple' }) })
+    const editor = await openFlowWorkspace(h.win)
+    const common = { inputType: 'any', outputType: 'any', y: 0 }
+    const graph = {
+      id: 'test-model', name: 'Тест модели',
+      nodes: [
+        { ...common, id: 'start', label: 'Старт', x: 0, kind: 'start', config: {} },
+        { ...common, id: 'model', label: 'Ответ модели', x: 250, kind: 'model', outputType: 'string', config: { model: name, prompt: 'Ответь словом PULT' } },
+      ],
+      edges: [{ id: 'next', from: 'start', to: 'model', on: 'success' }],
+    }
+    await editor.locator('input[type=file]').setInputFiles({
+      name: 'test-model.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(graph)),
+    })
+    await editor.locator('#nodes').getByText('Ответ модели', { exact: true }).waitFor()
+    await editor.getByRole('button', { name: /Запустить/ }).click()
+    await editor.locator('#status').filter({ hasText: /^Готово$|^Ошибка$/ }).waitFor({ timeout: 20_000 })
+    const log = await editor.locator('#log').innerText()
+    assert.equal(await editor.locator('#status').innerText(), 'Готово', log)
+    const reply = await client.request('agent.wait', { name, until: ['idle','done'], timeoutMs: 3000 }) as { turnId?: string; text?: string }
+    assert.ok(reply.turnId && reply.text?.includes('PULT'))
+    assert.ok(log.includes(reply.turnId), 'Журнал запуска должен указывать тот же ход, что и демон')
+    const runs = path.join(h.home, 'flows', 'runs')
+    const [file] = readdirSync(runs).filter(f => f.endsWith('.json'))
+    assert.ok(file)
+    assert.equal(JSON.parse(readFileSync(path.join(runs, file), 'utf8')).output, reply.text)
+  } finally {
+    await h.close()
+  }
+})
+
+it('редактор флоу запускает параллельные ветки и передаёт ошибку через отдельный выход', async () => {
+  const h = await launch({ name: 'workflow-parallel' })
+  try {
+    await h.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1024, 642))
+    await h.win.locator('.app[data-conn="up"]').waitFor()
+    const editor = await openFlowWorkspace(h.win)
+    const block = (id: string, kind: string, x: number, config: Record<string, unknown> = {}) =>
+      ({ id, label: id, kind, x, y: 0, inputType: 'any', outputType: 'any', config })
+    const child = (id: string, succeeds: boolean) => ({
+      id, name: id,
+      nodes: [block('input', 'start', 0), succeeds ? block('value', 'constant', 250, { value: id }) : block('value', 'fail', 250, { message: 'fixture failure' })],
+      edges: [{ id: 'next', from: 'input', to: 'value', on: 'success' }],
+    })
+    const parent = {
+      id: 'parent', name: 'parent',
+      nodes: [block('launch', 'start', 0), block('recover', 'constant', 550, { value: 'handled' })],
+      edges: [],
+    }
+    await editor.locator('body').evaluate(async (_body, graphs) => {
+      const bridge = (window.parent as unknown as { pultFlows: { request(method: string, route: string, body: unknown): Promise<unknown> } }).pultFlows
+      for (const graph of graphs) await bridge.request('PUT', '/api/library', graph)
+    }, [child('alpha', true), child('beta', true), child('broken', false), parent])
+    await editor.locator('body').evaluate(() => location.reload())
+    await editor.locator('#library').selectOption('parent')
+    if (!await editor.locator('#kinds').isVisible()) await editor.locator('#toggle-palette').click()
+    await editor.locator('#kinds').getByRole('button', { name: 'Параллельно' }).click()
+    const add = editor.getByRole('button', { name: 'Добавить ветку' })
+    for (const [index, name] of ['alpha', 'beta'].entries()) {
+      await add.click()
+      await editor.getByLabel('Ветка ' + (index + 1)).selectOption(name)
+    }
+    const parallel = editor.getByRole('group', { name: 'Параллельно', exact: true })
+    await editor.getByRole('group', { name: 'launch' }).locator('.socket.out').first().click()
+    await parallel.locator('.socket.in').click()
+    await parallel.locator('.socket.error').click()
+    await editor.getByRole('group', { name: 'recover' }).locator('.socket.in').click()
+    assert.equal(await editor.getByLabel('Исход').inputValue(), 'error')
+    async function run(): Promise<unknown> {
+      const runs = path.join(h.home, 'flows', 'runs')
+      const before = new Set(readdirSync(runs))
+      await editor.getByTestId('flow-run').click()
+      let result: { status: string; error?: string; output?: unknown } | undefined
+      assert.ok(await waitFor(async () => {
+        const fresh = readdirSync(runs).find(f => f.endsWith('.json') && !before.has(f))
+        if (!fresh) return false
+        result = JSON.parse(readFileSync(path.join(runs, fresh), 'utf8'))
+        return result?.status !== 'running'
+      }))
+      assert.equal(result?.status, 'succeeded', result?.error)
+      await editor.getByTestId('flow-run-status').filter({ hasText: 'Готово' }).waitFor()
+      return result?.output
+    }
+    assert.deepEqual(await run(), ['alpha', 'beta'])
+    await parallel.press('Enter')
+    await editor.getByLabel('Ждать').selectOption('first')
+    assert.ok(['alpha', 'beta'].includes(String(await run())))
+    await editor.getByLabel('Ждать').selectOption('all')
+    await editor.getByLabel('Ветка 2').selectOption('broken')
+    assert.equal(await run(), 'handled')
+    assert.match(await editor.locator('#log').innerText(), /fixture failure/)
+
+    const target = path.join(h.home, 'export.json')
+    await h.app.evaluate(({ session }, dest) => {
+      session.defaultSession.once('will-download', (_event, item) => item.setSavePath(dest))
+    }, target)
+    await editor.getByRole('button', { name: 'Экспорт' }).click()
+    assert.ok(await waitFor(async () => existsSync(target)), 'Экспорт не создал JSON-файл')
+    const saved = JSON.parse(readFileSync(target, 'utf8'))
+    assert.ok(saved.edges.some((e: { on: string; to: string }) => e.on === 'error' && e.to === 'recover'))
+    assert.deepEqual(saved.nodes.find((n: { kind: string }) => n.kind === 'parallel').config.branches, ['alpha', 'broken'])
+  } finally {
+    await h.close()
+  }
 })

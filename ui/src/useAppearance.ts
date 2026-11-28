@@ -1,5 +1,6 @@
+import { applyAppearance } from './applyAppearance.js'
 import { useEffect, useSyncExternalStore } from 'react'
-import { APPEARANCE_KEY, DEFAULT_APPEARANCE, appearanceVariables, effectiveTheme, normalizeAppearance, readAppearance } from './model/appearance.js'
+import { APPEARANCE_KEY, DEFAULT_APPEARANCE, normalizeAppearance, readAppearance } from './model/appearance.js'
 import type { AppearancePreferences } from './model/appearance.js'
 
 let snapshot: AppearancePreferences = { ...DEFAULT_APPEARANCE }
@@ -45,15 +46,8 @@ export function setAppearance(patch: Partial<AppearancePreferences>): void {
 export function useAppearance(): { appearance: AppearancePreferences; setAppearance: typeof setAppearance } {
   const appearance = useSyncExternalStore(subscribe, getSnapshot, () => serverSnapshot)
   useEffect(() => {
-    const root = document.documentElement
     const system = window.matchMedia('(prefers-color-scheme: dark)')
-    const apply = (): void => {
-      root.dataset.theme = effectiveTheme(appearance.theme, system.matches)
-      root.dataset.themePreference = appearance.theme
-      root.dataset.interfaceMode = appearance.mode
-      root.dataset.density = appearance.density
-      for (const [key, value] of Object.entries(appearanceVariables(appearance))) root.style.setProperty(key, value)
-    }
+    const apply = (): void => applyAppearance(appearance, system.matches)
     apply()
     system.addEventListener('change', apply)
     return () => system.removeEventListener('change', apply)

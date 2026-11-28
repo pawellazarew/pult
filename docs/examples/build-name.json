@@ -1,0 +1,36 @@
+{
+  "id": "build-name",
+  "name": "Номер сборки",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "label": "Отчёт",
+      "x": 0,
+      "y": 0,
+      "inputType": "object",
+      "outputType": "object",
+      "config": {}
+    },
+    {
+      "id": "build",
+      "kind": "pick",
+      "label": "Номер сборки",
+      "x": 230,
+      "y": 0,
+      "inputType": "object",
+      "outputType": "string",
+      "config": {
+        "path": "build"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "start-build",
+      "from": "start",
+      "to": "build",
+      "on": "success"
+    }
+  ]
+}

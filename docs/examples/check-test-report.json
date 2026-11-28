@@ -1,0 +1,89 @@
+{
+  "id": "check-test-report",
+  "name": "Проверка отчёта тестов",
+  "nodes": [
+    {
+      "id": "report",
+      "kind": "start",
+      "label": "Отчёт тестов",
+      "x": 0,
+      "y": 0,
+      "inputType": "object",
+      "outputType": "object",
+      "config": {}
+    },
+    {
+      "id": "count",
+      "kind": "pick",
+      "label": "Число падений",
+      "x": 215,
+      "y": 0,
+      "inputType": "object",
+      "outputType": "number",
+      "config": {
+        "path": "failed"
+      }
+    },
+    {
+      "id": "check",
+      "kind": "condition",
+      "label": "Есть падения?",
+      "x": 430,
+      "y": 0,
+      "inputType": "number",
+      "outputType": "number",
+      "config": {
+        "op": "gt",
+        "value": 0
+      }
+    },
+    {
+      "id": "reject",
+      "kind": "fail",
+      "label": "Тесты упали",
+      "x": 645,
+      "y": -80,
+      "inputType": "number",
+      "outputType": "number",
+      "config": {
+        "message": "В отчёте есть упавшие тесты"
+      }
+    },
+    {
+      "id": "accept",
+      "kind": "end",
+      "label": "Проверка пройдена",
+      "x": 645,
+      "y": 90,
+      "inputType": "number",
+      "outputType": "number",
+      "config": {}
+    }
+  ],
+  "edges": [
+    {
+      "id": "report-count",
+      "to": "count",
+      "on": "success",
+      "from": "report"
+    },
+    {
+      "id": "count-check",
+      "to": "check",
+      "on": "success",
+      "from": "count"
+    },
+    {
+      "id": "check-reject",
+      "to": "reject",
+      "on": "true",
+      "from": "check"
+    },
+    {
+      "id": "check-accept",
+      "to": "accept",
+      "on": "false",
+      "from": "check"
+    }
+  ]
+}

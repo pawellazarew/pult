@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Редактор потоков</title>
+    <link rel="stylesheet" href="./design-tokens.css" />
+    <link rel="stylesheet" href="../app.css" />
+    <link rel="stylesheet" href="./style.css" />
+    <script src="./appearance.js" type="module"></script>
+    <script src="./app.js" type="module"></script>
+  </head>
+  <body>
+    <header>
+      <button
+        id="toggle-palette"
+        class="btn btn-ghost panel-toggle"
+        aria-controls="palette"
+        aria-expanded="false"
+      >
+        Блоки
+      </button>
+      <select id="library" aria-label="Открыть поток"></select
+      ><button id="new" title="Новый поток">Новый</button>
+      <div class="spacer"></div>
+      <button
+        id="toggle-inspector"
+        class="btn btn-ghost panel-toggle"
+        aria-controls="inspector"
+        aria-expanded="false"
+      >
+        Инспектор
+      </button>
+      <button id="import">Импорт</button
+      ><input
+        id="file"
+        type="file"
+        accept=".json,application/json"
+        hidden
+      /><button id="export">Экспорт</button><button id="save">Сохранить</button
+      ><button class="btn btn-primary" id="run" data-testid="flow-run">
+        Запустить
+      </button>
+    </header>
+    <main>
+      <aside id="palette" class="palette">
+        <h2>Блоки</h2>
+        <div id="kinds"></div>
+        <h2>Подпотоки</h2>
+        <div id="children"></div>
+      </aside>
+      <section id="board" aria-label="Холст графа">
+        <div id="world">
+          <svg id="wires" aria-label="Переходы"></svg>
+          <div id="nodes"></div>
+        </div>
+        <div class="tools">
+          <button id="minus" aria-label="Отдалить">−</button
+          ><output id="zoom"></output
+          ><button id="plus" aria-label="Приблизить">+</button
+          ><button id="fit" title="Вписать граф">Вписать</button>
+        </div>
+      </section>
+      <aside id="inspector"></aside>
+    </main>
+    <section class="console">
+      <div class="consolehead">
+        <b>Журнал запуска</b
+        ><span id="status" data-testid="flow-run-status" role="status"
+          >Готов</span
+        >
+        <div class="spacer"></div>
+        <button id="togglelog">Развернуть</button>
+      </div>
+      <div id="log"></div>
+    </section>
+    <div id="notice" role="status"></div>
+  </body>
+</html>

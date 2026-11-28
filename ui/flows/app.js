@@ -1,0 +1,1394 @@
+const bridge = window.parent.pultFlows;
+const english = bridge?.language === "en";
+const messages = {
+  Инспектор: "Inspector",
+  Параллельно: "Parallel",
+  "Выход ошибки": "Error output",
+  "Вход следующего блока получит объект ошибки с причиной и номером попытки.":
+    "The next block receives an error object with the cause and attempt number.",
+  Ветка: "Branch",
+  "Добавить ветку": "Add branch",
+  "Удалить ветку": "Remove branch",
+  Ждать: "Wait for",
+  "Все ветки": "All branches",
+  "Первый результат": "First result",
+  "Первый успех": "First success",
+  "При ошибке ветки": "On branch failure",
+  "На выход ошибки": "Route to error output",
+  "Вернуть результат ветки": "Return branch result",
+  "Каждая ветка получает один и тот же вход. Результаты идут в порядке веток.":
+    "Each branch receives the same input. Results follow branch order.",
+  "Первый завершившийся подпоток определяет результат, даже если завершился ошибкой.":
+    "The first branch to finish determines the result, including a failure.",
+  "Первый успешный подпоток даёт результат. Если все ветки упадут, причины попадут на выход ошибки.":
+    "The first successful branch supplies the result. If all branches fail, their errors reach the error output.",
+  "Ошибка направляется на выход ошибки блока.":
+    "A branch failure is routed to the block’s error output.",
+  "Каждая ветка возвращает {ok: true, value} или {ok: false, error}.":
+    "Each branch returns {ok: true, value} or {ok: false, error}.",
+  "Сохраните другой поток, чтобы добавить его как ветку.":
+    "Save another workflow to add it as a branch.",
+  "Нет в библиотеке": "Missing from library",
+  Отменён: "Cancelled",
+
+  Старт: "Start",
+  Результат: "Result",
+  Передача: "Pass through",
+  Значение: "Value",
+  Поле: "Field",
+  Условие: "Condition",
+  Цикл: "Loop",
+  Ошибка: "Error",
+  Подпоток: "Subflow",
+  Модель: "Model",
+  Готово: "Done",
+  "Проверка завершилась ошибкой": "Check failed",
+  "Новый поток": "New workflow",
+  "Сохранить •": "Save •",
+  Сохранить: "Save",
+  ошибка: "error",
+  да: "yes",
+  нет: "no",
+  Вход: "Input",
+  Выход: "Output",
+  "Выберите вход блока": "Select a block input",
+  "Сохранённые потоки появятся здесь.": "Saved workflows appear here.",
+  "Введите число": "Enter a number",
+  "Название блока": "Block name",
+  "Тип входа": "Input type",
+  "Тип выхода": "Output type",
+  "Значение JSON": "JSON value",
+  "Путь к полю": "Field path",
+  Сравнение: "Compare",
+  "Сравнивать с JSON": "Compare with JSON",
+  "Число повторов": "Iterations",
+  "Сообщение ошибки": "Error message",
+  "Вызывать поток": "Run workflow",
+  "Выберите поток": "Choose workflow",
+  "Сессия модели": "Model session",
+  "Выберите сессию": "Choose session",
+  Промпт: "Prompt",
+  "Повторов при ошибке": "Retries after error",
+  "Задержка повтора, мс": "Retry delay, ms",
+  "Удалить блок": "Delete block",
+  Переход: "Transition",
+  "Из блока": "From block",
+  "В блок": "To block",
+  Метка: "Label",
+  Исход: "Outcome",
+  Включён: "Enabled",
+  Приоритет: "Priority",
+  "Передать поле": "Forward field",
+  Фильтр: "Filter",
+  "Путь фильтра": "Filter path",
+  Оператор: "Operator",
+  "Значение фильтра JSON": "JSON filter value",
+  "Удалить переход": "Delete transition",
+  "Настройки потока": "Workflow settings",
+  Название: "Name",
+  "Вход запуска · JSON": "Run input · JSON",
+  "Соедините выход одного блока со входом другого. Нажмите на линию, чтобы настроить переход.":
+    "Connect a block output to another block input. Click a line to configure its transition.",
+  "Исправьте JSON в настройках блока или перехода":
+    "Correct the JSON in the block or transition settings",
+  "Ожидается JSON потока с id, name, nodes и edges":
+    "Expected workflow JSON with id, name, nodes and edges",
+  "Некорректный блок ": "Invalid block ",
+  "Некорректный переход": "Invalid transition",
+  Готов: "Ready",
+  "Оставить несохранённые изменения?": "Discard unsaved changes?",
+  "Поток сохранён": "Workflow saved",
+  " · копия": " · copy",
+  "Поток импортирован. Сохраните его для вызова из других потоков.":
+    "Workflow imported. Save it to call it from another workflow.",
+  Свернуть: "Collapse",
+  Развернуть: "Expand",
+  "В работе": "Running",
+  Повтор: "Retry",
+  "В очереди": "Queued",
+  Прерван: "Interrupted",
+  "Результат  ": "Result  ",
+  "Вход запуска должен содержать корректный JSON":
+    "Run input must contain valid JSON",
+  "История запусков": "Run history",
+  "Редактор потоков": "Workflow editor",
+  Потоки: "Flows",
+  "Открыть поток": "Open workflow",
+  Новый: "New",
+  Импорт: "Import",
+  Экспорт: "Export",
+  Запустить: "Run",
+  Блоки: "Blocks",
+  Подпотоки: "Subflows",
+  "Холст графа": "Workflow canvas",
+  Переходы: "Transitions",
+  Отдалить: "Zoom out",
+  Приблизить: "Zoom in",
+  "Вписать граф": "Fit workflow",
+  Вписать: "Fit",
+  "Журнал запуска": "Execution log",
+};
+const t = (text) => (english ? (messages[text] ?? text) : text);
+if (english) {
+  document.documentElement.lang = "en";
+  document.title = t(document.title);
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const n = walker.currentNode;
+    const text = n.textContent.trim();
+    if (text) n.textContent = n.textContent.replace(text, t(text));
+  }
+  for (const n of document.querySelectorAll("[title],[aria-label]"))
+    for (const key of ["title", "aria-label"])
+      if (n.hasAttribute(key)) n.setAttribute(key, t(n.getAttribute(key)));
+}
+const $ = (id) => document.getElementById(id);
+const api = (method, path, body) => bridge.request(method, path, body);
+const uid = () => crypto.randomUUID();
+// Simple 24px outline icons use the same stroke treatment as Pult controls.
+const paths = {
+  start: "M7 4l13 8-13 8z",
+  end: "M6 6h12v12H6z",
+  pass: "M4 12h16m-6-6 6 6-6 6",
+  constant: "M7 4H4v16h3m10-16h3v16h-3M9 10h6m-6 4h6",
+  pick: "M4 5h16M4 12h8m-8 7h8m5-10 3 3-3 3",
+  condition: "M5 20v-7a5 5 0 0 1 5-5h8m-4-4 4 4-4 4M5 14c0 3 2 4 5 4h8",
+  parallel: "M4 12h4m0 0V5h8m-3-3 3 3-3 3M8 12v7h8m-3-3 3 3-3 3",
+  loop: "M3 10a8 8 0 0 1 13-4l4 3m0-6v6h-6M21 14a8 8 0 0 1-13 4l-4-3m0 6v-6h6",
+  fail: "M12 3 2 20h20zM12 9v4m0 3v.1",
+  flow: "M3 4h6v6H3zM15 14h6v6h-6zM6 10v7h9",
+  model: "M6 6h12v12H6zM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4",
+  palette: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  inspector: "M3 4h18v16H3zM13 4v16",
+  plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
+  fit: "M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6",
+  import: "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
+  export: "M12 15V3m-5 5 5-5 5 5M4 16v5h16v-5",
+};
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "ic");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.7");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", paths[name]);
+  svg.append(path);
+  return svg;
+}
+function glyph(kind) {
+  const holder = el("span", "glyph");
+  holder.dataset.kind = kind;
+  holder.append(icon(kind));
+  return holder;
+}
+const kinds = {
+  start: t("Старт"),
+  end: t("Результат"),
+  pass: t("Передача"),
+  constant: t("Значение"),
+  pick: t("Поле"),
+  condition: t("Условие"),
+  loop: t("Цикл"),
+  parallel: t("Параллельно"),
+  fail: t("Ошибка"),
+  flow: t("Подпоток"),
+  model: t("Модель"),
+};
+const types = ["any", "string", "number", "boolean", "object", "array", "null"];
+const outcomes = ["success", "error", "true", "false"];
+const ops = ["equals", "contains", "exists", "gt"];
+const defaults = {
+  constant: { value: t("Готово") },
+  pick: { path: "value" },
+  condition: { path: "value", op: "exists" },
+  loop: { limit: 3 },
+  parallel: { branches: [], wait: "all", onBranchError: "fail" },
+  fail: { message: t("Проверка завершилась ошибкой") },
+  model: { model: "", prompt: "" },
+  flow: { flowId: "" },
+};
+const newNode = (kind, x, y) => ({
+  id: uid(),
+  kind,
+  label: kinds[kind],
+  x,
+  y,
+  inputType: "any",
+  outputType: "any",
+  config: structuredClone(defaults[kind] || {}),
+});
+function sample() {
+  const a = newNode("start", 0, 0),
+    b = newNode("pass", 230, 0),
+    c = newNode("end", 460, 0);
+  return {
+    id: uid(),
+    name: t("Новый поток"),
+    nodes: [a, b, c],
+    edges: [link(a, b), link(b, c)],
+  };
+}
+function link(a, b) {
+  return {
+    id: uid(),
+    from: a.id,
+    to: b.id,
+    on: "success",
+    enabled: true,
+    priority: 0,
+  };
+}
+let graph = sample(),
+  library = [],
+  selected = null,
+  pending = null,
+  scale = 1,
+  offset = { x: 48, y: 110 },
+  dirty = false;
+let input = "{}",
+  states = {},
+  runToken = 0,
+  noticeTimer,
+  invalid = new Set();
+function el(tag, cls, txt) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (txt != null) e.textContent = txt;
+  return e;
+}
+function button(text, fn, cls) {
+  const b = el(
+    "button",
+    cls?.includes("socket")
+      ? cls
+      : ["btn", cls === "danger" ? "btn-danger" : "", cls || ""].join(" "),
+    text,
+  );
+  b.onclick = fn;
+  return b;
+}
+function info(msg) {
+  $("notice").textContent = msg;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => ($("notice").textContent = ""), 5000);
+}
+const draftKey = "pult.workflow.draft.v1";
+function changed() {
+  try {
+    localStorage.setItem(draftKey, JSON.stringify(graph));
+  } catch (err) {
+    info(err.message);
+  }
+  dirty = true;
+  $("save").textContent = t("Сохранить •");
+}
+function resetDirty() {
+  try {
+    localStorage.removeItem(draftKey);
+  } catch {}
+  dirty = false;
+  $("save").textContent = t("Сохранить");
+}
+function pos(e) {
+  const r = $("board").getBoundingClientRect();
+  return {
+    x: (e.clientX - r.left - offset.x) / scale,
+    y: (e.clientY - r.top - offset.y) / scale,
+  };
+}
+function view() {
+  $("world").style.transform =
+    "translate(" + offset.x + "px," + offset.y + "px) scale(" + scale + ")";
+  $("zoom").textContent = Math.round(scale * 100) + "%";
+}
+function zoomAt(k, x, y) {
+  autoFit = false;
+  const s = Math.max(0.18, Math.min(2.5, scale * k));
+  offset.x = x - ((x - offset.x) * s) / scale;
+  offset.y = y - ((y - offset.y) * s) / scale;
+  scale = s;
+  view();
+}
+let autoFit = true;
+// Stored x/y positions are independent of display preferences. Expand the card
+// and its connection anchors together when the user requests a larger font.
+let cardWidth = 168,
+  cardHeight = 76;
+function syncCardSize() {
+  const font =
+    parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue(
+        "--ui-font-size",
+      ),
+    ) || 14;
+  const extra = Math.max(0, font - 14);
+  cardWidth = 168 + extra * 5;
+  cardHeight = 76 + extra * 6;
+  document.body.style.setProperty("--card-w", cardWidth + "px");
+  document.body.style.setProperty("--card-h", cardHeight + "px");
+  wires();
+  if (autoFit) fit();
+}
+
+function fit() {
+  autoFit = true;
+  const ax = graph.nodes.map((n) => n.x),
+    ay = graph.nodes.map((n) => n.y),
+    r = $("board").getBoundingClientRect();
+  if (!ax.length) return;
+  const x = Math.min(...ax),
+    y = Math.min(...ay),
+    w = Math.max(...ax) - x + cardWidth,
+    h = Math.max(...ay) - y + cardHeight;
+  scale = Math.max(
+    0.18,
+    Math.min(1.15, (r.width - 54) / w, (r.height - 85) / h),
+  );
+  offset = {
+    x: (r.width - w * scale) / 2 - x * scale,
+    y: (r.height - h * scale) / 2 - y * scale,
+  };
+  view();
+}
+const portY = (n, side) => n.y + cardHeight / 2 + (side === "error" ? 24 : 0);
+function wires() {
+  const svg = $("wires");
+  svg.replaceChildren();
+  function elem(tag, attrs) {
+    const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    svg.append(n);
+    return n;
+  }
+  const counts = new Map();
+  for (const e of graph.edges) {
+    const a = graph.nodes.find((n) => n.id === e.from),
+      b = graph.nodes.find((n) => n.id === e.to);
+    if (!a || !b) continue;
+    const x = a.x + cardWidth,
+      y = portY(a, e.on),
+      xx = b.x,
+      yy = portY(b, "in"),
+      k = Math.max(45, Math.abs(xx - x) * 0.42);
+    const key = JSON.stringify([e.from, e.to]),
+      index = counts.get(key) || 0;
+    counts.set(key, index + 1);
+    const bend = index * 32;
+    const d =
+      xx <= x && Math.abs(y - yy) < 85
+        ? `M ${x} ${y} C ${x + 60} ${y} ${x + 60} ${y + 85 + bend} ${x} ${y + 85 + bend} L ${xx} ${yy + 85 + bend} C ${xx - 60} ${yy + 85 + bend} ${xx - 60} ${yy} ${xx} ${yy}`
+        : `M ${x} ${y} C ${x + k} ${y + bend} ${xx - k} ${yy + bend} ${xx} ${yy}`;
+    elem("path", {
+      d,
+      class:
+        "wire " + "route-" + e.on + " " + (e.id === selected ? "active" : ""),
+      opacity: e.enabled === false ? 0.35 : 1,
+    });
+    const hit = elem("path", { d, class: "hit" });
+    hit.onpointerdown = (ev) => ev.stopPropagation();
+    hit.onclick = () => choose(e.id);
+    const txt =
+      e.label || { error: t("ошибка"), true: t("да"), false: t("нет") }[e.on];
+    if (txt) {
+      const p = hit.getPointAtLength(hit.getTotalLength() * 0.5);
+      elem("text", {
+        x: p.x,
+        y: p.y - 6,
+        class: "edge-label route-" + e.on,
+        "font-size": 11,
+        "text-anchor": "middle",
+        "pointer-events": "none",
+      }).textContent = txt;
+    }
+  }
+}
+function showPanel(name) {
+  document.body.dataset.panel = name || "";
+  for (const id of ["palette", "inspector"])
+    $("toggle-" + id).setAttribute("aria-expanded", String(id === name));
+}
+for (const id of ["palette", "inspector"]) {
+  const b = $("toggle-" + id);
+  b.title = b.textContent.trim();
+  b.setAttribute("aria-label", b.title);
+  b.prepend(icon(id));
+  b.onclick = () => showPanel(document.body.dataset.panel === id ? null : id);
+}
+function choose(id, panel = id ? "inspector" : null) {
+  showPanel(panel);
+  selected = id;
+  pending = null;
+  draw();
+  inspect();
+}
+function connect(to) {
+  if (!pending) {
+    choose(to);
+    return;
+  }
+  const a = graph.nodes.find((n) => n.id === pending.id),
+    b = graph.nodes.find((n) => n.id === to),
+    e = link(a, b);
+  if (pending.side === "error") e.on = "error";
+  else if (a.kind === "condition" || a.kind === "loop")
+    e.on = graph.edges.some((v) => v.from === a.id && v.on === "true")
+      ? "false"
+      : "true";
+  graph.edges.push(e);
+  changed();
+  // Keep the compact canvas accessible for the next connection. Clicking a wire opens its settings.
+  choose(e.id, null);
+}
+function drag(ev, move, finish) {
+  let moved = false;
+  const start = { x: ev.clientX, y: ev.clientY };
+  const onmove = (e) => {
+    const dx = e.clientX - start.x,
+      dy = e.clientY - start.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+    if (moved) move(dx, dy);
+  };
+  const stop = (e) => {
+    window.removeEventListener("pointermove", onmove);
+    window.removeEventListener("pointerup", stop);
+    window.removeEventListener("pointercancel", stop);
+    finish(moved, e);
+  };
+  window.addEventListener("pointermove", onmove);
+  window.addEventListener("pointerup", stop);
+  window.addEventListener("pointercancel", stop);
+}
+function draw() {
+  $("nodes").replaceChildren();
+  for (const n of graph.nodes) {
+    const box = el("div", "node" + (selected === n.id ? " sel" : ""));
+    box.tabIndex = 0;
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", n.label);
+    box.title = n.label;
+    box.style.left = n.x + "px";
+    box.style.top = n.y + "px";
+    const caption = el("div", "caption");
+    caption.append(
+      el("b", "", n.label),
+      el("small", "", n.inputType + " → " + n.outputType),
+    );
+    if (n.kind === "parallel") {
+      const mode = waitLabels[n.config.wait || "all"];
+      caption.append(
+        el(
+          "small",
+          "parallel-summary",
+          String(n.config.branches?.length ?? 0) +
+            " · " +
+            (mode || n.config.wait),
+        ),
+      );
+    }
+    box.append(glyph(n.kind), caption);
+    const sockets =
+      n.kind === "end" ? ["in"] : n.kind === "start" ? ["out"] : ["in", "out"];
+    sockets.push("error");
+    for (const side of sockets) {
+      const s = button(
+        "",
+        () => (side === "in" ? connect(n.id) : startLink(n.id, side)),
+        "socket " +
+          side +
+          (pending?.id === n.id && side === pending.side ? " pending" : ""),
+      );
+      s.title =
+        { in: t("Вход"), out: t("Выход"), error: t("Выход ошибки") }[side] +
+        " · " +
+        n.label;
+      s.setAttribute("aria-label", s.title);
+      if (side === "error") s.append(icon("fail"));
+      s.onpointerdown = (e) => {
+        e.stopPropagation();
+        if (side !== "in") {
+          let guide;
+          drag(
+            e,
+            (dx, dy) => {
+              if (!guide) {
+                guide = document.createElementNS(
+                  "http://www.w3.org/2000/svg",
+                  "path",
+                );
+                guide.setAttribute(
+                  "class",
+                  side === "error" ? "wire route-error" : "wire active",
+                );
+                $("wires").append(guide);
+              }
+              const p = pos({
+                clientX: e.clientX + dx,
+                clientY: e.clientY + dy,
+              });
+              const x = n.x + cardWidth,
+                y = portY(n, side);
+              guide.setAttribute(
+                "d",
+                `M ${x} ${y} C ${x + 48} ${y} ${p.x - 48} ${p.y} ${p.x} ${p.y}`,
+              );
+            },
+            (m, up) => {
+              guide?.remove();
+              if (m) {
+                const target = document
+                  .elementFromPoint(up.clientX, up.clientY)
+                  ?.closest(".socket.in");
+                if (target) {
+                  pending = { id: n.id, side };
+                  connect(target.dataset.id);
+                }
+              }
+            },
+          );
+        }
+      };
+      s.dataset.id = n.id;
+      box.append(s);
+    }
+    if (states[n.id]) {
+      box.dataset.status = states[n.id];
+      box.append(
+        el("span", "state", statusNames[states[n.id]] || states[n.id]),
+      );
+    }
+    box.onkeydown = (e) => {
+      if (e.target === box && e.key === "Enter") choose(n.id);
+    };
+    box.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      const x = n.x,
+        y = n.y;
+      drag(
+        e,
+        (dx, dy) => {
+          n.x = Math.round(x + dx / scale);
+          n.y = Math.round(y + dy / scale);
+          box.style.left = n.x + "px";
+          box.style.top = n.y + "px";
+          wires();
+        },
+        (m) => {
+          if (m) changed();
+          choose(n.id);
+        },
+      );
+    };
+    $("nodes").append(box);
+  }
+  wires();
+  view();
+}
+function startLink(id, side) {
+  showPanel(null);
+  pending = pending?.id === id && pending.side === side ? null : { id, side };
+  draw();
+  if (pending) info(t("Выберите вход блока"));
+}
+function add(kind, child) {
+  const board = $("board").getBoundingClientRect(),
+    p = pos({
+      clientX: board.left + board.width * 0.45,
+      clientY: board.top + board.height * 0.52,
+    });
+  while (
+    graph.nodes.some(
+      (n) => Math.abs(n.x - p.x) < 140 && Math.abs(n.y - p.y) < 66,
+    )
+  )
+    p.y += 84;
+  const n = newNode(kind, Math.round(p.x), Math.round(p.y));
+  if (child) {
+    n.config.flowId = child.id;
+    n.label = child.name;
+  }
+  graph.nodes.push(n);
+  changed();
+  choose(n.id);
+}
+function menu() {
+  const sel = $("library");
+  sel.replaceChildren();
+  for (const g of [graph, ...library.filter((g) => g.id !== graph.id)])
+    sel.add(new Option(g.name, g.id));
+  const list = $("children");
+  list.replaceChildren();
+  for (const g of library.filter((g) => g.id !== graph.id)) {
+    const b = button(g.name, () => add("flow", g));
+    b.prepend(glyph("flow"));
+    list.append(b);
+  }
+  if (!list.children.length)
+    list.append(el("small", "", t("Сохранённые потоки появятся здесь.")));
+}
+const storedInput = new Map();
+function field(root, title, value, onChange, opts = {}) {
+  const label = el("label", "field", title),
+    tag = opts.options ? "select" : opts.multi ? "textarea" : "input",
+    f = el(tag);
+  f.setAttribute("aria-label", title);
+  if (opts.options)
+    for (const o of opts.options) {
+      const [val, txt] = Array.isArray(o) ? o : [o, o];
+      f.add(new Option(txt, val));
+    }
+  if (opts.multi) f.rows = opts.multi;
+  if (opts.number) f.type = "number";
+  f.value = value ?? "";
+  const id = JSON.stringify([graph.id, selected, title]);
+  if (invalid.has(id)) f.value = storedInput.get(id);
+  const apply = () => {
+    try {
+      const val = opts.json
+        ? JSON.parse(f.value)
+        : opts.number
+          ? Number(f.value)
+          : f.value;
+      if (opts.number && !Number.isFinite(val)) throw Error(t("Введите число"));
+      onChange(val);
+      f.setCustomValidity("");
+      invalid.delete(id);
+      storedInput.delete(id);
+      if (!opts.runtime) changed();
+    } catch (err) {
+      invalid.add(id);
+      storedInput.set(id, f.value);
+      f.setCustomValidity(err.message);
+      f.reportValidity();
+    }
+  };
+  f.addEventListener(opts.options ? "change" : "input", apply);
+  label.append(f);
+  root.append(label);
+  return f;
+}
+const clearInvalid = () => {
+  storedInput.clear();
+  invalid.clear();
+};
+const json = (v) => JSON.stringify(v ?? null, null, 2);
+const waitLabels = {
+  all: t("Все ветки"),
+  first: t("Первый результат"),
+  firstSuccess: t("Первый успех"),
+};
+function parallelFields(root, config) {
+  const flows = library.filter((g) => g.id !== graph.id);
+  const choices = flows.map((g) => [g.id, g.name]);
+  const branches = Array.isArray(config.branches) ? config.branches : [];
+  const repaint = () => {
+    changed();
+    draw();
+    inspect();
+  };
+  branches.forEach((id, index) => {
+    const row = el("div", "branch-row");
+    root.append(row);
+    const options = [["", t("Выберите поток")], ...choices];
+    if (id && !flows.some((g) => g.id === id))
+      options.push([id, t("Нет в библиотеке") + " · " + id]);
+    field(
+      row,
+      t("Ветка") + " " + (index + 1),
+      id,
+      (v) => {
+        config.branches[index] = v;
+        draw();
+      },
+      { options },
+    );
+    const rm = button(
+      "",
+      () => {
+        branches.splice(index, 1);
+        repaint();
+      },
+      "btn-ghost",
+    );
+    rm.append(icon("minus"));
+    rm.title = t("Удалить ветку") + " " + (index + 1);
+    rm.setAttribute("aria-label", rm.title);
+    row.append(rm);
+  });
+  const addBranch = button(t("Добавить ветку"), () => {
+    config.branches = [...branches, flows[0].id];
+    repaint();
+  });
+  addBranch.prepend(icon("plus"));
+  addBranch.disabled = !flows.length;
+  root.append(addBranch);
+  if (!flows.length)
+    root.append(
+      el(
+        "p",
+        "muted",
+        t("Сохраните другой поток, чтобы добавить его как ветку."),
+      ),
+    );
+  const wait = config.wait || "all";
+  field(
+    root,
+    t("Ждать"),
+    wait,
+    (v) => {
+      config.wait = v;
+      draw();
+      inspect();
+    },
+    { options: Object.entries(waitLabels) },
+  );
+  const mode = config.onBranchError || "fail";
+  const policy = field(
+    root,
+    t("При ошибке ветки"),
+    mode,
+    (v) => {
+      config.onBranchError = v;
+      inspect();
+    },
+    {
+      options: [
+        ["fail", t("На выход ошибки")],
+        ["continue", t("Вернуть результат ветки")],
+      ],
+    },
+  );
+  policy.disabled = wait === "firstSuccess";
+  const hints = {
+    all: t(
+      "Каждая ветка получает один и тот же вход. Результаты идут в порядке веток.",
+    ),
+    first: t(
+      "Первый завершившийся подпоток определяет результат, даже если завершился ошибкой.",
+    ),
+    firstSuccess: t(
+      "Первый успешный подпоток даёт результат. Если все ветки упадут, причины попадут на выход ошибки.",
+    ),
+  };
+  const details = [hints[wait]];
+  if (!policy.disabled)
+    details.push(
+      mode === "fail"
+        ? t("Ошибка направляется на выход ошибки блока.")
+        : t(
+            "Каждая ветка возвращает {ok: true, value} или {ok: false, error}.",
+          ),
+    );
+  root.append(el("p", "muted", details.join(" ")));
+}
+function inspect() {
+  const side = $("inspector");
+  side.replaceChildren();
+  const n = graph.nodes.find((n) => n.id === selected),
+    e = graph.edges.find((e) => e.id === selected);
+  const f = (...args) => field(side, ...args);
+  if (n) {
+    side.append(el("h2", "", kinds[n.kind]));
+    f(t("Название блока"), n.label, (v) => {
+      n.label = v;
+      draw();
+    });
+    for (const [key, title] of [
+      ["inputType", t("Тип входа")],
+      ["outputType", t("Тип выхода")],
+    ])
+      f(
+        title,
+        n[key],
+        (v) => {
+          n[key] = v;
+          draw();
+        },
+        { options: types },
+      );
+    const c = n.config;
+    const cfg = (key, title, opts = {}) =>
+      f(title, opts.json ? json(c[key]) : c[key], (v) => (c[key] = v), opts);
+    if (n.kind === "parallel") parallelFields(side, c);
+    if (n.kind === "constant")
+      cfg("value", t("Значение JSON"), { json: true, multi: 3 });
+    if (["pick", "condition"].includes(n.kind)) cfg("path", t("Путь к полю"));
+    if (n.kind === "condition") {
+      cfg("op", t("Сравнение"), { options: ops });
+      cfg("value", t("Сравнивать с JSON"), { json: true, multi: 2 });
+    }
+    if (n.kind === "loop") cfg("limit", t("Число повторов"), { number: true });
+    if (n.kind === "fail") cfg("message", t("Сообщение ошибки"));
+    if (n.kind === "flow")
+      cfg("flowId", t("Вызывать поток"), {
+        options: [
+          ["", t("Выберите поток")],
+          ...library
+            .filter((g) => g.id !== graph.id)
+            .map((g) => [g.id, g.name]),
+        ],
+      });
+    if (n.kind === "model") {
+      cfg(
+        "model",
+        t("Сессия модели"),
+        sessions.length
+          ? {
+              options: [
+                ["", t("Выберите сессию")],
+                ...[
+                  ...new Set(
+                    [c.model, ...sessions.map((s) => s.name)].filter(Boolean),
+                  ),
+                ].map((name) => [name, name]),
+              ],
+            }
+          : {},
+      );
+      cfg("prompt", t("Промпт"), { multi: 5 });
+    }
+    cfg("retries", t("Повторов при ошибке"), { number: true });
+    cfg("delayMs", t("Задержка повтора, мс"), { number: true });
+    side.append(
+      button(
+        t("Удалить блок"),
+        () => {
+          graph.nodes = graph.nodes.filter((v) => v !== n);
+          graph.edges = graph.edges.filter(
+            (v) => v.from !== n.id && v.to !== n.id,
+          );
+          clearInvalid();
+          changed();
+          choose(null);
+        },
+        "danger",
+      ),
+    );
+  } else if (e) {
+    side.append(el("h2", "", t("Переход")));
+    const sourceRoutes = () => {
+      const kind = graph.nodes.find((n) => n.id === e.from)?.kind;
+      return kind === "end"
+        ? ["error"]
+        : ["condition", "loop"].includes(kind)
+          ? outcomes
+          : ["success", "error"];
+    };
+    for (const [k, title] of [
+      ["from", t("Из блока")],
+      ["to", t("В блок")],
+    ])
+      f(
+        title,
+        e[k],
+        (v) => {
+          e[k] = v;
+          if (k === "from" && !sourceRoutes().includes(e.on))
+            e.on = sourceRoutes()[0];
+          wires();
+          if (k === "from") inspect();
+        },
+        {
+          options: graph.nodes
+            .filter((n) => k === "from" || n.kind !== "start")
+            .map((n) => [n.id, n.label]),
+        },
+      );
+    f(t("Метка"), e.label, (v) => {
+      e.label = v;
+      wires();
+    });
+    f(
+      t("Исход"),
+      e.on,
+      (v) => {
+        e.on = v;
+        wires();
+        inspect();
+      },
+      { options: sourceRoutes() },
+    );
+    if (e.on === "error")
+      side.append(
+        el(
+          "p",
+          "muted",
+          t(
+            "Вход следующего блока получит объект ошибки с причиной и номером попытки.",
+          ),
+        ),
+      );
+    f(
+      t("Включён"),
+      e.enabled !== false ? t("да") : t("нет"),
+      (v) => {
+        e.enabled = v === t("да");
+        wires();
+      },
+      { options: [t("да"), t("нет")] },
+    );
+    f(t("Приоритет"), e.priority || 0, (v) => (e.priority = v), {
+      number: true,
+    });
+    f(t("Передать поле"), e.path, (v) => (e.path = v));
+    f(
+      t("Фильтр"),
+      e.condition ? t("да") : t("нет"),
+      (v) => {
+        if (v === t("да")) e.condition = { path: "", op: "exists" };
+        else delete e.condition;
+        inspect();
+      },
+      { options: [t("нет"), t("да")] },
+    );
+    if (e.condition) {
+      f(t("Путь фильтра"), e.condition.path, (v) => (e.condition.path = v));
+      f(t("Оператор"), e.condition.op, (v) => (e.condition.op = v), {
+        options: ops,
+      });
+      f(
+        t("Значение фильтра JSON"),
+        json(e.condition.value),
+        (v) => (e.condition.value = v),
+        { multi: 2, json: true },
+      );
+    }
+    side.append(
+      button(
+        t("Удалить переход"),
+        () => {
+          graph.edges = graph.edges.filter((v) => v !== e);
+          clearInvalid();
+          changed();
+          choose(null);
+        },
+        "danger",
+      ),
+    );
+  } else {
+    side.append(el("h2", "", t("Настройки потока")));
+    f(t("Название"), graph.name, (v) => {
+      graph.name = v;
+      menu();
+    });
+    f(t("Вход запуска · JSON"), input, (v) => (input = v), {
+      multi: 5,
+      runtime: true,
+    });
+    side.append(
+      el(
+        "p",
+        "muted",
+        t(
+          "Соедините выход одного блока со входом другого. Нажмите на линию, чтобы настроить переход.",
+        ),
+      ),
+    );
+  }
+  if (selected)
+    side.append(button(t("Настройки потока"), () => choose(null, "inspector")));
+}
+function guard() {
+  if (invalid.size)
+    throw Error(t("Исправьте JSON в настройках блока или перехода"));
+}
+function validate(g) {
+  if (
+    !g ||
+    typeof g.id !== "string" ||
+    typeof g.name !== "string" ||
+    !Array.isArray(g.nodes) ||
+    !Array.isArray(g.edges)
+  )
+    throw Error(t("Ожидается JSON потока с id, name, nodes и edges"));
+  const ids = new Set();
+  for (const n of g.nodes) {
+    if (
+      !n ||
+      typeof n.id !== "string" ||
+      ids.has(n.id) ||
+      !Object.hasOwn(kinds, n.kind) ||
+      !Number.isFinite(n.x) ||
+      !Number.isFinite(n.y) ||
+      !types.includes(n.inputType) ||
+      !types.includes(n.outputType) ||
+      typeof n.label !== "string" ||
+      !n.config ||
+      typeof n.config !== "object" ||
+      Array.isArray(n.config)
+    )
+      throw Error(t("Некорректный блок ") + (n?.label || ""));
+    ids.add(n.id);
+  }
+  const all = new Set(ids);
+  for (const e of g.edges) {
+    if (
+      !e ||
+      typeof e.id !== "string" ||
+      all.has(e.id) ||
+      !ids.has(e.from) ||
+      !ids.has(e.to) ||
+      !outcomes.includes(e.on)
+    )
+      throw Error(t("Некорректный переход"));
+    all.add(e.id);
+  }
+  return g;
+}
+async function refresh() {
+  library = await api("GET", "/api/library");
+  menu();
+}
+function open(g, isDirty = false) {
+  graph = structuredClone(validate(g));
+  clearInvalid();
+  pending = null;
+  selected = null;
+  showPanel(null);
+  states = {};
+  runToken++;
+  $("run").disabled = false;
+  $("status").dataset.status = "idle";
+  $("status").textContent = t("Готов");
+  $("log").replaceChildren();
+  isDirty ? changed() : resetDirty();
+  draw();
+  inspect();
+  menu();
+  fit();
+}
+const proceed = () =>
+  !dirty || window.confirm(t("Оставить несохранённые изменения?"));
+function handler(fn) {
+  return async (ev) => {
+    try {
+      await fn(ev);
+    } catch (err) {
+      info(err.message || String(err));
+    }
+  };
+}
+for (const id of [
+  "new",
+  "import",
+  "export",
+  "save",
+  "run",
+  "minus",
+  "plus",
+  "fit",
+  "togglelog",
+]) {
+  const b = $(id);
+  b.classList.add("btn");
+  if (
+    ["new", "import", "export", "minus", "plus", "fit", "togglelog"].includes(
+      id,
+    )
+  )
+    b.classList.add("btn-ghost");
+  const name = {
+    new: "plus",
+    run: "start",
+    import: "import",
+    export: "export",
+    minus: "minus",
+    plus: "plus",
+    fit: "fit",
+  }[id];
+  if (name) {
+    if (["new", "import", "export"].includes(id)) {
+      const label = b.textContent.trim();
+      b.setAttribute("aria-label", label);
+      b.title = label;
+      b.replaceChildren(el("span", "action-label", label));
+    }
+    if (id === "minus" || id === "plus") b.replaceChildren();
+    b.prepend(icon(name));
+  }
+}
+for (const [kind, name] of Object.entries(kinds)) {
+  const b = button("", () => add(kind));
+  b.title = name;
+  b.setAttribute("aria-label", name);
+  b.append(glyph(kind), el("span", "palette-label", name));
+  $("kinds").append(b);
+}
+$("library").onchange = handler((e) => {
+  const g = library.find((v) => v.id === e.target.value);
+  if (g && proceed()) open(g);
+  else menu();
+});
+$("new").onclick = () => {
+  if (proceed()) open(sample(), true);
+};
+$("save").onclick = handler(async () => {
+  guard();
+  validate(graph);
+  const saved = JSON.stringify(graph);
+  await api("PUT", "/api/library", JSON.parse(saved));
+  if (saved === JSON.stringify(graph)) resetDirty();
+  await refresh();
+  info(t("Поток сохранён"));
+});
+$("export").onclick = handler(() => {
+  guard();
+  const blob = new Blob([json(graph)], { type: "application/json" }),
+    url = URL.createObjectURL(blob),
+    a = el("a");
+  a.href = url;
+  a.download = (graph.name || "flow") + ".json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+$("import").onclick = () => $("file").click();
+$("file").onchange = handler(async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  const g = validate(JSON.parse(await file.text()));
+  if (proceed()) {
+    if (library.some((v) => v.id === g.id)) {
+      g.id = uid();
+      g.name += t(" · копия");
+    }
+    open(g, true);
+    info(t("Поток импортирован. Сохраните его для вызова из других потоков."));
+  }
+});
+$("fit").onclick = fit;
+for (const [id, step] of [
+  ["minus", 0.8],
+  ["plus", 1.25],
+])
+  $(id).onclick = () =>
+    zoomAt(step, $("board").clientWidth / 2, $("board").clientHeight / 2);
+$("board").onwheel = (e) => {
+  e.preventDefault();
+  const r = $("board").getBoundingClientRect();
+  zoomAt(Math.exp(-e.deltaY * 0.002), e.clientX - r.left, e.clientY - r.top);
+};
+$("board").onpointerdown = (e) => {
+  const x = offset.x,
+    y = offset.y;
+  if (e.target.closest(".tools")) return;
+  drag(
+    e,
+    (dx, dy) => {
+      autoFit = false;
+      offset = { x: x + dx, y: y + dy };
+      view();
+    },
+    (m) => {
+      if (!m) choose(null);
+    },
+  );
+};
+$("togglelog").onclick = () => {
+  const full = document.querySelector(".console").classList.toggle("expanded");
+  $("togglelog").textContent = full ? t("Свернуть") : t("Развернуть");
+};
+const statusNames = {
+  running: t("В работе"),
+  succeeded: t("Готово"),
+  success: t("Готово"),
+  completed: t("Готово"),
+  failed: t("Ошибка"),
+  error: t("Ошибка"),
+  retrying: t("Повтор"),
+  queued: t("В очереди"),
+  traversed: t("Переход"),
+  interrupted: t("Прерван"),
+  cancelled: t("Отменён"),
+};
+function showRun(data) {
+  const events = Array.isArray(data.events) ? data.events : [],
+    rows = [],
+    flows = new Map([...library, graph].map((g) => [g.id, g]));
+  states = {};
+  for (const ev of events) {
+    const state = statusNames[ev.status] || ev.status || "";
+    if (
+      ev.nodeId &&
+      ev.flowId === graph.id &&
+      ["running", "succeeded", "failed", "retrying"].includes(ev.status)
+    )
+      states[ev.nodeId] = ev.status;
+    const owner = flows.get(ev.flowId),
+      edge = owner?.edges.find((e) => e.id === ev.edgeId);
+    const name = (id) => owner?.nodes.find((n) => n.id === id)?.label || id;
+    const details = [
+      ev.time,
+      Number.isInteger(ev.branchIndex)
+        ? t("Ветка") +
+          " " +
+          (ev.branchIndex + 1) +
+          " · " +
+          (ev.branchLabel ||
+            flows.get(ev.branchFlowId)?.name ||
+            ev.branchFlowId)
+        : "",
+      ev.depth ? "↳ " + (owner?.name || ev.flowId) : "",
+      ev.nodeLabel || name(ev.nodeId),
+      ev.edgeLabel ||
+        (edge ? name(edge.from) + " → " + name(edge.to) : ev.edgeId),
+      state,
+      ev.attempt ? "#" + ev.attempt : "",
+      ev.message,
+    ].filter(Boolean);
+    rows.push(details.join("  "));
+  }
+  if (data.error)
+    rows.push(typeof data.error === "string" ? data.error : json(data.error));
+  if (data.output !== undefined)
+    rows.push(t("Результат  ") + json(data.output));
+  $("log").textContent = rows.join("\n");
+  $("log").scrollTop = $("log").scrollHeight;
+  $("status").dataset.status = data.status;
+  $("status").textContent = statusNames[data.status] || data.status;
+  draw();
+}
+async function watch(id, token) {
+  try {
+    for (;;) {
+      const data = await api("GET", "/api/runs/" + encodeURIComponent(id));
+      if (token !== runToken) return;
+      showRun(data);
+      if (!["running", "queued", "pending"].includes(data.status)) break;
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  } finally {
+    if (token === runToken) $("run").disabled = false;
+  }
+}
+$("run").onclick = handler(async () => {
+  guard();
+  validate(graph);
+  let payload;
+  try {
+    payload = JSON.parse(input);
+  } catch {
+    choose(null, "inspector");
+    throw Error(t("Вход запуска должен содержать корректный JSON"));
+  }
+  const token = ++runToken;
+  $("status").dataset.status = "running";
+  $("status").textContent = statusNames.running;
+  $("log").replaceChildren();
+  $("run").disabled = true;
+  try {
+    const { runId } = await api("POST", "/api/run", { graph, input: payload });
+    await watch(runId, token);
+    await historyList();
+  } catch (err) {
+    if (token === runToken) {
+      $("status").dataset.status = "failed";
+      $("status").textContent = statusNames.failed;
+      $("log").textContent = err.message;
+    }
+    throw err;
+  } finally {
+    if (token === runToken) $("run").disabled = false;
+  }
+});
+const history = el("select");
+history.setAttribute("aria-label", t("История запусков"));
+history.style.width = "auto";
+history.style.maxWidth = "200px";
+$("togglelog").before(history);
+async function historyList() {
+  const runs = await api("GET", "/api/runs");
+  history.replaceChildren(new Option(t("История запусков"), ""));
+  for (const r of runs)
+    history.add(
+      new Option(
+        [
+          r.graphName || library.find((g) => g.id === r.graphId)?.name,
+          r.time || r.runId,
+          statusNames[r.status] || r.status,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        r.runId,
+      ),
+    );
+}
+history.onchange = handler(async () => {
+  if (history.value) await watch(history.value, ++runToken);
+});
+window.addEventListener("keydown", (e) => {
+  if (
+    window !== window.parent &&
+    (e.metaKey || e.ctrlKey) &&
+    [",", "n", "k"].includes(e.key.toLowerCase())
+  ) {
+    e.preventDefault();
+    window.parent.postMessage(
+      {
+        type: "pult:flow-shortcut",
+        key: e.key,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+      },
+      "*",
+    );
+    return;
+  }
+  if (e.key === "Escape") choose(null);
+  if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+    e.preventDefault();
+    $("save").click();
+  }
+});
+function crash(message, stack) {
+  try {
+    Promise.resolve(
+      api("POST", "/api/crash", {
+        message: String(message),
+        stack: String(stack || ""),
+      }),
+    ).catch(() => {});
+  } catch {}
+}
+window.addEventListener("error", (e) => crash(e.message, e.error?.stack));
+window.addEventListener("unhandledrejection", (e) =>
+  crash(e.reason?.message || e.reason, e.reason?.stack),
+);
+let sessions = [];
+async function init() {
+  let draft;
+  try {
+    const raw = localStorage.getItem(draftKey);
+    if (raw) draft = validate(JSON.parse(raw));
+  } catch {}
+  open(draft || graph, Boolean(draft));
+  try {
+    await refresh();
+    if (!dirty && library.length) open(library[0]);
+    await historyList();
+  } catch (err) {
+    info(err.message);
+  }
+  try {
+    sessions = await api("GET", "/api/sessions");
+    if (!Array.isArray(sessions)) sessions = [];
+    inspect();
+  } catch {}
+}
+syncCardSize();
+new MutationObserver(syncCardSize).observe(document.documentElement, {
+  attributes: true,
+  attributeFilter: ["style"],
+});
+new ResizeObserver(([entry]) => {
+  if (autoFit && entry.contentRect.width && entry.contentRect.height) fit();
+}).observe($("board"));
+init();

@@ -155,6 +155,10 @@ function joinEarlier(items: readonly ConvItem[], early: readonly ConvItem[] | un
 export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   const { appearance, setAppearance } = useAppearance()
   const [mobile, setMobile] = useState(() => window.innerWidth <= 760)
+  const [flowView, setFlowView] = useState<'unopened' | 'active' | 'background'>('unopened')
+  const flowsActive = flowView === 'active'
+  const flowFrame = useRef<HTMLIFrameElement>(null)
+  const showConversation = useCallback((): void => setFlowView(v => v === 'active' ? 'background' : v), [])
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   useEffect(() => { const update = (): void => setMobile(window.innerWidth <= 760); window.addEventListener('resize', update); return () => window.removeEventListener('resize', update) }, [])
   const [conn, setConn] = useState<ConnState>({ state: 'connecting', attempt: 0 })
@@ -297,6 +301,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   useEffect(() => { store.set('pult.collapsed', JSON.stringify([...collapsed])) }, [collapsed])
   /** Открыть сессию: вкладка (если её нет) и активная. Сюда ведут дерево, уведомления, ⌘1…9, импорт. */
   const select = useCallback((name: string): void => {
+    showConversation()
     temporaryChats.activate(null)
     leaveDraft()
     setTabs((t) => openTab(t, name))
@@ -304,7 +309,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
     setMobileNavOpen(false)
     // Пришёл к сессии сам (клик, вкладка, ⌘⌥L, уведомление) — она больше не отложена (О2, ⌃⌘L).
     setSnoozed((s) => unsnooze(s, name))
-  }, [leaveDraft, temporaryChats.activate])
+  }, [leaveDraft, temporaryChats.activate, showConversation])
   useEffect(() => { store.set('pult.inbox', inboxOpen ? '1' : '0') }, [inboxOpen])
   useEffect(() => { store.set('pult.inboxFilter', inboxFilter) }, [inboxFilter])
   useEffect(() => {
@@ -664,8 +669,8 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   const archivedViews = useMemo(() => agents.filter((a) => a.archived), [agents])
   const tabViews = useMemo(() => tabs.flatMap((n) => agents.filter((a) => a.name === n)), [tabs, agents])
   // Черновик открыт — разговора на экране нет: шапка, файлы и «прочитал» его не касаются.
-  const draft = !temporaryChats.activeId && activeDraft ? drafts.find((d) => d.id === activeDraft) ?? null : null
-  const current = temporaryChats.activeId || draft ? null : agents.find((a) => a.name === selected && tabs.includes(a.name)) ?? tabViews[0] ?? null
+  const draft = !flowsActive && !temporaryChats.activeId && activeDraft ? drafts.find((d) => d.id === activeDraft) ?? null : null
+  const current = flowsActive || temporaryChats.activeId || draft ? null : agents.find((a) => a.name === selected && tabs.includes(a.name)) ?? tabViews[0] ?? null
   const showFiles = (source?: string): void => {
     if (!current || !bridge.previewFile || !bridge.listFiles) return
     setMobileNavOpen(false)
@@ -1001,6 +1006,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
    * фокус возвращается в него. Ссылка всегда заводит новый черновик `origin: link`.
    */
   const openDraft = (cwd: string | null, link?: NewSessionPrefill): void => {
+    showConversation()
     temporaryChats.activate(null)
     setMobileNavOpen(false)
     if (!link) {
@@ -1029,6 +1035,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
     if (conn.state === 'up' && !providersChecking && (!providers || Date.now() - Date.parse(providers.checkedAt) > READINESS_STALE_MS)) void checkProviders()
   }
   const openCleanupDraft = (): void => {
+    showConversation()
     const text = settings?.disk?.settings.prompt ?? defaultCleanupPrompt()
     const previous = cleanupDraft.current
     const existing = previous?.text === text && draftsRef.current.find(d => d.id === previous.id && d.text === previous.text && d.scope === 'general' && !d.attachments?.length && !foreignDrafts.has(d.id) && !draftStateRef.current[d.id]?.sending)
@@ -1519,8 +1526,14 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
       case 'quickSwitch':
         if (modal) return
         e.preventDefault()
-        setSidebarHidden(false)
-        requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-testid="chat-filter"]')?.focus())
+        if (mobile) setMobileNavOpen(true)
+        else setSidebarHidden(false)
+        requestAnimationFrame(() => {
+          const search = document.querySelector<HTMLElement>('[data-testid="chat-filter"]')
+          const rail = document.querySelector<HTMLElement>('[data-testid="rail-project"]')
+          const target = search ?? rail
+          target?.focus()
+        })
         return
       case 'toggleSidebar':
         if (modal) return
@@ -1624,13 +1637,34 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
     return () => window.removeEventListener('keydown', h)
   }, [])
 
+  useEffect(() => {
+    if (!flowsActive) return
+    const shortcut = (event: MessageEvent): void => {
+      if (event.source !== flowFrame.current?.contentWindow || event.data?.type !== 'pult:flow-shortcut' || typeof event.data.key !== 'string') return
+      const key = new KeyboardEvent('keydown', event.data)
+      const action = hotkeyAction(key, IS_MAC)
+      if (action && ['settings', 'quickSwitch', 'newAgent'].includes(action.type)) onHot.current(action, key)
+    }
+    window.addEventListener('message', shortcut)
+    return () => window.removeEventListener('message', shortcut)
+  }, [flowsActive])
+  const openFlows = (): void => {
+    setFlowView('active')
+    setMobileNavOpen(false)
+    setRuntimeOpen(false)
+    setFilesOpen(false)
+    setInboxOpen(false)
+    requestAnimationFrame(() => document.querySelector<HTMLHeadingElement>('#flow-workspace-heading')?.focus())
+  }
   const effectiveSidebarHidden = mobile ? !mobileNavOpen : sidebarHidden
   const openTemporary = (id: string): void => {
+    showConversation()
     leaveDraft()
     setFilesOpen(false); setRuntimeOpen(false); setInboxOpen(false); setMobileNavOpen(false)
     temporaryChats.activate(id)
   }
   const newTemporary = (): void => {
+    showConversation()
     leaveDraft()
     setFilesOpen(false); setRuntimeOpen(false); setInboxOpen(false); setMobileNavOpen(false)
     void temporaryChats.start()
@@ -1653,12 +1687,13 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
       {mobile && mobileNavOpen && <button type="button" className="navigation-scrim" aria-label={tr("Закрыть навигацию")} onClick={() => setMobileNavOpen(false)} />}
       <WorkspaceLayout mode={appearance.mode} sidebarHidden={effectiveSidebarHidden} inboxOpen={inboxOpen || summaryShown} filesOpen={filesOpen || (!!current && runtimeOpen)} filesExpanded={filesOpen && filesExpanded}>
         <div className="agents-col">
-          <ProjectTree mode={appearance.mode} groups={groups} selected={current?.name ?? null} revealSend={revealSend} now={now} collapsed={collapsed}
-            temporaryChats={temporaryChats.listing?.chats ?? []} activeTemporaryId={temporaryChats.activeId}
+          <ProjectTree mode={appearance.mode} flowsActive={flowsActive} onOpenFlows={openFlows} groups={groups} selected={current?.name ?? null} revealSend={revealSend} now={now} collapsed={collapsed}
+            temporaryChats={temporaryChats.listing?.chats ?? []} activeTemporaryId={flowsActive ? null : temporaryChats.activeId}
             onSelectTemporary={openTemporary} onNewTemporary={newTemporary}
             temporaryAvailable={conn.state === 'up' && !!temporaryChats.listing?.capabilities.some((item) => item.available)} temporaryStarting={temporaryChats.starting}
             drafts={drafts} activeDraft={draft?.id ?? null} onDiscardDraft={discardDraft}
             onOpenDraft={(id) => {
+              showConversation()
               temporaryChats.activate(null)
               setMobileNavOpen(false)
               // Открыл сам — поле черновика из ссылки дальше ведёт себя как обычное (фокус).
@@ -1733,7 +1768,24 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
       </Header>
           <div className="ag-foot mono journal" data-testid="event-count" title={tr("Курсор журнала демона (служебный, скрыт с экрана)")}>{tr("журнал #")}{ui.lastId}</div>
         </div>
-        <div className="conv-col">
+        <div className={`conv-col${flowsActive ? ' flows-active' : ''}`}>
+        {flowView !== 'unopened' && <section className="flow-screen" hidden={!flowsActive} aria-labelledby="flow-workspace-heading">
+          {flowsActive && <header className="conv-head">
+            <div className="conv-title"><h2 id="flow-workspace-heading" tabIndex={-1}>{tr('Потоки')}</h2></div>
+            <button type="button" className="btn" data-testid="flows-back" onClick={() => {
+              showConversation()
+              requestAnimationFrame(() => {
+                const input = document.querySelector<HTMLElement>('[data-testid="composer"], [data-testid="draft-input"]')
+                const navigation = document.querySelector<HTMLElement>('[data-testid="toggle-sidebar"]')
+                const target = input ?? navigation
+                target?.focus()
+              })
+            }}>{tr('К беседам')}</button>
+            {workspaceActions}
+          </header>}
+          <iframe ref={flowFrame} src="flows/index.html" title={tr('Редактор флоу')} data-testid="flow-workspace" />
+        </section>}
+        {!flowsActive && <>
         {!!temporaryChats.error && <div className="strip strip-fail" role="status" data-testid="temporary-error">{temporaryErrorMessage(temporaryChats.error)}<button type="button" className="chrome-icon" aria-label={tr('Закрыть')} onClick={temporaryChats.clearError}><Icon name="x" /></button></div>}
         {temporaryChats.activeId ? (temporaryChats.snapshot ? (
           <TemporaryChat key={`${temporaryChats.snapshot.epoch}:${temporaryChats.snapshot.id}`} chat={temporaryChats.snapshot}
@@ -1799,6 +1851,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
             </div>
           </section>
         )}
+        </>}
         </div>
         {summaryShown && current && <ConversationSummary agent={current} items={currentItems} />}
         {current && bridge.previewFile && bridge.listFiles && <FileWorkspace bridge={bridge} sessionId={current.name} cwd={current.cwd}

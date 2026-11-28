@@ -13,7 +13,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node scripts/build.mjs --tests && node --test dist-test/unit/*.test.js",
+    "test": "node scripts/build.mjs --tests && node --test dist-test/unit/*.test.js test/*.test.mjs",
     "start": "npm run speech:build && node scripts/build.mjs && node scripts/start.mjs",
     "e2e": "node scripts/build.mjs --tests && node --test --test-concurrency=1 dist-test/e2e/*.test.js",
     "shots:readme": "node scripts/readme-shots.mjs",
