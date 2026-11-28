@@ -7,7 +7,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.png">
-  <img alt="Окно Пульта: слева беседы по группам внимания, посередине разговор с Claude, инструменты свёрнуты в группы" src="docs/images/hero-light.png" width="100%">
+  <img alt="Claude вместе с субагентом проверяет округление процентов. В боковой панели беседы сгруппированы по проектам." src="docs/images/hero-light.png" width="100%">
 </picture>
 
 Это полное руководство пользователя. Как Пульт устроен, собирается и тестируется — [`docs/DEV.md`](docs/DEV.md).
@@ -379,14 +379,14 @@ npm run ui:watch                              # в корне: пересбор�
 ```
 
 **Новый чат — без диалога (шаг B быстрого старта).** ⌘N, кнопка «Новый чат» или «+» у проекта сразу открывают пустой
-**черновик**, курсор уже в поле: пишешь задачу и жмёшь ↵ — чат заведён и получил реплику одним шагом. Настройки — чипы
-под полем: **папка · провайдер и модель · усилие · доступ · ⋯** (отдельная ветка worktree, браузер для агента). Меню
+**черновик**, курсор уже в поле: пишешь задачу и жмёшь ↵ — чат заведён и получил реплику одним шагом. Проект выбирается в заголовке.
+Под полем — **провайдер и модель · усилие · доступ · ⋯** (отдельная ветка worktree, браузер для агента). Меню
 открывается у своего чипа; ⌘⇧I, ⌘⇧E, ⌘⇧M — меню модели, усилия и доступа, ⌘⇧O — меню папки, ⌘O — системный выбор.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/new-chat-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/new-chat-light.png">
-  <img alt="Черновик нового чата: «Что делаем в mobile-app?», задача в поле и чипы под ним — папка, Claude opus, усилие high, доступ, «⋯» — и кнопка «Отправить»" src="docs/images/new-chat-light.png" width="720">
+  <img alt="Пустой чат для landing-copy. Выбор проекта в заголовке, поле сообщения внизу." src="docs/images/new-chat-light.png" width="720">
 </picture>
 
 - **Папка** — открытого чата, иначе последняя. Ни той, ни другой — «Где работаем?»: недавние папки из чатов Пульта,
@@ -614,7 +614,7 @@ pult perm deny p1-3fa9c2 --reason "почему"  # отказать; агент
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/inbox-light.png">
-  <img alt="Панель Inbox справа: сессия Codex просит запустить npm test вне песочницы (кнопки «Разрешить», «Всегда: команды, начинающиеся с npm test», «Отказать…»), сессия Claude задаёт вопрос с вариантами ответа" src="docs/images/inbox-light.png" width="720">
+  <img alt="В Inbox два запроса. Codex просит запустить команду, а Claude — изменить файл." src="docs/images/inbox-light.png" width="720">
 </picture>
 
 - **Показано не всё — карточка говорит об этом.** Фильтр секретов прячет в карточке токены и учётные данные в URL
@@ -637,7 +637,7 @@ pult perm deny p1-3fa9c2 --reason "почему"  # отказать; агент
 ## Как подтверждать действия
 
 Режим выбирается при заведении сессии (`--approval` или чип доступа в черновике) и живёт в её записи — переживает
-рестарт демона; выбранный в окне он ещё и запоминается для папки (см. «Новый чат — без диалога»). Сменить у живой сессии — клик по «модель · усилие · режим» в карточке ввода или
+рестарт демона; выбранный в окне он ещё и запоминается для папки (см. «Новый чат — без диалога»). Сменить у живой сессии — выбери нужную настройку под полем сообщения или
 `pult agent set <имя> --approval <режим>`: действует со следующего хода (идущий ход и вопросы в Inbox не меняются),
 `full` — только с согласием (окно, один раз) или разово `--yes`. Режим, в котором браузер не включается, выключает его, а возврат в режим
 тише включает обратно.
@@ -645,7 +645,7 @@ pult perm deny p1-3fa9c2 --reason "почему"  # отказать; агент
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/new-chat-access-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/new-chat-access-light.png">
-  <img alt="Меню доступа черновика под своим чипом: только чтение, спрашивать, правки в папке, полный доступ (красный, «спрошу один раз») и «как в настройках Claude», переключатель «Только этот чат»" src="docs/images/new-chat-access-light.png" width="720">
+  <img alt="Меню доступа нового чата Claude. Выбраны правки в папке, ниже переключатель «Только этот чат»." src="docs/images/new-chat-access-light.png" width="720">
 </picture>
 
 | режим | Claude | Codex |
@@ -671,7 +671,7 @@ MCP-вызовов), Пульт его сам не даёт — вопрос п�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-menu-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/settings-menu-light.png">
-  <img alt="Меню в карточке ввода: модель (haiku, sonnet, opus, fable), усилие (от low до max) и режим подтверждений; смена действует со следующего хода" src="docs/images/settings-menu-light.png" width="720">
+  <img alt="Меню модели над полем сообщения в работающей сессии Claude. Выбрана Sonnet." src="docs/images/settings-menu-light.png" width="720">
 </picture>
 
 ## Worktree: отдельная рабочая копия на агента
