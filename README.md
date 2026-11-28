@@ -7,7 +7,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.png">
-  <img alt="The Pult window: conversations grouped by project on the left, a Claude conversation in the middle and collapsed tool activity" src="docs/images/hero-light.png" width="100%">
+  <img alt="Claude investigates a rounding issue with a subagent. Conversations are grouped by project in the sidebar." src="docs/images/hero-light.png" width="100%">
 </picture>
 
 **English and Russian are supported** in the window, notifications and CLI. Choose **Settings → General → Language**
@@ -351,7 +351,7 @@ Every question from every session goes to the Inbox (⌘I in the window, `pult p
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/inbox-light.png">
-  <img alt="The Inbox panel on the right: a Codex session asks to run npm test outside its sandbox (buttons Allow, Always for commands starting with npm test, Deny), and a Claude session asks a multiple-choice question" src="docs/images/inbox-light.png" width="720">
+  <img alt="Inbox shows two requests: Codex wants to run a command and Claude wants to edit a file." src="docs/images/inbox-light.png" width="720">
 </picture>
 
 **Answering a question** (`pult perm approve <id> [--session | --rule]`, or the buttons on the card):
@@ -386,14 +386,14 @@ Every question from every session goes to the Inbox (⌘I in the window, `pult p
 
 There is no "New session" dialog. **⌘N**, the **New chat** button or **+** next to a project opens an empty
 **draft** right away, with the cursor in the input: type the task and press **↵** — the chat is created and gets
-the message in one step. The settings are chips under the input: **folder · provider and model · effort · access · ⋯**
+the message in one step. Choose the project in the header. Below the input are **provider and model · effort · access · ⋯**
 (a separate worktree branch, the agent browser). Each menu opens next to its chip; ⌘⇧I, ⌘⇧E and ⌘⇧M open the model,
 effort and access menus, ⌘⇧O the folder menu and ⌘O the system folder picker.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/new-chat-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/new-chat-light.png">
-  <img alt="A new chat draft: the question “What are we doing in mobile-app?”, the task in the input and chips below it — folder, Claude opus, effort high, access, more — with the Send button" src="docs/images/new-chat-light.png" width="720">
+  <img alt="An empty chat for landing-copy with the project selector in the header and the message field below." src="docs/images/new-chat-light.png" width="720">
 </picture>
 
 - **Folder.** The draft starts in the folder of the open chat, otherwise in the last folder you used. With neither it
@@ -421,7 +421,7 @@ effort and access menus, ⌘⇧O the folder menu and ⌘O the system folder pick
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/new-chat-access-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/new-chat-access-light.png">
-  <img alt="The access menu of a draft, opened under its chip: read-only, ask, folder edits, full access (red, asked once) and “as in Claude settings”, with the “This chat only” switch" src="docs/images/new-chat-access-light.png" width="720">
+  <img alt="The access menu for a new Claude chat, with folder edits selected and a switch to apply the choice to this chat only." src="docs/images/new-chat-access-light.png" width="720">
 </picture>
 
 **Attachments in the composer** (window 0.1.21). Drop files, paste files copied in Finder, paste a screenshot,
@@ -464,13 +464,13 @@ Claude sessions created before this version in `ask` keep their behaviour as `in
 
 ## Changing a session later
 
-Model, effort and approval mode of a live session can be changed at any time: click "model · effort · mode" in the
-composer, or run `pult agent set <name> [--model M] [--effort E] [--approval A] [--yes]`.
+Model, effort and approval mode of a live session can be changed at any time: select the corresponding control below the
+message field, or run `pult agent set <name> [--model M] [--effort E] [--approval A] [--yes]`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-menu-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/settings-menu-light.png">
-  <img alt="The composer menu of a session: model (haiku, sonnet, opus, fable), effort (low to max) and approval mode, with a note that changes apply from the next turn" src="docs/images/settings-menu-light.png" width="720">
+  <img alt="The model menu above the message field in a running Claude session, with Sonnet selected." src="docs/images/settings-menu-light.png" width="720">
 </picture>
 
 - The change applies from the next turn; the running turn and pending Inbox questions are untouched.
