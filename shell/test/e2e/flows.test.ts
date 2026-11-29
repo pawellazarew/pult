@@ -26,7 +26,11 @@ describe('окно: рабочие сценарии', () => {
       app.on('browser-window-created', (_event, window) => window.setFocusable(false))
       const window = BrowserWindow.getAllWindows()[0]!
       window.setFocusable(false)
-      window.blur() // macOS does not blur an already-focused window when setFocusable(false) is applied.
+      // On macOS, blur() can leave the first window focused after setFocusable(false).
+      if (window.isFocused()) {
+        window.hide()
+        window.showInactive()
+      }
       return window.isFocusable()
     })
     assert.equal(focusable, false, 'the fixture window must not accept OS focus')
