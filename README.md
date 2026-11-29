@@ -1,23 +1,21 @@
 # Pult
 
-**English** · [Русский](README.ru.md)
+**English** · [Russian](README.ru.md)
 
 **Run several Claude Code, Codex and ZCode (GLM) agents in the background and answer all their permission questions in one place.**
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.png">
-  <img alt="Claude investigates a rounding issue with a subagent. Conversations are grouped by project in the sidebar." src="docs/images/hero-light.png" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/hero-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/en/hero-light.png">
+  <img alt="Claude investigates a rounding issue with a subagent. Conversations are grouped by project in the sidebar." src="docs/images/en/hero-light.png" width="100%">
 </picture>
 
 **English and Russian are supported** in the window, notifications and CLI. Choose **Settings → General → Language**
-(English, Русский or System default). Unsupported system languages use English. Click Save to apply a language change and reload the window;
+to select English, Russian or the system default. Unsupported system languages use English. Click Save to apply a language change and reload the window;
 conversations and saved drafts remain in place. Commands, flags and JSON fields keep their original names.
-The screenshots and some older examples below show the Russian interface.
 
 For a single CLI command, override the setting with `PULT_LANG=en pult --help` (`ru` and `auto` are also supported).
-The saved setting is `language: "auto" | "ru" | "en"` in `~/.pult/config.json`. Model responses and your own text are
-shown as written; changing the interface language does not translate your conversations.
+The saved setting is `language: "auto" | "ru" | "en"` in `~/.pult/config.json`. Changing the interface language preserves the original language of your messages and model replies.
 
 The **CLI** button in the sidebar footer opens daemon controls, diagnostics, and Claude Code / Codex
 install, update and sign-in actions. Local diagnostics also work while the daemon is stopped.
@@ -50,8 +48,9 @@ continues working. Their replies update the active turn, or start the next turn 
 For queued Codex messages, **Send now** delivers any selected message to the active turn without stopping
 it; the remaining messages keep their order. Drag the **≡** handle to reorder, or focus it and press ↑/↓.
 
-During a Codex turn, **Steer now** (Alt+Enter) adds a clarification without stopping the task. Enter still
-queues the next task, and Cmd/Ctrl+Enter still interrupts and sends. A rejected clarification returns to the composer.
+During a Codex turn, **Steer now** (Alt+Enter) adds a clarification to the current task. **Queue** (Enter)
+saves the message for the next turn. Cmd/Ctrl+Enter interrupts the current turn and sends the message.
+A rejected clarification returns to the input field.
 
 ## Workspace and conversations
 
@@ -106,7 +105,7 @@ start a new temporary chat: a live process keeps its original route.
 Pult and the local CLI do not save this conversation to history. The provider’s own data-retention
 policy still applies; this does not promise removal of operating-system copies, crash dumps, or text
 you explicitly copy elsewhere. Memory limits are 8 open chats, 512 KiB per chat snapshot and 4 MiB total;
-exceeding a limit returns an error without falling back to disk. See [the developer contract](docs/DEV.md#временные-чаты-отдельный-контур-в-памяти).
+exceeding a limit returns an error without falling back to disk. See [the developer contract](docs/DEV.md#%D0%B2%D1%80%D0%B5%D0%BC%D0%B5%D0%BD%D0%BD%D1%8B%D0%B5-%D1%87%D0%B0%D1%82%D1%8B-%D0%BE%D1%82%D0%B4%D0%B5%D0%BB%D1%8C%D0%BD%D1%8B%D0%B9-%D0%BA%D0%BE%D0%BD%D1%82%D1%83%D1%80-%D0%B2-%D0%BF%D0%B0%D0%BC%D1%8F%D1%82%D0%B8).
 
 ## New in 0.3.22
 
@@ -234,9 +233,8 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc     # bash: ~/.bashrc
 ```
 
 **What a good result looks like.** The last line of `pult doctor` counts the checks, for example
-`итог: ok 18 · warn 3 · fail 0` ("total"). A few `[warn]` lines are normal on a fresh install, e.g.
-`[warn] Демон pultd: не отвечает (это нормально: демон поднимается по требованию)` — "daemon not running yet; it starts
-on demand". A line that needs action is followed by `почини:` ("fix:") and the exact command to run.
+`total: ok 18 · warn 3 · fail 0`. A few `[warn]` lines are normal on a fresh install, e.g.
+`[warn] pultd daemon: Not responding (normal: daemon starts on demand)`. A line that needs action is followed by `fix:` and the exact command to run.
 
 ### 2. The window (macOS, Apple Silicon)
 
@@ -307,7 +305,7 @@ pult agent wait w                                             # wait for the res
 whole conversation. Closing the window does not stop the agent. While a turn runs, one live line under your last message says what
 it is doing right now, with a seconds counter — starting, thinking, writing, running `Bash npm test`, or waiting for
 you (with a link to the Inbox card); reasoning text, when the provider streams it, sits under a collapsed
-"Размышления". The line is never written to the event journal.
+**Thinking** section. The line is never written to the event journal.
 
 The sidebar groups chats inside expandable projects. Click a project to open its conversations; project order
 stays fixed. A chat moves to the top once, when you send it a message (from the window, the queue or the CLI), and
@@ -320,7 +318,7 @@ projects and providers. Selecting an old conversation from Recent reveals it ins
 ⌘1…9 selects the first nine conversations in the visible list. Technical connection details are under the
 connection indicator. ⌘K focuses conversation search; ⌘B hides or shows the sidebar. Model, effort and
 approval mode sit in the composer. Context, subscription usage and session details open from its info button.
-When reading older messages, “К последним” returns to the latest reply. Drag the project sidebar, right panel,
+When reading older messages, **Jump to latest** returns to the latest reply. Drag the project sidebar, right panel,
 file-tree and composer boundaries to resize them. Diagnostics has adjustable width and height. Arrow keys resize,
 double-click resets, and sizes persist. Narrow windows retain room for the conversation.
 
@@ -349,14 +347,14 @@ More: `pult agent list`, `pult agent stop w` (stop the current turn), `pult agen
 Every question from every session goes to the Inbox (⌘I in the window, `pult perm list` in the terminal).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/inbox-light.png">
-  <img alt="Inbox shows two requests: Codex wants to run a command and Claude wants to edit a file." src="docs/images/inbox-light.png" width="720">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/inbox-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/en/inbox-light.png">
+  <img alt="Inbox shows two requests: Codex wants to run a command and Claude wants to edit a file." src="docs/images/en/inbox-light.png" width="720">
 </picture>
 
 **Answering a question** (`pult perm approve <id> [--session | --rule]`, or the buttons on the card):
 
-- **Once** — the default. "Разрешить" ("Allow"), ⌘Enter in the window and a bare `pult perm approve` allow exactly this
+- **Once** — the default. **Allow**, ⌘Enter in the window and a bare `pult perm approve` allow exactly this
   one action.
 - **In this session** (`--session`) — only when Codex offers it for this request: it won't ask about the same kind of
   action until the session ends.
@@ -364,7 +362,7 @@ Every question from every session goes to the Inbox (⌘I in the window, `pult p
   that command, with any arguments, then runs **outside the sandbox and without a question in all Codex sessions**, not
   only Pult's. The same works for network access to a host. These rules are written to `~/.codex/rules/default.rules`.
   Pult marks the line it caused with a `# pult: rule=…` comment; marked rules are listed (date, source session) in
-  Settings → «Правила „Всегда“» (Always rules) and by `pult perm rules`, and can be revoked there or with `pult perm rules revoke <id>` —
+  Settings → **Always rules** and by `pult perm rules`, and can be revoked there or with `pult perm rules revoke <id>` —
   only the marker and that line are removed, a running turn is not interrupted. Codex reads rules only at start-up, so
   after a revoke Pult restarts its Codex: at once if it is idle, otherwise when turns, background work and questions
   finish (until then the rule still applies there); conversations resume where they were, but "this session" approvals
@@ -374,8 +372,7 @@ Every question from every session goes to the Inbox (⌘I in the window, `pult p
 - **Claude** doesn't offer reusable rules to Pult today, so Claude cards only offer "once".
 - **A card says when it shows less than will run.** The secret filter masks tokens and URL credentials on
   the card (`<token>`, `<redacted>`), and Codex fields are clipped; the ORIGINAL command still runs.
-  Email addresses remain readable. Previously masked history is unchanged. Such a card is marked "Показано не всё" ("not everything is
-  shown") and `pult perm list` prints `ВНИМАНИЕ: показано не всё`; if unsure, deny. ⌘Enter only approves a card you can
+  Email addresses remain readable. Previously masked history is unchanged. Such a card is marked “Some content is hidden” and `pult perm list` prints `WARNING: not everything is shown`; if unsure, deny. ⌘Enter only approves a card you can
   see: the open session's own request or one in the open Inbox. Pressed in a session's reply box, it only approves that
   session's own request — never a card of another session.
 - **A dead agent's question goes away.** If the `claude` process that asked dies, its card leaves the Inbox as "deny".
@@ -391,37 +388,36 @@ the message in one step. Choose the project in the header. Below the input are *
 effort and access menus, ⌘⇧O the folder menu and ⌘O the system folder picker.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/new-chat-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/new-chat-light.png">
-  <img alt="An empty chat for landing-copy with the project selector in the header and the message field below." src="docs/images/new-chat-light.png" width="720">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/new-chat-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/en/new-chat-light.png">
+  <img alt="An empty chat for landing-copy with the project selector in the header and the message field below." src="docs/images/en/new-chat-light.png" width="720">
 </picture>
 
-- **Folder.** The draft starts in the folder of the open chat, otherwise in the last folder you used. With neither it
-  asks "Where are we working?" and lists recent folders from Pult, Claude Code and Codex chats; you can type first,
-  ↵ then opens the folder menu. Dropping a folder onto the draft picks it.
+- **Folder.** **New chat** opens a draft with **No project** selected. To start in a particular folder, click **+** next to
+  its project in the sidebar, choose it in the draft header, or drop the folder onto the draft.
 - **Model and effort** come from Settings (⌘,) → New chat defaults. The draft does not reuse the "last choice" any more.
-  `pult agent start` takes access only from `--approval` (otherwise "Спрашивать"), never from the window's defaults.
+  `pult agent start` takes access only from `--approval` (otherwise **Ask**), never from the window's defaults.
 - **Access is remembered per folder.** The level you pick when sending, or change later in that chat, becomes the
-  folder's access, "Только чтение" (read-only) included; the next ⌘N there starts with it. A new folder starts with
-  "Правки в папке без вопросов" (folder edits) or the default from Settings. "Только этот чат" (this chat only) in the
+  folder's access, **Read only** included; the next chat you start in that folder uses it. A new folder starts with
+  **Edit workspace without asking** or the default from Settings. **This chat only** in the
   access menu keeps the folder's memory untouched, and an abandoned draft never writes it. The key is the real folder
   (`realpath` plus device and inode): a symlink is the same folder, a replaced folder loses its memory, a worktree
   writes to its main repository, and parent or nested folders inherit nothing. Memory lives in `~/.pult/folders.json`.
-- **Full access** is never turned on by itself: without a valid consent a remembered `full` becomes "Спрашивать" (ask)
-  with "Включить снова" (turn on again), and a draft from a `pult://new` link always starts at "Спрашивать" with
-  "Включить для этого чата" (turn on for this chat) — that click is not remembered for the folder.
+- **Full access** is never turned on by itself: without a valid consent a remembered `full` becomes **Ask**
+  with **Turn on again**, and a draft from a `pult://new` link always starts at **Ask** with
+  **Turn on for this chat** — that click is not remembered for the folder.
 - **Drafts.** An empty draft disappears when you leave it (or press Esc). A draft with text stays in the sidebar and is
   kept by the daemon (`~/.pult/drafts/`), so it survives a window restart. Sending is idempotent: if the reply is lost,
-  "Повторить" (retry) uses the same request and never creates a second chat or sends the message twice.
+  **Retry** uses the same request and never creates a second chat or sends the message twice.
 - **Readiness.** The draft opens at once and checks the provider in the background; only "not signed in" and "CLI does
-  not start" block sending, with the fix command and "Проверить" (check).
+  not start" block sending, with the fix command and **Check**.
 
 **Approval mode** of a new chat is the access chip (`--approval` in the CLI):
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/new-chat-access-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/new-chat-access-light.png">
-  <img alt="The access menu for a new Claude chat, with folder edits selected and a switch to apply the choice to this chat only." src="docs/images/new-chat-access-light.png" width="720">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/new-chat-access-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/en/new-chat-access-light.png">
+  <img alt="The access menu for a new Claude chat, with folder edits selected and a switch to apply the choice to this chat only." src="docs/images/en/new-chat-access-light.png" width="720">
 </picture>
 
 **Attachments in the composer** (window 0.1.21). Drop files, paste files copied in Finder, paste a screenshot,
@@ -437,16 +433,15 @@ attach files before the chat has a name; sending moves cached copies into the fi
 explicitly labelled references rather than recursive copies. Dropping a folder outside the input selects the
 chat folder. Pasting text from Office still pastes text.
 
-Older windows retain path insertion. Update the window (Settings → Updates → «Перезапустить и обновить», Restart and
-update) for cards and memory-backed files. Cached attachments are scoped to their session. Linked originals keep the provider’s normal file-access and sandbox rules; a link does not grant access to their parent directory.
+Older windows retain path insertion. Update the window (Settings → Updates → Restart and update) for cards and memory-backed files. Cached attachments are scoped to their session. Linked originals keep the provider’s normal file-access and sandbox rules; a link does not grant access to their parent directory.
 
 | mode (window label) | Claude | Codex |
 |---|---|---|
-| `read-only` ("Только чтение") | no edits; every command asks | `read-only` sandbox; anything wider asks |
-| `ask` ("Спрашивать") | explicit `--permission-mode manual`: edits and commands ask, your allow rules still apply | `workspace-write` sandbox; anything wider asks |
-| `workspace` ("Правки в папке без вопросов", default for a new folder) | `acceptEdits` | `workspace-write`, no questions |
-| `full` ("Полный доступ") | `bypassPermissions` | `danger-full-access`, no questions |
-| `inherit` ("Как в настройках Claude", Claude only) | no flag: your `defaultMode` applies; `bypassPermissions` there counts as `full` | — |
+| `read-only` (Read only) | no edits; every command asks | `read-only` sandbox; anything wider asks |
+| `ask` (**Ask**) | explicit `--permission-mode manual`: edits and commands ask, your allow rules still apply | `workspace-write` sandbox; anything wider asks |
+| `workspace` (Edit workspace without asking, default for a new folder) | `acceptEdits` | `workspace-write`, no questions |
+| `full` (Full access) | `bypassPermissions` | `danger-full-access`, no questions |
+| `inherit` (As in Claude settings, Claude only) | no flag: your `defaultMode` applies; `bypassPermissions` there counts as `full` | — |
 
 Every turn includes an explanation of the selected mode, including after a live mode change. For Codex,
 `workspace` rejects requests to leave the sandbox; switch the session to `ask` and repeat the request when that access
@@ -456,10 +451,10 @@ has expired. Claude's `acceptEdits` follows its own permission rules for other t
 `full` means no sandbox and no questions: the agent can do anything your user can. The window asks once, for all
 providers (Claude, Codex, ZCode), and stores the consent in `PULT_HOME/consent.json`; after that `full` switches without a dialog and the chat is
 marked red (header, composer, sidebar). The daemon checks the consent itself at every start, mode change and turn:
-revoke it in Settings → Доступ and the next turn of every `full` session runs in explicit `ask`. The CLI keeps a one-off
+revoke it in Settings → Access and the next turn of every `full` session runs in explicit `ask`. The CLI keeps a one-off
 grant per session (`--yes`), which neither writes nor needs the consent. The red mark follows the mode the provider
 actually reports (Claude `system/init`, Codex `thread/start`; ZCode does not report its mode — `--mode yolo`
-is shown as «не подтверждено»), and stays on until a full-access process has finished.
+is shown as “unconfirmed”), and stays on until a full-access process has finished.
 Claude sessions created before this version in `ask` keep their behaviour as `inherit`.
 
 ## Changing a session later
@@ -468,9 +463,9 @@ Model, effort and approval mode of a live session can be changed at any time: se
 message field, or run `pult agent set <name> [--model M] [--effort E] [--approval A] [--yes]`.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-menu-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/settings-menu-light.png">
-  <img alt="The model menu above the message field in a running Claude session, with Sonnet selected." src="docs/images/settings-menu-light.png" width="720">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/settings-menu-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/en/settings-menu-light.png">
+  <img alt="The model menu above the message field in a running Claude session, with Sonnet selected." src="docs/images/en/settings-menu-light.png" width="720">
 </picture>
 
 - The change applies from the next turn; the running turn and pending Inbox questions are untouched.
@@ -482,38 +477,35 @@ message field, or run `pult agent set <name> [--model M] [--effort E] [--approva
 
 ## Updates
 
-**In the window: the update indicator in the sidebar footer, or Settings (⌘,) → Обновления (Updates).**
+**In the window: the update indicator in the sidebar footer, or Settings (⌘,) → Updates.**
 The indicator opens **What's new** with the release version, date and changes. Pult and its window share one version number; the update action
 updates both. The Settings
-section shows the installed version («Пульт 0.3.16»; the window's own number only when it differs), the channel status
-and when the channel was last checked; «Проверить сейчас» (Check now) checks right away. The toggle «Проверять
-обновления автоматически» (check automatically) is `updates.check` in `config.json`.
+section shows the installed version (“Pult 0.3.16”; the window's own number only when it differs), the channel status
+and when the channel was last checked; **Check now** starts a check immediately. The toggle **Check for updates automatically** is `updates.check` in `config.json`.
 
 How an update goes:
 
-1. A check (every 6 hours, when the window comes back after an hour, or «Проверить сейчас») finds a newer signed
+1. A check (every 6 hours, when the window comes back after an hour, or **Check now**) finds a newer signed
    release, and Pult downloads and verifies it in the background right away: the package into `PULT_HOME/versions/<v>`
    without switching to it, the window (macOS, Apple Silicon) into `PULT_HOME/apps/ready-<v>`. This happens only with
-   automatic checks on or after you pressed «Проверить сейчас». The indicator and What's new window show download
+   automatic checks on or after you pressed **Check now**. The indicator and What's new window show download
    percentages from actual bytes, separately for the package and desktop app. Verification and preparation have their own status;
    closing the window leaves the download running. A failed download is retried later; the button
    downloads it anyway.
 2. When everything is ready, the update window says that Pult X is ready. Release notes come from the signed update
    manifest; older channels without inline notes keep a link to the release page.
-3. «Перезапустить» lets running turns finish first: «Обновлю до X после окончания ходов (N идут) · Сейчас» — «Сейчас»
-   (Now) means don't wait. New messages wait until the restart («Пульт обновляется — отправь после перезапуска»), the
-   text stays in the box. Then the daemon switches to the new version and restarts, and the new daemon closes the
-   window, swaps `Pult.app` and opens the new window. The update status says «Перезапускаю…» (Restarting…). Agents keep their
+3. **Restart** waits for running turns to finish. Choose **Now** to restart immediately.
+   While Pult is updating, new messages stay in the input field so you can send them after the restart. Then the daemon switches to the new version and restarts, and the new daemon closes the
+   window, swaps `Pult.app` and opens the new window. The update status says “Restarting…”. Agents keep their
    sessions; unsent text in the message box survives.
-4. A failure is shown with «Повторить» (Retry). A daemon that fails its start-up check is rolled back, a window that
+4. A failure is shown with **Retry**. A daemon that fails its start-up check is rolled back, a window that
    does not come up within 60 seconds is put back, and a window replaced while it was closed can be put back with
-   «Вернуть <version>» (Put back) if its first start fails.
+   **Restore** followed by the version number if its first start fails.
 
 If the channel already has an even newer version when you press the button, that one is installed, and Pult says so.
 
 **Updating from 0.3.15 (window 0.1.21): one extra click, once.** 0.3.15 updates itself to 0.3.16 the old way, and the
-window keeps showing the 0.3.15 interface. After the restart that window offers «Доступно новое окно 0.3.16 · Обновить
-окно» (New window available · Update window) in the banner and in Settings — press it once. From then on the single
+window keeps showing the 0.3.15 interface. After the restart that window offers **Update window** for version 0.3.16 in the banner and in Settings — press it once. From then on the single
 button does both.
 
 In the terminal:
@@ -528,10 +520,9 @@ pult update --app        # update only the window (Pult.app, macOS) from the sam
 pult update --app --rollback   # put the previous window back if the new one failed on its first start
 ```
 
-- `pult update` from the terminal updates the package only. The window then offers «Пульт X готов · Перезапустить»,
+- `pult update` from the terminal updates the package only. The window then offers **Restart** for the prepared version,
   which replaces or restarts the window; `pult update --app` does the same from the terminal.
-- `pult update` (also `--from`, `--to`) restarts the daemon, so it refuses while turns are running
-  («идут ходы: N … дождись или --force»); `--force` updates anyway and cuts them off. If the daemon is preparing an
+- `pult update` (also `--from`, `--to`) restarts the daemon, so it refuses while turns are running. Using `--force` interrupts them. If the daemon is preparing an
   update in the background at that moment, `pult update` waits for it (up to 10 minutes) instead of refusing.
 - `latest.json` of the latest GitHub release is signed with Ed25519 (the public key is built into Pult); the package
   and the window zip must match the size and sha256 in the signed manifest. Anything else is refused and nothing is
@@ -567,19 +558,18 @@ Besides your agents' own traffic, Pult makes these requests:
   your account. See [Network guard](#network-guard) to change the list or allow only chosen countries.
 - **Update check.** One `GET` of `latest.json` from github.com every 6 hours (and when the window returns after an hour
   or more, at most once per 10 minutes), with the header `user-agent: pult/<version>` and no identifiers. Turn it off in
-  Settings (⌘,) → Обновления or with `{ "updates": { "check": false } }`; «Проверить сейчас» still works. A newer
-  package and window are downloaded right after a check finds them (only with automatic checks on, or after «Проверить
-  сейчас») and installed only when you press the button.
+  Settings (⌘,) → Updates or with `{ "updates": { "check": false } }`; **Check now** still works. A newer
+  package and window are downloaded right after a check finds them (only with automatic checks on, or after **Check now**) and installed only when you press the button.
 
 After editing `~/.pult/config.json`, run `pult daemon stop`; the next command starts the daemon with the new settings.
 
 ### Network guard
 
-One rule for all providers decides which exit countries may run turns. Change it in Settings (⌘,) → «Страж сети»,
+One rule for all providers decides which exit countries may run turns. Change it in Settings (⌘,) → Network guard,
 with `pult net guard`, or in `config.json`:
 
-- **Deny** (default) — refuse a turn when the exit country is in the list: «Запрещать страны из списка».
-- **Allow** — refuse unless the exit country is in the list: «Разрешать только страны из списка». An empty list is not
+- **Deny** (default) — refuse a turn when the exit country is in the list: **Block listed countries**.
+- **Allow** — refuse unless the exit country is in the list: **Allow only listed countries**. An empty list is not
   accepted.
 - An unknown exit country is refused in both modes.
 
@@ -594,7 +584,7 @@ pult net guard --deny RU,BY       # every exit country except these
 ```
 
 The countries above are only examples. The window shows each provider's last known exit country and whether the new rule
-would let it through; «Проверить сеть» checks again. A change made in the window or with `pult net guard` applies from
+would let it through; **Check network** checks again. A change made in the window or with `pult net guard` applies from
 the next turn of every session, without restarting the daemon; a running turn is not interrupted. The old top-level
 `guardCountries` list still works as a deny list; if `network.guard` is present, it wins, and saving the rule from the
 window or `pult net guard` removes the old key. `pult doctor` shows the rule. If `config.json` has allow mode with no
@@ -697,8 +687,8 @@ Codex "always" rules you allowed stay in `~/.codex/rules/default.rules`. Revoke 
 ## FAQ
 
 **Does it work with my Claude Pro / Max / Team subscription?** Yes: Pult uses whatever `claude` and `codex` are
-logged into. `pult doctor` shows exactly which subscription Pult's agents will spend, in the lines starting with
-`Подписка` ("Subscription"). To switch, log the terminal CLI into another account (`claude /logout`, `claude /login`).
+logged into. `pult doctor` shows exactly which subscription Pult's agents will spend, under
+`Claude subscription` or `Codex subscription`. To switch, log the terminal CLI into another account (`claude /logout`, `claude /login`).
 
 **Does it cost anything extra?** No. Pult is free; agent turns count against your existing subscription limits
 (`pult usage` shows them).
@@ -739,12 +729,12 @@ Start with **`pult doctor`** (`--json` for scripts, `--no-net` to skip network c
 provider, permissions of `~/.pult`, the daemon, the active version and the service — and prints a fix command under
 every `[fail]`.
 
-- **Not logged in** (`Вход claude` / `Вход codex` is red). Run `claude /login` or `codex login` in a terminal, then
+- **Not logged in** (`Claude login` / `Codex login` is red). Run `claude /login` or `codex login` in a terminal, then
   `pult doctor` again.
-- **Exit code 4, "сеть заблокирована стражем" ("network blocked by the guard").** Your exit country is unknown or refused
+- **Exit code 4 (network guard blocked the turn).** Your exit country is unknown or refused
   by the guard rule (see [Network guard](#network-guard)). Connect a VPN or proxy and send the message again;
   `pult doctor` shows the detected country per provider.
-- **The window says the daemon is not running** ("демон недоступен"). Click "запустить" ("start") in the banner, or
+- **The window says the daemon is not running** (“daemon unavailable”). Click **Start** in the banner, or
   run `pult daemon stop && pult daemon start`. The reason is in `pult daemon logs`.
 - **Permission questions don't appear.** Check the session's approval mode in the composer: in `workspace`
   and `full` there are no questions by design. In `ask`, Claude follows your own Claude settings, so actions those
@@ -767,7 +757,7 @@ every `[fail]`.
 | 10 | an update is available (`pult update --check` only) |
 
 More cases (VPN and tunnels, Codex moving after a ChatGPT.app update, service messages) are in the Russian manual,
-section [«Неполадки»](README.ru.md#неполадки).
+section [Troubleshooting](README.ru.md#%D0%BD%D0%B5%D0%BF%D0%BE%D0%BB%D0%B0%D0%B4%D0%BA%D0%B8).
 
 ## Terms & providers
 
