@@ -13,7 +13,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 #[path = "owner_private_file.rs"]
-mod owner_private_file;
+pub(crate) mod owner_private_file;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Identity {
@@ -565,6 +565,28 @@ impl Registry {
             next.remove("archived");
         }
         self.replace(name, next, |_| Ok(()))
+    }
+
+    pub(crate) fn archive_many(&mut self, names: &[String]) -> Result<Vec<String>> {
+        let mut records = self.records.clone();
+        let mut archived = Vec::new();
+        for name in names {
+            let record = records
+                .iter_mut()
+                .find(|record| record.name() == name)
+                .context("session not found")?;
+            if record
+                .get("archived")
+                .is_none_or(|value| value.get() != "true")
+            {
+                record.set_bool("archived", true);
+                archived.push(name.clone());
+            }
+        }
+        if !archived.is_empty() {
+            self.commit_records(records, |_| Ok(()))?;
+        }
+        Ok(archived)
     }
 
     pub fn seen(

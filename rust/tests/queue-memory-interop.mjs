@@ -1,7 +1,7 @@
 import { readCompleteJsonl } from './support/complete-jsonl.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import net from 'node:net'
@@ -135,7 +135,12 @@ try {
   await check('queued write waits for real accepted receipt; allow persists queue provenance and next-turn catalog', async () => {
     const primer = await send({ run: 'queue-primer', mode: 'hold' })
     const first = await send({ run: 'queued-write', id: note.id, proposal: proposal(note, 'queued-memory-write', 'queue version two') }, { queue: true, attachments: [attachment] })
-    const second = await send({ run: 'queued-read-two', id: note.id }, { queue: true })
+    const largePath = join(projectA, 'large-original.mov')
+    const bytes = 25 * 1024 * 1024 + 1
+    writeFileSync(largePath, '')
+    truncateSync(largePath, bytes)
+    const reference = { path: largePath, name: 'large-original.mov', bytes, mime: 'video/quicktime', kind: 'file-reference' }
+    const second = await send({ run: 'queued-read-two', id: note.id }, { queue: true, attachments: [reference] })
     assert.equal(first.queued, true); assert.equal(second.queued, true)
     const original = structuredClone(stored('writer').queue)
     assert.deepEqual(original.map(item => item.id), [first.id, second.id]); assert.deepEqual(original[0].attachments, [attachment])
@@ -157,6 +162,8 @@ try {
     const written = await outcome('queued-write'), next = await outcome('queued-read-two')
     await terminal('writer')
     assert.equal(written.proposal.version, 2); assert.equal(next.get.version, 2)
+    assert.deepEqual(queuedReceipt(second.id).data.attachments, [reference])
+    assert.ok(dispatch('queued-read-two').texts.some(text => text.includes(JSON.stringify(largePath))))
     note = await memory('get', { session: 'writer', id: note.id })
     assert.equal(note.sourceEventId, receipt.id); assert.equal(note.sourceTurnId, pending.input.sourceTurnId)
     assert.equal(note.sourceCreatedAt, stored('writer').createdAt); assert.equal(note.author, 'codex')

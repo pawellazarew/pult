@@ -173,7 +173,7 @@ impl Gate {
             .lock()
             .is_ok_and(|entries| entries.contains_key(name))
     }
-    fn reserve(self: &Arc<Self>, name: &str, stopping: bool) -> Result<CommandGuard> {
+    pub(crate) fn reserve(self: &Arc<Self>, name: &str, stopping: bool) -> Result<CommandGuard> {
         let mut entries = self.entries.lock().map_err(|_| storage())?;
         if let Some(previous) = entries.get(name) {
             if !stopping || previous.stopping {
@@ -771,6 +771,7 @@ pub(crate) mod tests {
             execution_admission: Mutex::new(()),
             host_jobs: Arc::default(),
             session_commands: Arc::default(),
+            projects: Mutex::new(()),
             session_waits: Default::default(),
             native_runtime: OnceLock::new(),
             native_installation: OnceLock::new(),

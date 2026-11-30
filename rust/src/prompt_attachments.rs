@@ -4,7 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
 pub const MAX_PROMPT_ATTACHMENTS: usize = 20;
@@ -14,12 +14,32 @@ pub const MAX_PROMPT_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 pub enum AttachmentKind {
     File,
     Directory,
+    FileReference,
 }
 impl AttachmentKind {
+    pub(crate) fn from_wire(kind: &str) -> Option<Self> {
+        match kind {
+            "file" => Some(Self::File),
+            "directory" => Some(Self::Directory),
+            "file-reference" => Some(Self::FileReference),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn valid_bytes(self, bytes: u64) -> bool {
+        match self {
+            Self::FileReference => {
+                bytes > MAX_PROMPT_ATTACHMENT_BYTES && bytes <= crate::journal::MAX_EVENT_ID
+            }
+            _ => bytes <= MAX_PROMPT_ATTACHMENT_BYTES,
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::File => "file",
             Self::Directory => "directory",
+            Self::FileReference => "file-reference",
         }
     }
 }
@@ -139,6 +159,33 @@ pub fn owned_prompt_attachment(home: &Path, session_id: &str, source: &Path) -> 
         _ => false,
     }
 }
+// Compare directory identities as well as paths for case-insensitive filesystems.
+fn inside_attachment_cache(home: &Path, source: &Path) -> bool {
+    let cache = home.join("attachments");
+    let mut roots = vec![lexical(&cache)];
+    roots.extend(home.canonicalize().map(|root| root.join("attachments")));
+    roots.extend(cache.canonicalize());
+    let mut sources = vec![lexical(source)];
+    sources.extend(source.canonicalize());
+    let identities: Vec<_> = roots
+        .iter()
+        .filter_map(|root| directory_identity(root))
+        .collect();
+    sources.iter().any(|source| {
+        roots.iter().any(|root| source.starts_with(root))
+            || (!identities.is_empty()
+                && source.ancestors().any(|parent| {
+                    directory_identity(parent)
+                        .is_some_and(|identity| identities.contains(&identity))
+                }))
+    })
+}
+
+fn directory_identity(path: &Path) -> Option<(u64, u64)> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    metadata.is_dir().then(|| (metadata.dev(), metadata.ino()))
+}
+
 fn js_space(c: char) -> bool {
     matches!(c,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}')
 }
@@ -168,6 +215,8 @@ pub fn validate_owned_prompt_attachments(
             let path = string("path")?;
             let name = string("name")?;
             let mime = string("mime")?;
+            let kind = AttachmentKind::from_wire(string("kind")?)
+                .ok_or(AttachmentError::InvalidMetadata)?;
             let bytes = v
                 .get("bytes")
                 .and_then(Value::as_f64)
@@ -175,15 +224,11 @@ pub fn validate_owned_prompt_attachments(
                     n.is_finite()
                         && n.fract() == 0.0
                         && *n >= 0.0
-                        && *n <= MAX_PROMPT_ATTACHMENT_BYTES as f64
+                        && *n <= crate::journal::MAX_EVENT_ID as f64
                 })
                 .ok_or(AttachmentError::InvalidMetadata)? as u64;
-            let kind = match string("kind")? {
-                "file" => AttachmentKind::File,
-                "directory" => AttachmentKind::Directory,
-                _ => return Err(AttachmentError::InvalidMetadata),
-            };
-            if !Path::new(path).is_absolute()
+            if !kind.valid_bytes(bytes)
+                || !Path::new(path).is_absolute()
                 || forbidden(path)
                 || path.encode_utf16().count() > 16_384
                 || name.trim_matches(js_space).is_empty()
@@ -201,6 +246,11 @@ pub fn validate_owned_prompt_attachments(
                         && !m.file_type().is_symlink()
                         && bytes == 0
                         && mime == "inode/directory"
+                }
+                AttachmentKind::FileReference => {
+                    m.is_file()
+                        && m.len() == bytes
+                        && !inside_attachment_cache(home, Path::new(path))
                 }
                 AttachmentKind::File => {
                     m.is_file()
