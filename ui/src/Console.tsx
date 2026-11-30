@@ -671,8 +671,8 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   const archivedViews = useMemo(() => agents.filter((a) => a.archived), [agents])
   const tabViews = useMemo(() => tabs.flatMap((n) => agents.filter((a) => a.name === n)), [tabs, agents])
   // Черновик открыт — разговора на экране нет: шапка, файлы и «прочитал» его не касаются.
-  const draft = !flowsActive && !temporaryChats.activeId && activeDraft ? drafts.find((d) => d.id === activeDraft) ?? null : null
-  const current = flowsActive || temporaryChats.activeId || draft ? null : agents.find((a) => a.name === selected && tabs.includes(a.name)) ?? tabViews[0] ?? null
+  const draft = !schedulesOpen && !flowsActive && !temporaryChats.activeId && activeDraft ? drafts.find((d) => d.id === activeDraft) ?? null : null
+  const current = schedulesOpen || flowsActive || temporaryChats.activeId || draft ? null : agents.find((a) => a.name === selected && tabs.includes(a.name)) ?? tabViews[0] ?? null
   const showFiles = (source?: string): void => {
     if (!current || !bridge.previewFile || !bridge.listFiles) return
     setMobileNavOpen(false)
@@ -1673,7 +1673,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
     setFilesOpen(false); setRuntimeOpen(false); setInboxOpen(false); setMobileNavOpen(false)
     void temporaryChats.start()
   }
-  const summaryShown = !schedulesOpen && appearance.mode === 'expanded' && !!current && !draft && !inboxOpen && !filesOpen && !runtimeOpen && !mobile
+  const summaryShown = appearance.mode === 'expanded' && !!current && !draft && !inboxOpen && !filesOpen && !runtimeOpen && !mobile
   const toggleNavigation = (): void => { if (mobile) setMobileNavOpen((v) => !v); else setSidebarHidden((v) => !v) }
   const workspaceActions = <WorkspaceActions sidebarHidden={effectiveSidebarHidden} onSidebar={toggleNavigation}
     filesOpen={filesOpen} runtimeOpen={runtimeOpen}

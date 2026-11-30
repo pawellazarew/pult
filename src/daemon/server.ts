@@ -1366,6 +1366,9 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
       file: join(paths.home, 'schedules.json'),
       authorize(input, p) {
         const folder = scheduleFolder(input.cwd)
+        if (coversPultHome(folder.path, paths.home)) {
+          throw new ManagerError(ERROR_CODES.invalidParams, 'Выбери папку проекта, которая не содержит данные Пульта')
+        }
         const consentRev = p['consentRev']
         if (input.approval === 'full' && !Number.isSafeInteger(consentRev)) {
           throw new ManagerError(ERROR_CODES.consentRequired, 'Подтверди полный доступ для этой задачи')
