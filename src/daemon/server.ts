@@ -1,3 +1,5 @@
+import { createScheduleService } from '../schedules/service.js'
+import type { ScheduleFolder } from '../schedules/service.js'
 import { generalWorkspaceRoot } from '../sessions/generalWorkspace.js'
 import { GB, parseDiskSettings, createDiskMonitor } from '../core/disk.js'
 import { fileURLToPath } from 'node:url'
@@ -1102,7 +1104,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
   // --- `agent.start`: проверка, заведение, память папки (шаг B) -------------------------------------------------
   type StartChecks = { kind: 'claude' | 'codex' | 'zcode'; approval: ApprovalMode; grant: 'cli-once' | undefined; browser: SessionBrowser | null; worktree: boolean; full: boolean }
   /** Всё, что может отказать ДО заведения чего-либо: режим, полный доступ (согласие), браузер. */
-  const validateStart = (conn: Connection, p: Record<string, unknown>): StartChecks => {
+  const validateStart = (conn: Pick<Connection, 'client'>, p: Record<string, unknown>): StartChecks => {
     const kind = p['kind'] === 'codex' ? 'codex' : p['kind'] === 'zcode' ? 'zcode' : 'claude'
     if (p['serviceTier'] !== undefined && (kind !== 'codex' || !isServiceTier(p['serviceTier']))) throw new ManagerError(ERROR_CODES.invalidParams, 'agent.start: serviceTier — default или fast, только для Codex')
     if (p['scope'] !== undefined && p['scope'] !== 'general' && p['scope'] !== 'project') throw new ManagerError(ERROR_CODES.invalidParams, 'agent.start: scope — project | general')
@@ -1131,7 +1133,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
     if (browser) refuseBypass(kind, String(p['cwd'] ?? ''), approval)
     return { kind, approval, grant, browser, worktree: p['worktree'] === true || str(p['worktree']) !== undefined, full }
   }
-  const doStart = async (conn: Connection, p: Record<string, unknown>, name: string, v: StartChecks, requestId?: string): Promise<SessionRecord & { browserDownloads?: string }> => {
+  const doStart = async (conn: Pick<Connection, 'client'>, p: Record<string, unknown>, name: string, v: StartChecks, requestId?: string, verify?: () => void): Promise<SessionRecord & { browserDownloads?: string }> => {
     // `worktree: true` — ветку называет демон: `pult/<имя>` (имя выделено им же).
     const branch = p['worktree'] === true ? `pult/${name}` : str(p['worktree'])
     const rec = publicRecord(await manager.start({
@@ -1151,7 +1153,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
       ...(v.approval !== 'ask' ? { approval: v.approval } : {}),
       ...(v.grant ? { grant: v.grant } : {}),
       ...(requestId ? { startRequest: requestId } : {}),
-      beforeSpawn: (sessionCwd: string) => recheckAtSpawn(p, v, sessionCwd),
+      beforeSpawn: (sessionCwd: string) => { recheckAtSpawn(p, v, sessionCwd); verify?.() },
     }))
     if (v.browser) browserOn(rec.name)
     // M8f: последний выбор «+ Сессия» — только с окна (клиент `shell`): CLI и скрипты его не трогают.
@@ -1179,7 +1181,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
    * доступ из черновика по ссылке не запоминается никогда: «Включить для этого чата» — разрешение одного чата (B3).
    * CLI в память не пишет. Сбой записи памяти старт не роняет — чат уже заведён.
    */
-  const afterStart = (conn: Connection, p: Record<string, unknown>, rec: SessionRecord, v: StartChecks): void => {
+  const afterStart = (conn: Pick<Connection, 'client'>, p: Record<string, unknown>, rec: SessionRecord, v: StartChecks): void => {
     if (conn.client !== 'shell' || rec.scope === 'general') return
     const folder = String(p['cwd'] ?? '')
     try {
@@ -1234,7 +1236,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
       throw new ManagerError('folder_changed', 'папка изменилась с тех пор, как окно её проверило (заменили или перенаправили ссылку) — проверь доступ и отправь снова')
     }
   }
-  const startWithRequest = async (conn: Connection, p: Record<string, unknown>, requestId: string): Promise<Record<string, unknown>> => {
+  const startWithRequest = async (conn: Pick<Connection, 'client'>, p: Record<string, unknown>, requestId: string, verify?: () => void): Promise<Record<string, unknown>> => {
     const prompt = typeof p['prompt'] === 'string' && p['prompt'].trim() ? p['prompt'] : Array.isArray(p['attachments']) && p['attachments'].length ? (typeof p['prompt'] === 'string' ? p['prompt'] : '') : undefined
     let entry = startJournal.get(requestId)
     const put = (e: Omit<StartEntry, 'updatedAt'>): StartEntry => { const x = { ...e, updatedAt: '' }; startJournal.put(x); return x }
@@ -1274,7 +1276,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
       if (v.worktree) put({ requestId, phase: 'worktree', name: nm, at, shape })
       let rec: SessionRecord & { browserDownloads?: string }
       try {
-        rec = await doStart(conn, p, nm, v, requestId)
+        rec = await doStart(conn, p, nm, v, requestId, verify)
       } catch (e) {
         // До `registered`: имя остаётся за запросом (повтор возьмёт его же), созданный worktree убрал менеджер.
         put({ requestId, phase: 'name-reserved', name: nm, at, shape, error: { code: e instanceof ManagerError ? e.code : ERROR_CODES.internal, message: (e as Error).message } })
@@ -1345,6 +1347,67 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
     put({ ...clean, phase: 'running', promptHash: hash as string, promptFrom: from })
     return { ...base, phase: 'running', promptSent: true }
   }
+
+  const scheduleClient = { client: 'schedule' }
+  const scheduleFolder = (cwd: string): ScheduleFolder => {
+    try {
+      const path = realpathSync(cwd)
+      const st = statSync(path, { bigint: true })
+      if (st.isDirectory()) return { path, dev: String(st.dev), ino: String(st.ino) }
+    } catch { /* missing or inaccessible */ }
+    throw new ManagerError('folder_changed', 'Папка задачи недоступна')
+  }
+  const scheduleError = (e: unknown): void => {
+    logger.error('ошибка расписания', { error: (e as Error).message })
+  }
+  let schedules: ReturnType<typeof createScheduleService> | undefined
+  try {
+    schedules = createScheduleService({
+      file: join(paths.home, 'schedules.json'),
+      authorize(input, p) {
+        const folder = scheduleFolder(input.cwd)
+        const consentRev = p['consentRev']
+        if (input.approval === 'full' && !Number.isSafeInteger(consentRev)) {
+          throw new ManagerError(ERROR_CODES.consentRequired, 'Подтверди полный доступ для этой задачи')
+        }
+        validateStart(scheduleClient, { kind: input.provider, cwd: input.cwd, approval: input.approval, confirm: p['confirm'], consentRev })
+        return { folder, ...(input.approval === 'full' ? { consentRev: consentRev as number } : {}) }
+      },
+      async launch(task, requestId) {
+        const p = { kind: task.provider, cwd: task.cwd, approval: task.approval, confirm: task.approval === 'full',
+          consentRev: task.consentRev, title: task.title, prompt: task.prompt }
+        const verify = (): void => {
+          if (stopping) throw new ManagerError(ERROR_CODES.internal, 'Демон останавливается')
+          const folder = scheduleFolder(task.cwd)
+          if (folder.path !== task.folder.path || folder.dev !== task.folder.dev || folder.ino !== task.folder.ino) {
+            throw new ManagerError('folder_changed', 'Папка задачи изменилась. Проверь и сохрани задачу заново.')
+          }
+          validateStart(scheduleClient, p)
+        }
+        verify()
+        const started = await startWithRequest(scheduleClient, p, requestId, verify)
+        return { session: String(started['name']), ...(started['promptSent'] !== true
+          ? { error: (started['promptError'] as { message?: string } | undefined)?.message ?? 'Задача не отправлена' }
+          : {}) }
+      },
+      sessionFor(id, name) {
+        if (name) return manager.record(name)?.startRequest === id ? name : undefined
+        return manager.list().find(r => r.startRequest === id)?.name
+      },
+      onError: scheduleError,
+    })
+    schedules.recover()
+    schedules.tick(false)
+  } catch (e) {
+    schedules = undefined
+    scheduleError(e)
+  }
+
+  const requireSchedules = (): NonNullable<typeof schedules> => {
+    if (!schedules || stopping) throw new ManagerError(ERROR_CODES.internal, 'Расписание недоступно. Подробности в журнале демона.')
+    return schedules
+  }
+
   /**
    * «Где работаем?» (§3.2, кадр 08): недавние папки из чатов Пульта (история `folders.json` и папки сессий) и из
    * истории Claude Code/Codex (первая страница списка, Codex — не дольше 3 с). Только существующие папки, без тех, что
@@ -1381,6 +1444,20 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
    */
   const agentMethod = async (conn: Connection, method: string, p: Record<string, unknown>): Promise<unknown> => {
     switch (method) {
+      case 'schedule.list':
+        return { schedules: requireSchedules().list() }
+      case 'schedule.put':
+        requireSchedules().put(p)
+        return {}
+      case 'schedule.enable':
+        requireSchedules().enable(p['id'], p['enabled'])
+        return {}
+      case 'schedule.remove':
+        requireSchedules().remove(p['id'])
+        return {}
+      case 'schedule.run':
+        await requireSchedules().run(p['id'])
+        return {}
       case 'providers.check': {
         const r = await catalog.check()
         // Список, который видел человек в «+ Сессия», годится и для проверки смены модели.
@@ -2312,6 +2389,11 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
       case 'sessions.external.read':
       case 'agent.import':
       case 'agent.start':
+      case 'schedule.list':
+      case 'schedule.put':
+      case 'schedule.enable':
+      case 'schedule.remove':
+      case 'schedule.run':
       case 'agent.startStatus':
       case 'agent.preflight':
       case 'folders.recent':
@@ -2550,10 +2632,17 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
   const diskTimer = setInterval(checkDisk, 60_000)
   diskTimer.unref()
 
+  const scheduleTimer = setInterval(() => {
+    try { schedules?.tick() } catch (e) { scheduleError(e) }
+  }, 5_000)
+  scheduleTimer.unref()
+
   let stopPromise: Promise<void> | null = null
   const stop = (reason: string, exitCode: 0 | 1 = 0): Promise<void> => {
     if (stopPromise) return stopPromise
     stopping = true
+    clearInterval(scheduleTimer)
+    schedules?.close()
     // Уведомление до первого await: процесс ставит общий предел ожидания остановки.
     for (const fn of stoppingHandlers) { try { fn(reason, exitCode) } catch { /* независимые слушатели */ } }
     stopPromise = (async () => {

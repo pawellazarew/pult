@@ -17,6 +17,7 @@ export function Header(p: {
   update?: UpdateIndicatorView | null; onUpdate?(): void
   conn: ConnState; status: DaemonStatus | null; statusAt: number; now: number; guard: GuardView; usage: UsageState
   providers?: ProviderCatalog | null; providersChecking?: boolean; onProvidersCheck?(): void
+  schedulesOpen?: boolean; onSchedules?(): void
   doctorTone: Tone; inboxCount: number; inboxOpen: boolean
   sidebarHidden?: boolean; onToggleSidebar?(): void
   onDoctor(): void; onGuardRecheck?(): void; onInbox(): void; onMaintenance?(): void
@@ -35,6 +36,7 @@ export function Header(p: {
   return <footer className="sidebar-footer" aria-label={t('Помощь и настройки')} data-testid="sidebar-footer">
     {p.onAddProject && <button type="button" className="footer-icon" title={t('Добавить проект')} aria-label={t('Добавить проект')} onClick={p.onAddProject}><Icon name="folder-plus" /></button>}
     <button type="button" className="footer-icon" aria-pressed={p.inboxOpen} onClick={p.onInbox} data-testid="toggle-inbox" title="Inbox" aria-label={`Inbox: ${p.inboxCount}`}><Icon name="inbox" />{p.inboxCount > 0 && <span className="footer-badge" data-testid="inbox-count">{p.inboxCount}</span>}</button>
+    {p.onSchedules && <button type="button" className="footer-icon" aria-pressed={p.schedulesOpen} onClick={p.onSchedules} data-testid="toggle-schedule" title={t('Расписание')} aria-label={t('Расписание')}><Icon name="clock" /></button>}
     <details ref={health} className="health-menu" data-testid="health-menu">
       <summary className={`footer-icon health-summary t-${tone}`} title={t('Этот Mac')} aria-label={t('Этот Mac')}><Icon name="machine" /><span className="health-dot" /></summary>
       <div className={`health-popover${up ? '' : ' hdr-stale'}`}>
