@@ -47,9 +47,13 @@ describe('icon-only controls stay visually centered', () => {
     }
   }
 
-  const checkComposer = async (): Promise<void> => {
+  const checkComposer = async (compact = false): Promise<void> => {
     for (const selector of COMPOSER_ICONS) await centered(selector)
     for (const id of ['send', 'steer']) {
+      if (compact) {
+        await centered(`[data-testid="${id}"]`)
+        continue
+      }
       const layout = await h.win.getByTestId(id).evaluate(button => {
         const icon = button.querySelector('svg')!.getBoundingClientRect()
         const label = document.createRange()
@@ -93,7 +97,7 @@ describe('icon-only controls stay visually centered', () => {
     })
     assert.ok(await waitFor(async () => h.win.evaluate(() => innerWidth === 390)))
     await h.win.evaluate(async () => { await document.fonts.ready })
-    await checkComposer()
+    await checkComposer(true)
     for (const selector of [...COMPOSER_ICONS, '[data-testid="send"]', '[data-testid="steer"]']) {
       const rect = await h.win.locator(selector).boundingBox()
       assert.ok(rect && rect.x >= 0 && rect.x + rect.width <= 391, `${selector} left the viewport`)

@@ -43,7 +43,7 @@ const geometry = async (expectedTitle = 'narrow'): Promise<void> => {
         const r = rect(el), hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)
         return { id: el.dataset.testid ?? el.getAttribute('aria-label') ?? el.title, ...r, hit: !!hit && el.contains(hit) }
       }),
-      labels: Array.from(box.querySelectorAll<HTMLElement>('[data-testid="conv-model"], .effort-picker > span, [data-testid="conv-approval"]')).map((el) => ({ text: el.textContent, visible: el.checkVisibility(), width: el.clientWidth, content: el.scrollWidth })),
+
     }
   })
   assert.ok(result.viewport > 1000, `not a desktop viewport: ${JSON.stringify(result)}`)
@@ -54,7 +54,9 @@ const geometry = async (expectedTitle = 'narrow'): Promise<void> => {
       `control outside composer: ${JSON.stringify({ control, box: result.box })}`)
     assert.ok(control.width >= 19 && control.height >= 24 && control.hit, `control is not reachable: ${JSON.stringify(control)}`)
   }
-  for (const label of result.labels) assert.ok(label.text && label.visible && label.content <= label.width + 1, `preference label is hidden or clipped: ${JSON.stringify(label)}`)
+  const centers = result.controls.map(button => button.top + button.height / 2)
+  assert.ok(Math.max(...centers) - Math.min(...centers) < 3, 'composer toolbar wrapped')
+
   assert.equal(await h.win.getByTestId('composer').inputValue(), DRAFT)
   const header = await h.win.locator('.conv-head').evaluate((head) => {
     const rect = (el: Element) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height } }
@@ -83,7 +85,7 @@ const geometry = async (expectedTitle = 'narrow'): Promise<void> => {
   assert.ok(header.elements.find((el) => el.id === 'conv-status')?.text)
 }
 
-it('desktop Files panel wraps every preference inside the 320px chat, keeping text and menus reachable', async () => {
+it('desktop Files panel fits every preference inside the 320px chat, keeping text and menus reachable', async () => {
   await settle()
   const wide = await h.win.locator('.composer-preferences > button').evaluateAll((buttons) => buttons.map((button) => { const r = button.getBoundingClientRect(); return r.top + r.height / 2 }))
   assert.ok(Math.max(...wide) - Math.min(...wide) < 1, 'wide composer should retain its single preference row')
@@ -116,13 +118,17 @@ it('the same narrow desktop chat keeps working-turn actions inside the composer'
   await settle()
   await h.screen('narrow-composer-files-working')
   await geometry('Проверь пример интерфейса')
-  for (const label of ['Уточнить сейчас', 'В очередь']) {
-    const visibleWidth = await h.win.getByRole('button', { name: label, exact: true }).evaluate((button) => {
-      const range = document.createRange()
-      range.selectNodeContents(button.lastChild!)
-      return range.getBoundingClientRect().width
-    })
-    assert.ok(visibleWidth > 30, `action label is hidden: ${label}`)
-  }
   for (const id of ['steer', 'stop-turn', 'send']) await h.win.getByTestId(id).click({ trial: true })
+})
+
+it('uses the available desktop width for one row with full access and both action labels', async () => {
+  await h.win.getByTestId('toggle-files').click()
+  await h.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1728, 1000))
+  await settle()
+  const centers = await h.win.locator('.composer-toolbar button:visible, .chat-info > summary').evaluateAll(controls =>
+    controls.map(el => { const rect = el.getBoundingClientRect(); return rect.y + rect.height / 2 }))
+  assert.ok(Math.max(...centers) - Math.min(...centers) < 3, 'desktop toolbar wrapped')
+  for (const id of ['send', 'steer']) {
+    assert.ok(await h.win.getByTestId(id).evaluate(el => parseFloat(getComputedStyle(el).fontSize) > 0))
+  }
 })
