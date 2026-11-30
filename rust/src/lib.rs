@@ -74,6 +74,7 @@ mod session_tree;
 mod session_usage;
 mod session_wait;
 mod snapshot;
+mod start_status;
 mod stream;
 mod subscriptions;
 pub mod turn_completion;
@@ -146,6 +147,7 @@ pub const SUPPORTED: &[&str] = &[
     "agent.recovery.get",
     "agent.rename",
     "agent.seen",
+    "agent.startStatus",
     "agent.tree",
     "daemon.status",
     "daemon.stop",
@@ -1306,6 +1308,15 @@ async fn connection(
                 json!({"stopping":true})
             }
             "protocol.catalog" => catalog(),
+            "agent.startStatus" => {
+                match start_status::execute(state.clone(), &request["params"]).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        writer.response(&json!({"id":id,"error":{"code":error.code,"message":error.message}})).await?;
+                        continue;
+                    }
+                }
+            }
             "project.list" | "project.add" | "project.remove" => {
                 match projects::execute(state.clone(), method, request["params"].clone()).await {
                     Ok(result) if serde_json::to_vec(&result)?.len() < MAX_LINE - 256 => result,

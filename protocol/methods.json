@@ -1335,12 +1335,35 @@
     {
       "name": "agent.startStatus",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.startStatus.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Read the phase recorded for a chat-start request.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string" }
+        },
+        "required": ["requestId"],
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string" },
+          "phase": { "type": "string", "enum": ["accepted", "name-reserved", "worktree", "registered", "prompt-accepted", "running"] },
+          "at": { "type": "string" },
+          "updatedAt": { "type": "string" },
+          "name": { "type": "string" },
+          "error": { "type": "object", "properties": { "code": { "type": "string" }, "message": { "type": "string" } }, "required": ["code", "message"] },
+          "shape": { "type": "string" },
+          "promptHash": { "type": "string" },
+          "promptFrom": { "type": "integer" },
+          "inFlight": { "type": "boolean" }
+        },
+        "required": ["requestId", "phase", "at", "updatedAt"],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.stop",

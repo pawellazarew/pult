@@ -1338,12 +1338,84 @@ export const RPC_CATALOG = {
     {
       "name": "agent.startStatus",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.startStatus.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Read the phase recorded for a chat-start request.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "name-reserved",
+              "worktree",
+              "registered",
+              "prompt-accepted",
+              "running"
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          },
+          "shape": {
+            "type": "string"
+          },
+          "promptHash": {
+            "type": "string"
+          },
+          "promptFrom": {
+            "type": "integer"
+          },
+          "inFlight": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requestId",
+          "phase",
+          "at",
+          "updatedAt"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.stop",
@@ -4415,7 +4487,7 @@ export const RPC_CATALOG = {
 } as const
 
 export type RpcMethodName = typeof RPC_CATALOG.methods[number]['name']
-export type RustFoundationMethod = "agent.archive" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.tree" | "daemon.status" | "daemon.stop" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "usage.get"
+export type RustFoundationMethod = "agent.archive" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.startStatus" | "agent.tree" | "daemon.status" | "daemon.stop" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "usage.get"
 
 export interface RustFoundationParams {
   "agent.archive": { "name": string; "archived": boolean; [key: string]: unknown }
@@ -4424,6 +4496,7 @@ export interface RustFoundationParams {
   "agent.recovery.get": { "name": string }
   "agent.rename": { "name": string; "title": string; [key: string]: unknown }
   "agent.seen": { "name": string; "unread"?: boolean; "upTo"?: number; [key: string]: unknown }
+  "agent.startStatus": { "requestId": string; [key: string]: unknown }
   "agent.tree": { "name": string }
   "daemon.status": { "initializeRuntime"?: boolean; [key: string]: unknown }
   "daemon.stop": { [key: string]: unknown }
@@ -4462,6 +4535,7 @@ export interface RustFoundationResults {
   "agent.recovery.get": { "provider": "zcode"; "recovery": { "recoveryId": string; "sessionId": string; "createdAt": string; "state": "available" | "recovering" | "unconfirmed"; "mayHaveExecuted": true } | null; "deliveryUnknown": boolean; "executionUnavailable": boolean }
   "agent.rename": { "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; [key: string]: unknown }
   "agent.seen": { "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; [key: string]: unknown }
+  "agent.startStatus": { "requestId": string; "phase": "accepted" | "name-reserved" | "worktree" | "registered" | "prompt-accepted" | "running"; "at": string; "updatedAt": string; "name"?: string; "error"?: { "code": string; "message": string }; "shape"?: string; "promptHash"?: string; "promptFrom"?: number; "inFlight"?: boolean }
   "agent.tree": { "roots": Array<{ [key: string]: unknown }>; "orphans": number; "text": string }
   "daemon.status": { "version": string; "protocol": number; "pid": number; "startedAt": string; "uptimeMs": number; "home": string; "sock": string; "clients": number; "subscriptions": number; "lastEventId": number; "mode": "service" | "on-demand"; "nativeRuntime"?: { "initialized": boolean; "hosts": number; "activeTurns": number }; [key: string]: unknown }
   "daemon.stop": { "stopping": true }
