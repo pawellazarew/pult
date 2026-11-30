@@ -150,6 +150,33 @@ try {
   await until(async () => (await client.request('daemon.status')).nativeRuntime.activeTurns === 0, 'previous stop cleanup')
   const row = async name => (await client.request('agent.list')).sessions.find(row => row.name === name)
   const done = name => until(async () => ['idle', 'done', 'failed', 'interrupted'].includes((await row(name)).status) && (await client.request('daemon.status')).nativeRuntime.activeTurns === 0, `${name}: terminal`)
+  await check('retry sends the failed foreground input and marks only its failure seen', async () => {
+    const name = 'retry-fixture'
+    await client.request('agent.start', { name, kind: 'codex', cwd: project, approval: 'ask' })
+    await assert.rejects(client.request('agent.retry', { name }), e => e.code === 'invalid_params')
+    const input = { name, text: 'retry-failure original input' }
+    const failed = await client.request('agent.prompt', input)
+    writeFileSync(join(native, 'retry-terminal'), '')
+    await done(name)
+    const failure = (await row(name)).attention
+    assert.equal(failure.kind, 'failed')
+    assert.equal(failure.turnId, failed.turnId)
+    const retry = await client.request('agent.retry', { name })
+    assert.notEqual(retry.turnId, failed.turnId)
+    writeFileSync(join(native, 'retry-terminal'), '')
+    await done(name)
+    const after = await row(name)
+    assert.equal(after.lastSeenEventId, failure.id)
+    assert.equal(after.attention.turnId, retry.turnId)
+    assert.ok(after.attention.id > failure.id)
+    assert.deepEqual(journal().filter(e => e.sessionId === name && e.kind === 'message.user')
+      .map(e => e.data.text), [input.text, input.text])
+    await client.request('agent.prompt', { name, text: 'hold newer turn' })
+    await assert.rejects(client.request('agent.retry', { name }), e => e.code === 'invalid_params')
+    await client.request('agent.stop', { name })
+    await done(name)
+    await assert.rejects(client.request('agent.retry', { name }), e => e.code === 'invalid_params')
+  })
   const queue = async (text, name = 'one') => client.request('agent.prompt', { name, text, queue: true })
   await check('steering uses same public turn and rejection has no fake receipt', async () => {
     const active = await client.request('agent.prompt', { name: 'one', text: 'hold steering' })

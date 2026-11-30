@@ -62,6 +62,13 @@ def release():
                 terminal = [thread for thread, item in active.items() if item['mode'] == 'permit-terminal']
             for thread in terminal:
                 finish(thread, text='terminal before permission')
+        retry_terminal = home / 'retry-terminal'
+        if retry_terminal.exists():
+            retry_terminal.unlink()
+            with state:
+                failed = [thread for thread, item in active.items() if item['mode'] == 'retry-failure']
+            for thread in failed:
+                finish(thread, status='failed')
         if (home / 'release').exists():
             with state:
                 held = [thread for thread, item in active.items() if item['mode'] == 'hold']
@@ -145,7 +152,7 @@ for line in sys.stdin:
             for retry in range(1, 4):
                 notification('error', thread, turn, error={'message': 'Reconnecting ' + str(retry), 'codexErrorInfo': {'responseStreamDisconnected': {}}}, willRetry=True)
             continue
-        if behavior in ('hold', 'never-interrupt', 'cancel-start', 'early'):
+        if behavior in ('hold', 'never-interrupt', 'cancel-start', 'early', 'retry-failure'):
             continue
         if behavior in ('permit', 'permit-terminal'):
             ident = 'permit-' + turn

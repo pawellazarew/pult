@@ -1090,12 +1090,22 @@
     {
       "name": "agent.retry",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.retry.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Owner-only explicit retry of the original journaled input for a matched foreground failure. Rust revalidates owned attachments, refuses unknown delivery and advances only the old failure's seen cursor after acceptance.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": { "name": { "type": "string" } },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": { "turnId": { "type": "string" } },
+        "required": ["turnId"],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.rm",

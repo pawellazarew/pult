@@ -13,10 +13,11 @@ use std::sync::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-pub(crate) const METHODS: [&str; 12] = [
+pub(crate) const METHODS: [&str; 13] = [
     "agent.start",
     "agent.list",
     "agent.prompt",
+    "agent.retry",
     "agent.stop",
     "agent.recovery.get",
     "agent.recovery.confirm",
@@ -91,6 +92,10 @@ impl Gate {
                 {
                     return Err(invalid());
                 }
+                Some(self.reserve(&name(params)?, false)?)
+            }
+            "agent.retry" => {
+                fields(params, &["name"])?;
                 Some(self.reserve(&name(params)?, false)?)
             }
             "agent.stop" => {
@@ -449,24 +454,38 @@ async fn list(state: Arc<State>, params: Value) -> Result<Box<RawValue>> {
         let _job = job;
         // Use the same store -> registry order as metadata mutations. Release
         // cache guards before any Registry IO; this path only reads the cache.
-        let _store = state.store.lock().map_err(|_| storage())?;
+        let mut store = state.store.lock().map_err(|_| storage())?;
         let registry = state.registry.lock().map_err(|_| storage())?;
         let driver = state.driver.get().ok_or_else(storage)?;
         let mut response = String::from("{\"sessions\":[");
         for (index, record) in registry.records().iter().enumerate() {
             let key = key(record)?;
-            let status = state
+            let view = state
                 .live_sessions
                 .lock()
                 .map_err(|_| storage())?
-                .view(&key)
-                .map(|view| view.status.as_str())
-                .unwrap_or("cold");
+                .view(&key);
             let snapshot = driver
                 .active_ticket(&key)
                 .and_then(|ticket| driver.execution_snapshot(&ticket));
             let mut public = record.clone();
-            public.set_string("status", status);
+            public.set_string("status", view.map_or("cold", |view| view.status.as_str()));
+            if let Some(view) = view.filter(|view| {
+                matches!(
+                    view.status,
+                    crate::session_live::Status::Failed | crate::session_live::Status::Limited
+                )
+            }) && let Some(attention) = store
+                .read_ids(&[view.status_event_id])
+                .map_err(|_| storage())?
+                .first()
+                .and_then(|row| crate::session_retry::failure_attention(row, &key))
+            {
+                public.set_raw(
+                    "attention",
+                    to_raw_value(&attention).map_err(|_| storage())?,
+                );
+            }
             let pending = crate::permission_state::list(&state, Some(record.name())).len();
             public.set_number("pendingPermissions", pending as f64);
             public.set_raw(
@@ -687,6 +706,15 @@ async fn execute_owned(
         "agent.start" => create(state, params, client).await,
         "agent.list" => list(state, params).await,
         "agent.prompt" => crate::session_queue::prompt(state, params, command, revoked).await,
+        "agent.retry" => {
+            crate::session_retry::execute(
+                state,
+                name(&params)?,
+                command.ok_or_else(invalid)?,
+                revoked,
+            )
+            .await
+        }
         "agent.queue.send" | "agent.queue.resume" | "agent.queue.remove" | "agent.queue.move" => {
             crate::session_queue::request(state, method, params, by, revoked).await
         }
