@@ -68,7 +68,8 @@ function prepare(engine,provider,variant){
  const paths=layout(join(base,'h'));ensureLayout(paths);const cwd=join(base,'p');mkdirSync(cwd,{mode:0o700})
  const launch=join(base,'launch.jsonl'),cfg={scenario:'simple',speed:0,argvOut:launch,logOut:launch}
  for(const p of [join(cwd,'.pult-fake.json'),join(paths.home,'.pult-fake-codex.json')])writeFileSync(p,JSON.stringify(cfg))
- for(const p of [join(cwd,'.wait-text.json'),join(paths.home,'.wait-text.json')])writeFileSync(p,JSON.stringify({variant}))
+ const burstBeforeAck=engine==='rust'&&provider==='codex'&&variant==='multi'
+ for(const p of [join(cwd,'.wait-text.json'),join(paths.home,'.wait-text.json')])writeFileSync(p,JSON.stringify({variant,burstBeforeAck}))
  return {base,paths,cwd,launch}
 }
 async function node(provider,variant){

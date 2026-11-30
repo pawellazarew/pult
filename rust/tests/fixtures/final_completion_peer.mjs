@@ -16,11 +16,12 @@ export function run(provider){
  // Completion peers attest only the transport inventory profile. Actual MCP
  // bootstrap, IO, readiness rejection and lifetime use codex_memory.py.
  const pendingMemory = new Set(), memoryThreads = new Set()
- let inputUUID
+ let inputUUID, turnStartRequest, delayedTurnStartReply, latestUsage
  if(provider==='claude'||provider==='codex') {
   createInterface({input:process.stdin}).on('line',line=>{
    let frame;try{frame=JSON.parse(line);inputUUID=frame.uuid}catch{}
    if(provider==='codex') {
+    if(cfg.burstBeforeAck && frame?.method==='turn/start')turnStartRequest=frame.id
     if(['thread/start','thread/resume'].includes(frame?.method)) {
      const server=frame.params?.config?.mcp_servers?.pult_memory
      if(server) {
@@ -43,6 +44,12 @@ export function run(provider){
  const output=e=>{if(Buffer.byteLength(JSON.stringify(e))>1024*1024)throw Error('controlled source frame exceeds native adapter bound');if(cfg.wire)appendFileSync(cfg.wire,JSON.stringify(e)+'\n');process.stdout.write(JSON.stringify(e)+'\n')}
  createInterface({input:child.stdout}).on('line',line=>{
   let e;try{e=JSON.parse(line)}catch{process.stdout.write(line+'\n');return}
+  if(turnStartRequest!==undefined && e.id===turnStartRequest && e.result?.turn){
+   delayedTurnStartReply=e
+   turnStartRequest=undefined
+   return
+  }
+  if(cfg.burstBeforeAck && e.method==='thread/tokenUsage/updated')latestUsage=e
   if(provider==='codex'&&pendingMemory.delete(e.id)&&e.result?.thread?.id)memoryThreads.add(e.result.thread.id)
   if(sid&&e.session_id)e.session_id=sid
   if(provider==='claude'&&inputUUID&&e.type==='result')e.user_message_uuids=[inputUUID]
@@ -78,6 +85,19 @@ export function run(provider){
      for(const item of e.params.turn.items??[])if(item.type==='agentMessage')item.text='CODEX_TERMINAL_SUMMARY'
     }
    }
+  }
+  if(delayedTurnStartReply && e.method==='turn/completed'){
+   // Keep the receiver waiting while the router processes the native burst.
+   // Repeat the usage update to exercise the old cap before terminal cleanup.
+   assert.ok(latestUsage)
+   output(latestUsage)
+   const reply=delayedTurnStartReply
+   delayedTurnStartReply=undefined
+   setTimeout(()=>{
+    output(reply)
+    setTimeout(()=>output(e),300)
+   },300)
+   return
   }
   output(e)
  })
