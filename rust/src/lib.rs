@@ -48,6 +48,7 @@ mod owner_trust;
 pub mod panic_guard;
 pub mod permission_broker;
 mod permission_state;
+mod projects;
 pub mod prompt_attachments;
 mod provider_installations;
 pub mod provider_paths;
@@ -138,7 +139,7 @@ pub const PARTIAL: [&str; 12] = [
     "perm.request",
     "perm.resolve",
 ];
-pub const SUPPORTED: [&str; 32] = [
+pub const SUPPORTED: &[&str] = &[
     "agent.archive",
     "agent.read",
     "agent.recovery.confirm",
@@ -169,6 +170,9 @@ pub const SUPPORTED: [&str; 32] = [
     "memory.projects",
     "memory.search",
     "memory.update",
+    "project.add",
+    "project.list",
+    "project.remove",
     "protocol.catalog",
     "usage.get",
 ];
@@ -567,6 +571,7 @@ struct State {
     connection_id: AtomicU64,
     host_jobs: Arc<host_jobs::Tracker>,
     session_commands: Arc<session_runtime_api::Gate>,
+    projects: Mutex<()>,
     session_waits: session_wait::Gate,
     stop: watch::Sender<bool>,
     store: Mutex<journal::EventStore>,
@@ -849,7 +854,7 @@ async fn connection(
     } else if memory_lease.is_some() {
         &session_memory_api::READ_METHODS
     } else {
-        &SUPPORTED
+        SUPPORTED
     };
     let partial: &[&str] = if memory_lease.is_some()
         || memory_turn_lease.is_some()
@@ -1301,6 +1306,19 @@ async fn connection(
                 json!({"stopping":true})
             }
             "protocol.catalog" => catalog(),
+            "project.list" | "project.add" | "project.remove" => {
+                match projects::execute(state.clone(), method, request["params"].clone()).await {
+                    Ok(result) if serde_json::to_vec(&result)?.len() < MAX_LINE - 256 => result,
+                    Ok(_) => {
+                        writer.response(&json!({"id":id,"error":{"code":"capacity","message":"project response exceeds frame budget"}})).await?;
+                        continue;
+                    }
+                    Err(error) => {
+                        writer.response(&json!({"id":id,"error":{"code":error.code,"message":error.message}})).await?;
+                        continue;
+                    }
+                }
+            }
             "events.subscribe" => {
                 match subscriptions.prepare(&state, &request["params"]) {
                     Ok(pending) => {
@@ -1486,6 +1504,7 @@ async fn serve_owned(home: PathBuf, mut cancellation: watch::Receiver<bool>) -> 
         connection_id: AtomicU64::new(1),
         host_jobs: Arc::default(),
         session_commands: Arc::default(),
+        projects: Mutex::new(()),
         session_waits: Default::default(),
         stop,
         store: Mutex::new(store),

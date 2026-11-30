@@ -3784,32 +3784,124 @@ export const RPC_CATALOG = {
     {
       "name": "project.add",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "Migration inventory for project.add.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "addedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "addedAt"
+        ],
+        "additionalProperties": true
+      }
     },
     {
       "name": "project.list",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "Migration inventory for project.list.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "addedAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "addedAt"
+              ],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": [
+          "projects"
+        ],
+        "additionalProperties": true
+      }
     },
     {
       "name": "project.remove",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "Migration inventory for project.remove.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          },
+          "archived": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "additionalProperties": true
+      }
     },
     {
       "name": "protocol.catalog",
@@ -4320,7 +4412,7 @@ export const RPC_CATALOG = {
 } as const
 
 export type RpcMethodName = typeof RPC_CATALOG.methods[number]['name']
-export type RustFoundationMethod = "agent.archive" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.tree" | "daemon.status" | "daemon.stop" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "protocol.catalog" | "usage.get"
+export type RustFoundationMethod = "agent.archive" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.tree" | "daemon.status" | "daemon.stop" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "usage.get"
 
 export interface RustFoundationParams {
   "agent.archive": { "name": string; "archived": boolean; [key: string]: unknown }
@@ -4353,6 +4445,9 @@ export interface RustFoundationParams {
   "memory.projects": { "limit"?: number; "offset"?: number }
   "memory.search": { "session"?: string; "scope"?: "project" | "global" | "visible"; "limit"?: number; "offset"?: number; "query": string; "projectId"?: string }
   "memory.update": { "session"?: string; "scope"?: "project" | "global"; "commandId": string; "reason": string; "id": string; "expectedVersion": number; "name"?: string; "summary"?: string; "details"?: string; "pinned"?: boolean; "projectId"?: string }
+  "project.add": { "path": string; [key: string]: unknown }
+  "project.list": { [key: string]: unknown }
+  "project.remove": { "path": string; "sessions"?: Array<string>; [key: string]: unknown }
   "protocol.catalog": { [key: string]: unknown }
   "usage.get": { [key: string]: unknown }
 }
@@ -4388,6 +4483,9 @@ export interface RustFoundationResults {
   "memory.projects": { "projects": Array<{ "projectId": string; "count": number; "updatedAt": string }>; "hasMore": boolean }
   "memory.search": { "memories": Array<{ "id": string; "scope": "project" | "global"; "projectId"?: string; "name": string; "summary": string; "pinned": boolean; "version": number; "createdAt": string; "updatedAt": string; "deleted": boolean; "author": string; "reason": string; "sourceSession"?: string }>; "hasMore": boolean }
   "memory.update": { "id": string; "scope": "project" | "global"; "projectId"?: string; "name": string; "summary": string; "details": string; "pinned": boolean; "version": number; "createdAt": string; "updatedAt": string; "deleted": boolean; "author": "owner" | "claude" | "codex" | "zcode"; "reason": string; "sourceSession"?: string; "sourceEventId"?: number; "sourceTurnId"?: string; "sourceCreatedAt"?: string }
+  "project.add": { "path": string; "addedAt": string; [key: string]: unknown }
+  "project.list": { "projects": Array<{ "path": string; "addedAt": string; [key: string]: unknown }>; [key: string]: unknown }
+  "project.remove": { "removed": boolean; "archived"?: Array<string>; [key: string]: unknown }
   "protocol.catalog": { "catalogVersion": 1; "protocolVersion": 1; "methods": Array<{ "name": string; "node": "implemented" | "reserved" | "extension"; "rust": "implemented" | "partial" | "unported"; "access": "owner" | "ask" | "owner-or-runtime" | "owner-shell" | "owner-or-memory" | "owner-or-turn-memory"; "testOnly": boolean; "description": string; "paramsSchema": { [key: string]: unknown } | null; "resultSchema": { [key: string]: unknown } | null }> }
   "usage.get": { "usage": Array<{ "session": string; "provider": string; "totalCostUsd": number | null; "inputTokens": number | null; "outputTokens": number | null; "cacheReadTokens": number | null; "turns": number; "rateLimit": { [key: string]: unknown } | null }> }
 }

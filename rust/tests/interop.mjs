@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 assert.ok(existsSync(join(root, 'dist/cli/client.js')), 'Run npm ci && npm run build before Rust interoperability tests')
 const { connectClient } = await import(new URL('../../dist/cli/client.js', import.meta.url))
+const { createProjectStore } = await import(new URL('../../dist/projects/store.js', import.meta.url))
 const { layout } = await import(new URL('../../dist/core/paths.js', import.meta.url))
 const binary = resolve(process.argv[2])
 const scratch = mkdtempSync(join(tmpdir(), 'r2-'))
@@ -61,7 +62,7 @@ try {
     assert.equal(status.pid, daemon.child.pid)
     assert.deepEqual(status.providerInstallations, { claude: { initialized: false, installation: null }, codex: { initialized: false, installation: null } })
     assert.equal(status.home, realpathSync(home))
-    assert.deepEqual(status.capabilities.supportedMethods, ['agent.archive', 'agent.read', 'agent.recovery.confirm', 'agent.recovery.get', 'agent.rename', 'agent.seen', 'agent.tree', 'daemon.status', 'daemon.stop', 'events.emit', 'events.get', 'events.history', 'events.snapshot', 'events.subscribe', 'events.tail', 'events.unsubscribe', 'memory.add', 'memory.catalog', 'memory.configure', 'memory.context.bind', 'memory.context.issue', 'memory.context.revoke', 'memory.context.status', 'memory.forget', 'memory.get', 'memory.history', 'memory.list', 'memory.projects', 'memory.search', 'memory.update', 'protocol.catalog', 'usage.get'])
+    assert.deepEqual(status.capabilities.supportedMethods, ['agent.archive', 'agent.read', 'agent.recovery.confirm', 'agent.recovery.get', 'agent.rename', 'agent.seen', 'agent.tree', 'daemon.status', 'daemon.stop', 'events.emit', 'events.get', 'events.history', 'events.snapshot', 'events.subscribe', 'events.tail', 'events.unsubscribe', 'memory.add', 'memory.catalog', 'memory.configure', 'memory.context.bind', 'memory.context.issue', 'memory.context.revoke', 'memory.context.status', 'memory.forget', 'memory.get', 'memory.history', 'memory.list', 'memory.projects', 'memory.search', 'memory.update', 'project.add', 'project.list', 'project.remove', 'protocol.catalog', 'usage.get'])
     assert.deepEqual([...status.capabilities.partialMethods].sort(), partialMethods)
     const hello = await frame({ type: 'hello', protocol: 1, client: 'cli', token: initialToken })
     assert.deepEqual([...hello.capabilities.partialMethods].sort(), partialMethods)
@@ -94,7 +95,7 @@ try {
     const catalog = await client.request('protocol.catalog')
     assert.equal(catalog.protocolVersion, 1)
     assert.equal(catalog.methods.length, 107)
-    assert.equal(catalog.methods.filter((m) => m.rust === 'implemented').length, 32)
+    assert.equal(catalog.methods.filter((m) => m.rust === 'implemented').length, 35)
     assert.equal(catalog.methods.filter((m) => m.node === 'implemented').length, 90)
     assert.equal(catalog.methods.find((m) => m.name === 'memory.configure').access, 'owner')
     assert.equal(catalog.methods.find((m) => m.name === 'memory.projects').access, 'owner')
@@ -237,6 +238,47 @@ try {
         assert.notEqual(code, 0)
       } finally { await new Promise((r) => server.close(r)) }
     }
+  })
+  await check('project management interoperates with the Node store and archives only valid sessions', async () => {
+    daemon = launch()
+    await ready()
+    client = await connectClient(paths)
+    const folder = realpathSync(scratch)
+    const project = join(folder, 'project')
+    const other = join(folder, 'other')
+    const file = join(home, 'projects.json')
+    mkdirSync(project)
+    mkdirSync(other)
+    const original = createProjectStore(file).add(project)
+    assert.deepEqual(await client.request('project.list'), { projects: [original] })
+    assert.deepEqual(await client.request('project.add', { path: project + '/.' }), original)
+    const second = await client.request('project.add', { path: other + '/..' + '/other' })
+    assert.deepEqual(createProjectStore(file).list(), [original, second])
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+
+    await client.request('agent.start', { kind: 'codex', name: 'inside', cwd: project, approval: 'ask' })
+    await client.request('agent.start', { kind: 'codex', name: 'outside', cwd: other, approval: 'ask' })
+    const sessions = async () => (await client.request('agent.list')).sessions
+    await assert.rejects(
+      client.request('project.remove', { path: project, sessions: ['inside', 'outside'] }),
+      (error) => error.code === 'invalid_params',
+    )
+    assert.ok((await sessions()).every((session) => !session.archived))
+    assert.deepEqual(createProjectStore(file).list(), [original, second])
+
+    assert.deepEqual(await client.request('project.remove', { path: project, sessions: ['inside', 'inside'] }),
+      { removed: true, archived: ['inside'] })
+    assert.equal((await sessions()).find((session) => session.name === 'inside').archived, true)
+    assert.ok(!(await sessions()).find((session) => session.name === 'outside').archived)
+    assert.deepEqual(createProjectStore(file).list(), [second])
+    assert.ok(statSync(project).isDirectory())
+    assert.deepEqual(await client.request('project.remove', { path: project }), { removed: false })
+
+    writeFileSync(file, 'invalid JSON')
+    await assert.rejects(client.request('project.add', { path: project }), (error) => error.code === 'internal')
+    assert.equal(readFileSync(file, 'utf8'), 'invalid JSON')
+    assert.deepEqual(await client.request('daemon.stop'), { stopping: true })
+    assert.equal((await daemon.exited).code, 0)
   })
   console.log(`interop passed ${passed}`)
 } finally {
