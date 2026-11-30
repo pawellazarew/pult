@@ -1175,10 +1175,13 @@
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation with explicit settings, optional memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation with explicit settings, optional request receipts and memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
+          "requestId": {
+            "type": "string"
+          },
           "kind": {
             "type": "string",
             "enum": [
@@ -1278,6 +1281,16 @@
       "resultSchema": {
         "type": "object",
         "properties": {
+          "requestId": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string",
+            "enum": ["registered", "prompt-accepted", "running"]
+          },
+          "promptSent": {
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
           },

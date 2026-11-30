@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
 import { realpathSync, mkdtempSync, existsSync, readFileSync, statSync, rmSync, writeFileSync, chmodSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -128,6 +129,34 @@ try {
       assert.equal(readFileSync(file, 'utf8'), before)
     }
     assert.equal((await client.request('daemon.status')).lastEventId, 0)
+  })
+  await check('an acknowledged or interrupted registered start is replayed without creating a second session', async () => {
+    const dir = join(home, 'start')
+    const journal = createStartJournal(dir)
+    const requestId = 'c142abe0-2d0b-4000-80e9-988359b1ad50'
+    const cwd = join(realpathSync(scratch), 'start-project')
+    mkdirSync(cwd)
+    // The Rust writer keeps the Node lookup fields and the same settings fingerprint.
+    const expectedShape = createHash('sha256').update(JSON.stringify(['codex', cwd, null, null, 'ask', null, null, null])).digest('hex')
+    const start = { requestId, kind: 'codex', cwd, name: 'idempotent' }
+    const [first, second] = await Promise.all([
+      client.request('agent.start', start),
+      client.request('agent.start', start),
+    ])
+    assert.equal(first.name, 'idempotent')
+    assert.deepEqual(first, second)
+    assert.equal(first.phase, 'registered')
+    assert.equal(first.promptSent, false)
+    const receipt = journal.get(requestId)
+    assert.equal(receipt.shape, expectedShape)
+    assert.equal(receipt.phase, 'registered')
+    const rows = JSON.parse(readFileSync(paths.sessions)).sessions
+    assert.deepEqual(rows.filter(row => row.startRequest === requestId).map(row => row.name), ['idempotent'])
+    await assert.rejects(client.request('agent.start', { ...start, approval: 'workspace' }), error => error.code === 'start_changed')
+    journal.put({ ...receipt, phase: 'name-reserved' })
+    assert.deepEqual(await client.request('agent.start', start), first)
+    assert.equal(journal.get(requestId).phase, 'registered')
+    assert.equal((await client.request('daemon.status')).nativeRuntime.initialized, false)
   })
   await check('second owner cannot rotate credentials', async () => {
     const second = launch()

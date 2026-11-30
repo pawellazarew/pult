@@ -1178,10 +1178,13 @@ export const RPC_CATALOG = {
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation with explicit settings, optional memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation with explicit settings, optional request receipts and memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
+          "requestId": {
+            "type": "string"
+          },
           "kind": {
             "type": "string",
             "enum": [
@@ -1281,6 +1284,20 @@ export const RPC_CATALOG = {
       "resultSchema": {
         "type": "object",
         "properties": {
+          "requestId": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "registered",
+              "prompt-accepted",
+              "running"
+            ]
+          },
+          "promptSent": {
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
           },
@@ -4576,7 +4593,7 @@ export interface RustPartialParams {
   "agent.queue.remove": { "name": string; "id": string }
   "agent.queue.resume": { "name": string }
   "agent.queue.send": { "name": string; "id": string }
-  "agent.start": { "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
+  "agent.start": { "requestId"?: string; "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
   "agent.stop": { "name": string; "turnId"?: string }
   "agent.wait": { "name": string; "until"?: Array<string>; "timeoutMs"?: number; [key: string]: unknown }
   "perm.list": { "name"?: string }
@@ -4591,7 +4608,7 @@ export interface RustPartialResults {
   "agent.queue.remove": { "name": string; "queue": Array<{ "id": string; "text": string; "at": string; "attachments"?: Array<{ "path": string; "name": string; "mime": string; "bytes": number; "kind": "file" | "directory" | "file-reference" }> }>; "queuePaused": boolean }
   "agent.queue.resume": { "name": string; "queue": Array<{ "id": string; "text": string; "at": string; "attachments"?: Array<{ "path": string; "name": string; "mime": string; "bytes": number; "kind": "file" | "directory" | "file-reference" }> }>; "queuePaused": boolean }
   "agent.queue.send": { "turnId": string }
-  "agent.start": { "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; "memory"?: { "read": boolean; "write": "off" | "ask" }; [key: string]: unknown }
+  "agent.start": { "requestId"?: string; "phase"?: "registered" | "prompt-accepted" | "running"; "promptSent"?: boolean; "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; "memory"?: { "read": boolean; "write": "off" | "ask" }; [key: string]: unknown }
   "agent.stop": { "stopped": boolean }
   "agent.wait": { "name": string; "status": "cold" | "idle" | "working" | "blocked_permission" | "blocked_question" | "limited" | "interrupted" | "failed" | "done"; "reason": "matched" | "timeout"; "turnId"?: string; "ok"?: boolean; "errorCode"?: string; "message"?: string; "text"?: string }
   "perm.list": { "pending": Array<{ [key: string]: unknown }> }

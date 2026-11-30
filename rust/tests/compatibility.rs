@@ -18,5 +18,5 @@ async fn current_typescript_client_and_raw_wire_preserve_foundation_contracts() 
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(String::from_utf8_lossy(&result.stdout).contains("interop passed 17"));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("interop passed 18"));
 }

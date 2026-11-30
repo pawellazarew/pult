@@ -1,7 +1,7 @@
 //! Trusted synchronous metadata creation. Run via an owned blocking job. Registry
 //! and ConsentStore must be the shared sole-writer stores for this same home.
 //! Consent -> Registry is the lock order; no provider or callbacks run here.
-//! Unsupported start/draft/folder/browser flows fail before mutations. Existing
+//! Unsupported prompt/draft/folder/browser flows fail before mutations. Existing
 //! general roots must already be private (no implicit chmod). A failed general
 //! creation/commit may leave a private orphan: never remove an uncertain commit's
 //! folder or recursively clean a path which another process could replace.
@@ -29,6 +29,8 @@ pub enum CreateError {
     Invalid,
     Unsupported,
     Duplicate,
+    StartChanged,
+    NotFound,
     Storage,
     Forbidden,
     ConsentRequired,
@@ -41,6 +43,8 @@ impl CreateError {
             Self::Invalid => "invalid_params",
             Self::Unsupported => "not_implemented",
             Self::Duplicate => "already_exists",
+            Self::StartChanged => "start_changed",
+            Self::NotFound => "not_found",
             Self::Storage => "storage_unavailable",
             Self::Forbidden => "forbidden",
             Self::ConsentRequired => "consent_required",
@@ -153,6 +157,7 @@ pub fn create(
         !matches!(
             k.as_str(),
             "kind"
+                | "requestId"
                 | "name"
                 | "cwd"
                 | "scope"
@@ -176,6 +181,10 @@ pub fn create(
         .is_some_and(|v| !v.is_null() && *v != false)
     {
         return Err(CreateError::Unsupported);
+    }
+    let request_id = optional(params, "requestId")?;
+    if request_id.is_some_and(|id| !crate::start_status::valid_request(id)) {
+        return Err(CreateError::Invalid);
     }
     let memory_policy = crate::memory_policy::Policy::parse(params.get("memory"))
         .map_err(|_| CreateError::Invalid)?;
@@ -300,7 +309,63 @@ pub fn create(
         selection,
     )?;
     let mut registry = registry.lock().map_err(|_| CreateError::Storage)?;
-    let name = if let Some(name) = explicit_name {
+    let receipt = request_id
+        .map(|id| match crate::start_status::read(&home, id) {
+            Ok(receipt) => Ok(Some(receipt)),
+            Err(error) if error.code == "not_found" => Ok(None),
+            Err(_) => Err(CreateError::Storage),
+        })
+        .transpose()?
+        .flatten();
+    let shape = request_id.map(|_| crate::start_status::shape(params));
+    if let Some(id) = request_id {
+        let ours = registry
+            .records()
+            .iter()
+            .find(|row| row.scalar("startRequest").as_deref() == Some(id));
+        if let Some(row) = ours {
+            let receipt = receipt.as_ref().ok_or(CreateError::StartChanged)?;
+            if receipt["shape"].as_str() != shape.as_deref() {
+                return Err(CreateError::StartChanged);
+            }
+            if matches!(
+                receipt["phase"].as_str(),
+                Some("accepted" | "name-reserved" | "worktree")
+            ) {
+                crate::start_status::save(
+                    &home,
+                    id,
+                    "registered",
+                    row.name(),
+                    receipt["at"].as_str().ok_or(CreateError::Storage)?,
+                    shape.as_deref().ok_or(CreateError::Storage)?,
+                )
+                .map_err(|_| CreateError::Storage)?;
+            }
+            return Ok(row.clone());
+        }
+        if receipt.as_ref().is_some_and(|receipt| {
+            matches!(
+                receipt["phase"].as_str(),
+                Some("registered" | "prompt-accepted" | "running")
+            )
+        }) {
+            return Err(CreateError::NotFound);
+        }
+    }
+    if receipt.as_ref().is_some_and(|receipt| {
+        receipt["phase"] == "worktree"
+            || receipt["shape"]
+                .as_str()
+                .is_some_and(|current| Some(current) != shape.as_deref())
+    }) {
+        return Err(CreateError::StartChanged);
+    }
+    let existing = receipt.as_ref();
+    let reserved_name = existing
+        .and_then(|receipt| receipt["name"].as_str())
+        .filter(|name| crate::session_model::is_name(name) && registry.find(name).is_none());
+    let name = if let Some(name) = reserved_name.or(explicit_name) {
         if registry.find(name).is_some() {
             return Err(CreateError::Duplicate);
         }
@@ -316,6 +381,14 @@ pub fn create(
         }
         found.ok_or(CreateError::Unavailable)?
     };
+    let at = existing
+        .and_then(|receipt| receipt["at"].as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
+    if let (Some(id), Some(shape)) = (request_id, shape.as_deref()) {
+        crate::start_status::save(&home, id, "name-reserved", &name, &at, shape)
+            .map_err(|_| CreateError::Storage)?;
+    }
     let cwd = match project {
         Some(cwd) => cwd,
         None => general(&home, &name)?,
@@ -371,5 +444,13 @@ pub fn create(
     }
     record.set_number("lastEventId", 0.0);
     record.set_number("lastSeenEventId", last_journal_id as f64);
-    registry.insert(record).map_err(|_| CreateError::Storage)
+    if let Some(id) = request_id {
+        record.set_string("startRequest", id);
+    }
+    let record = registry.insert(record).map_err(|_| CreateError::Storage)?;
+    if let (Some(id), Some(shape)) = (request_id, shape.as_deref()) {
+        crate::start_status::save(&home, id, "registered", &name, &at, shape)
+            .map_err(|_| CreateError::Storage)?;
+    }
+    Ok(record)
 }

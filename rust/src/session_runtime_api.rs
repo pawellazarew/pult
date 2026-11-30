@@ -400,17 +400,31 @@ async fn create(state: Arc<State>, params: Value, client: ClientKind) -> Result<
                 return Err(error(e.code(), "session could not be created"));
             }
         };
-        let registered = state.live_sessions.lock().map_err(|_| storage())?.seed(
-            key(&record)?,
-            crate::session_live::Status::Cold,
-            0,
-        );
-        if registered.is_err() {
-            drop(store);
-            state.execution_storage_failed();
-            return Err(storage());
+        let key = key(&record)?;
+        let mut live = state.live_sessions.lock().map_err(|_| storage())?;
+        let status = if let Some(view) = live.view(&key) {
+            view.status
+        } else {
+            if live
+                .seed(key, crate::session_live::Status::Cold, 0)
+                .is_err()
+            {
+                drop(live);
+                drop(store);
+                state.execution_storage_failed();
+                return Err(storage());
+            }
+            crate::session_live::Status::Cold
+        };
+        drop(live);
+        record.set_string("status", status.as_str());
+        if let Some(id) = params["requestId"].as_str() {
+            let receipt = crate::start_status::read(&state.home, id).map_err(|_| storage())?;
+            let phase = receipt["phase"].as_str().ok_or_else(storage)?;
+            record.set_string("requestId", id);
+            record.set_string("phase", phase);
+            record.set_bool("promptSent", phase == "running");
         }
-        record.set_string("status", "cold");
         record.set_number("pendingPermissions", 0.0);
         record.set_raw(
             "liveApproval",

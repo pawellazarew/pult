@@ -282,7 +282,6 @@ fn title_normalizes_controls_uses_codepoints_and_rejects_long_before_general_mkd
 #[test]
 fn unsupported_start_features_and_inherit_refuse_before_mutation() {
     for field in [
-        "requestId",
         "draft",
         "prompt",
         "attachments",
