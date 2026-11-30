@@ -183,15 +183,16 @@ Claude Code / Codex — установку, обновление и вход. Д
 
 ## Установка
 
-**Одной командой — последний релиз.** `install.sh` — обычный скрипт на POSIX sh: скачай, прочитай, запусти.
+`install.sh` показывает пять последних стабильных релизов. Введи номер, нажми Enter для
+самого свежего или `q` для выхода. При запуске без терминала выбирается самый свежий.
 
 ```sh
-curl -q --proto '=https' -fsSLO https://github.com/pawellazarew/pult/releases/latest/download/install.sh
+curl -q --proto '=https' -fsSLO https://raw.githubusercontent.com/pawellazarew/pult/main/install.sh
 less install.sh
-sh install.sh --from https://github.com/pawellazarew/pult/releases/latest/download/pult.tgz
+sh install.sh
 ```
 
-Установщик ставит Пульт в `~/.pult` (`--home`), кладёт симлинк `~/.local/bin/pult` (`--bin-dir`), ставит службу
+Установщик ставит CLI и демон в `~/.pult` (`--home`), кладёт симлинк `~/.local/bin/pult` (`--bin-dir`), ставит службу
 (launchd на macOS, `systemd --user` на Linux; без неё — `--no-service`, демон тогда поднимается по требованию) и
 показывает `pult doctor --no-net`. sudo не трогает, node в систему не ставит, `~/.zshrc` и PATH не правит — только
 подсказывает.
@@ -207,19 +208,13 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc     # bash — ~/.bashrc
 `[warn] Демон pultd: не отвечает (это нормально: демон поднимается по требованию)`. Под строкой, где надо что-то
 сделать, — `почини:` и точная команда.
 
-**Окно (macOS, Apple Silicon).** Сначала поставь CLI: Pult.app не несёт пакет в себе, а берёт его из `~/.pult`. Потом:
+**Окно на Mac с Apple Silicon.** Установщик кладёт `Pult.app` выбранной версии в `/Applications`.
+Если нет прав на запись, запусти `sh install.sh --app-dir ~/Applications`. Перед заменой закрой Пульт (⌘Q),
+после установки открой его из «Программ» или командой `pult ui`.
 
-```sh
-curl -q --proto '=https' -fsSLO https://github.com/pawellazarew/pult/releases/latest/download/Pult-arm64.zip
-ditto -x -k Pult-arm64.zip /Applications
-pult ui
-```
-
-Или скачай [`Pult-arm64.zip`](https://github.com/pawellazarew/pult/releases/latest/download/Pult-arm64.zip) браузером,
-распакуй, перенеси `Pult.app` в `/Applications` и запусти `pult ui` (или открой приложение из Launchpad).
-
-С 0.3.16 у окна тот же номер версии, что у Пульта, и `Pult-arm64.zip` из последнего релиза всегда подходит к
-последнему Пульту; дальше окно обновляется вместе с Пультом (см. «Обновление и откат»).
+Для установки только CLI и демона передай `--from` с локальным тарболом или
+[ссылкой на pult.tgz](https://github.com/pawellazarew/pult/releases/latest/download/pult.tgz).
+На Linux для меню нужен Node.js 22 или новее. С `--from` установщик может скачать Node.js сам.
 
 **Если macOS не открывает окно.** Подпись ad-hoc (`codesign --sign -`), нотаризации нет: сертификата разработчика Apple
 за приложением нет. Zip, скачанный `curl`, обычно открывается без вопросов: curl не помечает файл как скачанный из
