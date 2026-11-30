@@ -60,6 +60,7 @@ pub mod runtime_bootstrap;
 pub mod runtime_config;
 mod runtime_journal;
 mod runtime_state;
+mod schedules;
 mod session_api;
 pub mod session_create;
 pub mod session_live;
@@ -74,6 +75,7 @@ mod session_tree;
 mod session_usage;
 mod session_wait;
 mod snapshot;
+mod start_status;
 mod stream;
 mod subscriptions;
 pub mod turn_completion;
@@ -146,6 +148,7 @@ pub const SUPPORTED: &[&str] = &[
     "agent.recovery.get",
     "agent.rename",
     "agent.seen",
+    "agent.startStatus",
     "agent.tree",
     "daemon.status",
     "daemon.stop",
@@ -174,6 +177,11 @@ pub const SUPPORTED: &[&str] = &[
     "project.list",
     "project.remove",
     "protocol.catalog",
+    "schedule.enable",
+    "schedule.list",
+    "schedule.put",
+    "schedule.remove",
+    "schedule.run",
     "usage.get",
 ];
 const SCRATCH_MARKER: &str = "pult-rust-scratch-v1\n";
@@ -572,6 +580,7 @@ struct State {
     host_jobs: Arc<host_jobs::Tracker>,
     session_commands: Arc<session_runtime_api::Gate>,
     projects: Mutex<()>,
+    schedules: Mutex<Option<schedules::ScheduleStore>>,
     session_waits: session_wait::Gate,
     stop: watch::Sender<bool>,
     store: Mutex<journal::EventStore>,
@@ -1255,19 +1264,18 @@ async fn connection(
             writer.response(&json!({"id":id,"error":{"code":"forbidden","message":"permission questions require a scoped ask credential"}})).await?;
             continue;
         }
-        if session_runtime_api::METHODS.contains(&method) {
+        if session_runtime_api::METHODS.contains(&method) || schedules::METHODS.contains(&method) {
             while responses.try_join_next().is_some() {}
             if responses.len() >= 16 {
                 writer.response(&json!({"id":id,"error":{"code":"capacity","message":"too many concurrent session commands"}})).await?;
                 continue;
             }
-            let reply = session_runtime_api::execute(
-                state.clone(),
-                method,
-                request.get("params").cloned().unwrap_or_else(|| json!({})),
-                client_kind,
-                &by,
-            );
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let reply = if schedules::METHODS.contains(&method) {
+                schedules::execute(state.clone(), method, params)
+            } else {
+                session_runtime_api::execute(state.clone(), method, params, client_kind, &by)
+            };
             let writer = writer.clone();
             let id = id.clone();
             // Read further frames while preparation runs so stop/resolve on
@@ -1306,6 +1314,15 @@ async fn connection(
                 json!({"stopping":true})
             }
             "protocol.catalog" => catalog(),
+            "agent.startStatus" => {
+                match start_status::execute(state.clone(), &request["params"]).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        writer.response(&json!({"id":id,"error":{"code":error.code,"message":error.message}})).await?;
+                        continue;
+                    }
+                }
+            }
             "project.list" | "project.add" | "project.remove" => {
                 match projects::execute(state.clone(), method, request["params"].clone()).await {
                     Ok(result) if serde_json::to_vec(&result)?.len() < MAX_LINE - 256 => result,
@@ -1505,6 +1522,7 @@ async fn serve_owned(home: PathBuf, mut cancellation: watch::Receiver<bool>) -> 
         host_jobs: Arc::default(),
         session_commands: Arc::default(),
         projects: Mutex::new(()),
+        schedules: Mutex::new(None),
         session_waits: Default::default(),
         stop,
         store: Mutex::new(store),
@@ -1535,6 +1553,7 @@ async fn serve_owned(home: PathBuf, mut cancellation: watch::Receiver<bool>) -> 
         usage_reads: Arc::new(tokio::sync::Semaphore::new(4)),
     });
     runtime_journal::initialize(&state)?;
+    schedules::boot(&state).await;
     let permits = Arc::new(Semaphore::new(64));
     let mut tasks = JoinSet::new();
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

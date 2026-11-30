@@ -71,7 +71,9 @@ impl Default for Limits {
         Self {
             sessions: 64,
             jobs: 64,
-            event_slots: 8,
+            // A native turn can emit a burst before its start reply unlocks
+            // the consumer. Match the RPC event queue and keep the byte cap.
+            event_slots: 64,
             event_bytes: 32 * 1024 * 1024,
             approvals: 8,
             completed_turns: 1024,

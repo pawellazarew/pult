@@ -1175,10 +1175,13 @@
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation with explicit settings, optional memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation with explicit settings, optional request receipts and memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
+          "requestId": {
+            "type": "string"
+          },
           "kind": {
             "type": "string",
             "enum": [
@@ -1278,6 +1281,16 @@
       "resultSchema": {
         "type": "object",
         "properties": {
+          "requestId": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string",
+            "enum": ["registered", "prompt-accepted", "running"]
+          },
+          "promptSent": {
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
           },
@@ -1335,12 +1348,35 @@
     {
       "name": "agent.startStatus",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.startStatus.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Read the phase recorded for a chat-start request.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string" }
+        },
+        "required": ["requestId"],
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string" },
+          "phase": { "type": "string", "enum": ["accepted", "name-reserved", "worktree", "registered", "prompt-accepted", "running"] },
+          "at": { "type": "string" },
+          "updatedAt": { "type": "string" },
+          "name": { "type": "string" },
+          "error": { "type": "object", "properties": { "code": { "type": "string" }, "message": { "type": "string" } }, "required": ["code", "message"] },
+          "shape": { "type": "string" },
+          "promptHash": { "type": "string" },
+          "promptFrom": { "type": "integer" },
+          "inFlight": { "type": "boolean" }
+        },
+        "required": ["requestId", "phase", "at", "updatedAt"],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.stop",
@@ -4131,52 +4167,270 @@
     {
       "name": "schedule.enable",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "Pause or resume a scheduled task.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
     },
     {
       "name": "schedule.list",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "List scheduled tasks and their recent run attempts.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "schedules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "provider": {
+                  "enum": [
+                    "claude",
+                    "codex",
+                    "zcode"
+                  ]
+                },
+                "approval": {
+                  "enum": [
+                    "read-only",
+                    "ask",
+                    "workspace",
+                    "full"
+                  ]
+                },
+                "timing": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "once",
+                        "daily",
+                        "weekly"
+                      ]
+                    },
+                    "at": {
+                      "type": "integer"
+                    },
+                    "time": {
+                      "type": "string"
+                    },
+                    "days": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "nextAt": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "runs": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "at": {
+                        "type": "integer"
+                      },
+                      "manual": {
+                        "type": "boolean"
+                      },
+                      "status": {
+                        "enum": [
+                          "starting",
+                          "started",
+                          "missed",
+                          "failed",
+                          "interrupted"
+                        ]
+                      },
+                      "session": {
+                        "type": "string"
+                      },
+                      "error": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": true
+                  }
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      }
     },
     {
       "name": "schedule.put",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "Create or edit a scheduled task.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "claude",
+              "codex",
+              "zcode"
+            ]
+          },
+          "approval": {
+            "enum": [
+              "read-only",
+              "ask",
+              "workspace",
+              "full"
+            ]
+          },
+          "timing": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "once",
+                  "daily",
+                  "weekly"
+                ]
+              },
+              "at": {
+                "type": "integer"
+              },
+              "time": {
+                "type": "string"
+              },
+              "days": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            },
+            "additionalProperties": true
+          },
+          "confirm": {
+            "type": "boolean"
+          },
+          "consentRev": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
     },
     {
       "name": "schedule.remove",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "Remove the schedule and run history.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
     },
     {
       "name": "schedule.run",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "Start a scheduled task immediately.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
     },
     {
       "name": "sessions.external.list",

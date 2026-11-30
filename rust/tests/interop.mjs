@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
 import { realpathSync, mkdtempSync, existsSync, readFileSync, statSync, rmSync, writeFileSync, chmodSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 assert.ok(existsSync(join(root, 'dist/cli/client.js')), 'Run npm ci && npm run build before Rust interoperability tests')
 const { connectClient } = await import(new URL('../../dist/cli/client.js', import.meta.url))
+const { createStartJournal } = await import(new URL('../../dist/core/startJournal.js', import.meta.url))
 const { createProjectStore } = await import(new URL('../../dist/projects/store.js', import.meta.url))
 const { layout } = await import(new URL('../../dist/core/paths.js', import.meta.url))
 const binary = resolve(process.argv[2])
@@ -62,7 +64,7 @@ try {
     assert.equal(status.pid, daemon.child.pid)
     assert.deepEqual(status.providerInstallations, { claude: { initialized: false, installation: null }, codex: { initialized: false, installation: null } })
     assert.equal(status.home, realpathSync(home))
-    assert.deepEqual(status.capabilities.supportedMethods, ['agent.archive', 'agent.read', 'agent.recovery.confirm', 'agent.recovery.get', 'agent.rename', 'agent.seen', 'agent.tree', 'daemon.status', 'daemon.stop', 'events.emit', 'events.get', 'events.history', 'events.snapshot', 'events.subscribe', 'events.tail', 'events.unsubscribe', 'memory.add', 'memory.catalog', 'memory.configure', 'memory.context.bind', 'memory.context.issue', 'memory.context.revoke', 'memory.context.status', 'memory.forget', 'memory.get', 'memory.history', 'memory.list', 'memory.projects', 'memory.search', 'memory.update', 'project.add', 'project.list', 'project.remove', 'protocol.catalog', 'usage.get'])
+    assert.deepEqual(status.capabilities.supportedMethods, ['agent.archive', 'agent.read', 'agent.recovery.confirm', 'agent.recovery.get', 'agent.rename', 'agent.seen', 'agent.startStatus', 'agent.tree', 'daemon.status', 'daemon.stop', 'events.emit', 'events.get', 'events.history', 'events.snapshot', 'events.subscribe', 'events.tail', 'events.unsubscribe', 'memory.add', 'memory.catalog', 'memory.configure', 'memory.context.bind', 'memory.context.issue', 'memory.context.revoke', 'memory.context.status', 'memory.forget', 'memory.get', 'memory.history', 'memory.list', 'memory.projects', 'memory.search', 'memory.update', 'project.add', 'project.list', 'project.remove', 'protocol.catalog', 'schedule.enable', 'schedule.list', 'schedule.put', 'schedule.remove', 'schedule.run', 'usage.get'])
     assert.deepEqual([...status.capabilities.partialMethods].sort(), partialMethods)
     const hello = await frame({ type: 'hello', protocol: 1, client: 'cli', token: initialToken })
     assert.deepEqual([...hello.capabilities.partialMethods].sort(), partialMethods)
@@ -95,7 +97,7 @@ try {
     const catalog = await client.request('protocol.catalog')
     assert.equal(catalog.protocolVersion, 1)
     assert.equal(catalog.methods.length, 107)
-    assert.equal(catalog.methods.filter((m) => m.rust === 'implemented').length, 35)
+    assert.equal(catalog.methods.filter((m) => m.rust === 'implemented').length, 41)
     assert.equal(catalog.methods.filter((m) => m.node === 'implemented').length, 90)
     assert.equal(catalog.methods.find((m) => m.name === 'memory.configure').access, 'owner')
     assert.equal(catalog.methods.find((m) => m.name === 'memory.projects').access, 'owner')
@@ -109,6 +111,52 @@ try {
     await assert.rejects(client.request('agent.start', { name: '../must-not-start' }), (e) => e.code === 'invalid_params')
     assert.equal((await client.request('daemon.status')).lastEventId, 0)
     await assert.rejects(client.request('invented.action'), (e) => e.code === 'not_found')
+  })
+  await check('start status reads the Node receipt without changing it', async () => {
+    const dir = join(home, 'start')
+    const journal = createStartJournal(dir)
+    const requestId = 'c142abe0-2d0b-4000-80e9-988359b1ad4f'
+    await assert.rejects(client.request('agent.startStatus', { requestId }), (error) => error.code === 'not_found')
+    await assert.rejects(client.request('agent.startStatus', { requestId: '../run/token' }), (error) => error.code === 'invalid_params')
+    const file = join(dir, requestId + '.json')
+    for (const phase of ['accepted', 'name-reserved', 'worktree', 'registered', 'prompt-accepted', 'running']) {
+      const row = { requestId, phase, name: 'chat', at: '2026-01-01T00:00:00.000Z', shape: 'a'.repeat(64),
+        ...(phase === 'registered' ? { error: { code: 'blocked_network', message: 'Fixture' } } : {}),
+        ...(phase === 'running' ? { promptFrom: 0, promptHash: 'b'.repeat(64) } : {}) }
+      journal.put(row)
+      const before = readFileSync(file, 'utf8')
+      assert.deepEqual(await client.request('agent.startStatus', { requestId }), journal.get(requestId))
+      assert.equal(readFileSync(file, 'utf8'), before)
+    }
+    assert.equal((await client.request('daemon.status')).lastEventId, 0)
+  })
+  await check('an acknowledged or interrupted registered start is replayed without creating a second session', async () => {
+    const dir = join(home, 'start')
+    const journal = createStartJournal(dir)
+    const requestId = 'c142abe0-2d0b-4000-80e9-988359b1ad50'
+    const cwd = join(realpathSync(scratch), 'start-project')
+    mkdirSync(cwd)
+    // The Rust writer keeps the Node lookup fields and the same settings fingerprint.
+    const expectedShape = createHash('sha256').update(JSON.stringify(['codex', cwd, null, null, 'ask', null, null, null])).digest('hex')
+    const start = { requestId, kind: 'codex', cwd, name: 'idempotent' }
+    const [first, second] = await Promise.all([
+      client.request('agent.start', start),
+      client.request('agent.start', start),
+    ])
+    assert.equal(first.name, 'idempotent')
+    assert.deepEqual(first, second)
+    assert.equal(first.phase, 'registered')
+    assert.equal(first.promptSent, false)
+    const receipt = journal.get(requestId)
+    assert.equal(receipt.shape, expectedShape)
+    assert.equal(receipt.phase, 'registered')
+    const rows = JSON.parse(readFileSync(paths.sessions)).sessions
+    assert.deepEqual(rows.filter(row => row.startRequest === requestId).map(row => row.name), ['idempotent'])
+    await assert.rejects(client.request('agent.start', { ...start, approval: 'workspace' }), error => error.code === 'start_changed')
+    journal.put({ ...receipt, phase: 'name-reserved' })
+    assert.deepEqual(await client.request('agent.start', start), first)
+    assert.equal(journal.get(requestId).phase, 'registered')
+    assert.equal((await client.request('daemon.status')).nativeRuntime.initialized, false)
   })
   await check('second owner cannot rotate credentials', async () => {
     const second = launch()

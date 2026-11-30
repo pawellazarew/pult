@@ -1,0 +1,182 @@
+//! Shared Node/Rust start receipts for chat registration and recovery.
+use crate::registry::owner_private_file;
+use crate::{State, session_api::ApiError};
+use serde_json::{Value, json};
+use std::fs::{self, File};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::Path;
+use std::sync::Arc;
+
+const EPOCH: &str = "1970-01-01T00:00:00.000Z";
+const PHASES: [&str; 6] = [
+    "accepted",
+    "name-reserved",
+    "worktree",
+    "registered",
+    "prompt-accepted",
+    "running",
+];
+
+fn hex(value: u8) -> bool {
+    value.is_ascii_digit() || (b'a'..=b'f').contains(&value)
+}
+
+pub(crate) fn valid_request(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                hex(byte)
+            }
+        })
+}
+
+fn error(code: &'static str, message: &'static str) -> ApiError {
+    ApiError {
+        code,
+        message: message.into(),
+    }
+}
+
+fn storage() -> ApiError {
+    error("internal", "could not read the start journal")
+}
+
+fn missing() -> ApiError {
+    error("not_found", "start receipt not found")
+}
+
+pub(crate) fn read(home: &Path, id: &str) -> Result<Value, ApiError> {
+    let relative = format!("start/{id}.json");
+    let bytes = owner_private_file::read(
+        home,
+        Path::new(&relative),
+        64 * 1024,
+        owner_private_file::Policy {
+            private_config: true,
+        },
+    )
+    .map_err(|_| storage())?
+    .ok_or_else(missing)?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| storage())?;
+    let phase = value["phase"]
+        .as_str()
+        .filter(|phase| PHASES.contains(phase))
+        .ok_or_else(storage)?;
+    if value["requestId"] != id {
+        return Err(storage());
+    }
+    let mut reply = json!({
+        "requestId": id,
+        "phase": phase,
+        "at": value["at"].as_str().unwrap_or(EPOCH),
+        "updatedAt": value["updatedAt"].as_str().unwrap_or(EPOCH),
+    });
+    if let Some(name) = value["name"].as_str() {
+        reply["name"] = json!(name);
+    }
+    if let (Some(code), Some(message)) = (
+        value["error"]["code"].as_str(),
+        value["error"]["message"].as_str(),
+    ) {
+        reply["error"] = json!({"code": code, "message": message});
+    }
+    for key in ["shape", "promptHash"] {
+        if let Some(hash) = value[key]
+            .as_str()
+            .filter(|hash| hash.len() == 64 && hash.bytes().all(hex))
+        {
+            reply[key] = json!(hash);
+        }
+    }
+    if let Some(cursor) = value["promptFrom"].as_f64().filter(|cursor| {
+        cursor.is_finite()
+            && cursor.fract() == 0.0
+            && cursor.abs() <= crate::journal::MAX_EVENT_ID as f64
+    }) {
+        reply["promptFrom"] = json!(cursor as i64);
+    }
+    Ok(reply)
+}
+
+pub(crate) fn shape(params: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut fields = vec![
+        json!(params["kind"].as_str().unwrap_or("claude")),
+        json!(params["cwd"].as_str().unwrap_or_default()),
+        params["model"].clone(),
+        params["effort"].clone(),
+        json!(params["approval"].as_str().unwrap_or("ask")),
+        Value::Null, // worktree is not supported by this start path
+        params["browser"].clone(),
+        params["mode"].clone(),
+    ];
+    if params["scope"] == "general" {
+        fields.push(json!({"scope": "general"}));
+    }
+    if params["serviceTier"] == "fast" {
+        fields.push(json!({"serviceTier": "fast"}));
+    }
+    // Existing Node callers do not set a per-session memory policy in agent.start.
+    if let Some(memory) = params.get("memory") {
+        fields.push(json!({"memory": memory}));
+    }
+    let bytes = serde_json::to_vec(&fields).expect("JSON start shape");
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(crate) fn save(
+    home: &Path,
+    id: &str,
+    phase: &str,
+    name: &str,
+    at: &str,
+    shape: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(valid_request(id), "invalid start receipt id");
+    let dir = home.join("start");
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => File::open(home)?.sync_all()?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    let metadata = fs::symlink_metadata(&dir)?;
+    anyhow::ensure!(
+        metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
+        "start journal is not a private directory"
+    );
+    let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
+    serde_json::to_writer(
+        &mut temporary,
+        &json!({
+            "requestId": id,
+            "phase": phase,
+            "name": name,
+            "at": at,
+            "updatedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "shape": shape,
+        }),
+    )?;
+    temporary.write_all(b"\n")?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(dir.join(format!("{id}.json")))?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+pub(crate) async fn execute(state: Arc<State>, params: &Value) -> Result<Value, ApiError> {
+    let id = params["requestId"]
+        .as_str()
+        .filter(|id| valid_request(id))
+        .ok_or_else(|| error("invalid_params", "requestId must be a lowercase UUID"))?
+        .to_owned();
+    let job = state.host_jobs.track();
+    tokio::task::spawn_blocking(move || {
+        let _job = job;
+        read(&state.home, &id)
+    })
+    .await
+    .map_err(|_| storage())?
+}

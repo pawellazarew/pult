@@ -1178,10 +1178,13 @@ export const RPC_CATALOG = {
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation with explicit settings, optional memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation with explicit settings, optional request receipts and memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
+          "requestId": {
+            "type": "string"
+          },
           "kind": {
             "type": "string",
             "enum": [
@@ -1281,6 +1284,20 @@ export const RPC_CATALOG = {
       "resultSchema": {
         "type": "object",
         "properties": {
+          "requestId": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "registered",
+              "prompt-accepted",
+              "running"
+            ]
+          },
+          "promptSent": {
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
           },
@@ -1338,12 +1355,84 @@ export const RPC_CATALOG = {
     {
       "name": "agent.startStatus",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.startStatus.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Read the phase recorded for a chat-start request.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "name-reserved",
+              "worktree",
+              "registered",
+              "prompt-accepted",
+              "running"
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          },
+          "shape": {
+            "type": "string"
+          },
+          "promptHash": {
+            "type": "string"
+          },
+          "promptFrom": {
+            "type": "integer"
+          },
+          "inFlight": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requestId",
+          "phase",
+          "at",
+          "updatedAt"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.stop",
@@ -4134,52 +4223,270 @@ export const RPC_CATALOG = {
     {
       "name": "schedule.enable",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "Pause or resume a scheduled task.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
     },
     {
       "name": "schedule.list",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "List scheduled tasks and their recent run attempts.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "schedules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "provider": {
+                  "enum": [
+                    "claude",
+                    "codex",
+                    "zcode"
+                  ]
+                },
+                "approval": {
+                  "enum": [
+                    "read-only",
+                    "ask",
+                    "workspace",
+                    "full"
+                  ]
+                },
+                "timing": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "once",
+                        "daily",
+                        "weekly"
+                      ]
+                    },
+                    "at": {
+                      "type": "integer"
+                    },
+                    "time": {
+                      "type": "string"
+                    },
+                    "days": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "nextAt": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "runs": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "at": {
+                        "type": "integer"
+                      },
+                      "manual": {
+                        "type": "boolean"
+                      },
+                      "status": {
+                        "enum": [
+                          "starting",
+                          "started",
+                          "missed",
+                          "failed",
+                          "interrupted"
+                        ]
+                      },
+                      "session": {
+                        "type": "string"
+                      },
+                      "error": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": true
+                  }
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      }
     },
     {
       "name": "schedule.put",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "Create or edit a scheduled task.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "claude",
+              "codex",
+              "zcode"
+            ]
+          },
+          "approval": {
+            "enum": [
+              "read-only",
+              "ask",
+              "workspace",
+              "full"
+            ]
+          },
+          "timing": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "once",
+                  "daily",
+                  "weekly"
+                ]
+              },
+              "at": {
+                "type": "integer"
+              },
+              "time": {
+                "type": "string"
+              },
+              "days": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            },
+            "additionalProperties": true
+          },
+          "confirm": {
+            "type": "boolean"
+          },
+          "consentRev": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
     },
     {
       "name": "schedule.remove",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "Remove the schedule and run history.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
     },
     {
       "name": "schedule.run",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
       "description": "Start a scheduled task immediately.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
     },
     {
       "name": "sessions.external.list",
@@ -4415,7 +4722,7 @@ export const RPC_CATALOG = {
 } as const
 
 export type RpcMethodName = typeof RPC_CATALOG.methods[number]['name']
-export type RustFoundationMethod = "agent.archive" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.tree" | "daemon.status" | "daemon.stop" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "usage.get"
+export type RustFoundationMethod = "agent.archive" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.startStatus" | "agent.tree" | "daemon.status" | "daemon.stop" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "schedule.enable" | "schedule.list" | "schedule.put" | "schedule.remove" | "schedule.run" | "usage.get"
 
 export interface RustFoundationParams {
   "agent.archive": { "name": string; "archived": boolean; [key: string]: unknown }
@@ -4424,6 +4731,7 @@ export interface RustFoundationParams {
   "agent.recovery.get": { "name": string }
   "agent.rename": { "name": string; "title": string; [key: string]: unknown }
   "agent.seen": { "name": string; "unread"?: boolean; "upTo"?: number; [key: string]: unknown }
+  "agent.startStatus": { "requestId": string; [key: string]: unknown }
   "agent.tree": { "name": string }
   "daemon.status": { "initializeRuntime"?: boolean; [key: string]: unknown }
   "daemon.stop": { [key: string]: unknown }
@@ -4452,6 +4760,11 @@ export interface RustFoundationParams {
   "project.list": { [key: string]: unknown }
   "project.remove": { "path": string; "sessions"?: Array<string>; [key: string]: unknown }
   "protocol.catalog": { [key: string]: unknown }
+  "schedule.enable": { "id"?: string; "enabled"?: boolean; [key: string]: unknown }
+  "schedule.list": { [key: string]: unknown }
+  "schedule.put": { "id"?: string; "title"?: string; "prompt"?: string; "cwd"?: string; "provider"?: "claude" | "codex" | "zcode"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "timing"?: { "kind"?: "once" | "daily" | "weekly"; "at"?: number; "time"?: string; "days"?: Array<number>; [key: string]: unknown }; "confirm"?: boolean; "consentRev"?: number; [key: string]: unknown }
+  "schedule.remove": { "id"?: string; [key: string]: unknown }
+  "schedule.run": { "id"?: string; [key: string]: unknown }
   "usage.get": { [key: string]: unknown }
 }
 
@@ -4462,6 +4775,7 @@ export interface RustFoundationResults {
   "agent.recovery.get": { "provider": "zcode"; "recovery": { "recoveryId": string; "sessionId": string; "createdAt": string; "state": "available" | "recovering" | "unconfirmed"; "mayHaveExecuted": true } | null; "deliveryUnknown": boolean; "executionUnavailable": boolean }
   "agent.rename": { "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; [key: string]: unknown }
   "agent.seen": { "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; [key: string]: unknown }
+  "agent.startStatus": { "requestId": string; "phase": "accepted" | "name-reserved" | "worktree" | "registered" | "prompt-accepted" | "running"; "at": string; "updatedAt": string; "name"?: string; "error"?: { "code": string; "message": string }; "shape"?: string; "promptHash"?: string; "promptFrom"?: number; "inFlight"?: boolean }
   "agent.tree": { "roots": Array<{ [key: string]: unknown }>; "orphans": number; "text": string }
   "daemon.status": { "version": string; "protocol": number; "pid": number; "startedAt": string; "uptimeMs": number; "home": string; "sock": string; "clients": number; "subscriptions": number; "lastEventId": number; "mode": "service" | "on-demand"; "nativeRuntime"?: { "initialized": boolean; "hosts": number; "activeTurns": number }; [key: string]: unknown }
   "daemon.stop": { "stopping": true }
@@ -4490,6 +4804,11 @@ export interface RustFoundationResults {
   "project.list": { "projects": Array<{ "path": string; "addedAt": string; "canonicalPath"?: string; [key: string]: unknown }>; [key: string]: unknown }
   "project.remove": { "removed": boolean; "archived"?: Array<string>; [key: string]: unknown }
   "protocol.catalog": { "catalogVersion": 1; "protocolVersion": 1; "methods": Array<{ "name": string; "node": "implemented" | "reserved" | "extension"; "rust": "implemented" | "partial" | "unported"; "access": "owner" | "ask" | "owner-or-runtime" | "owner-shell" | "owner-or-memory" | "owner-or-turn-memory"; "testOnly": boolean; "description": string; "paramsSchema": { [key: string]: unknown } | null; "resultSchema": { [key: string]: unknown } | null }> }
+  "schedule.enable": { [key: string]: unknown }
+  "schedule.list": { "schedules"?: Array<{ "id"?: string; "title"?: string; "prompt"?: string; "cwd"?: string; "provider"?: "claude" | "codex" | "zcode"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "timing"?: { "kind"?: "once" | "daily" | "weekly"; "at"?: number; "time"?: string; "days"?: Array<number>; [key: string]: unknown }; "enabled"?: boolean; "nextAt"?: number | null; "runs"?: Array<{ "id"?: string; "at"?: number; "manual"?: boolean; "status"?: "starting" | "started" | "missed" | "failed" | "interrupted"; "session"?: string; "error"?: string; [key: string]: unknown }>; [key: string]: unknown }>; [key: string]: unknown }
+  "schedule.put": { [key: string]: unknown }
+  "schedule.remove": { [key: string]: unknown }
+  "schedule.run": { [key: string]: unknown }
   "usage.get": { "usage": Array<{ "session": string; "provider": string; "totalCostUsd": number | null; "inputTokens": number | null; "outputTokens": number | null; "cacheReadTokens": number | null; "turns": number; "rateLimit": { [key: string]: unknown } | null }> }
 }
 
@@ -4502,7 +4821,7 @@ export interface RustPartialParams {
   "agent.queue.remove": { "name": string; "id": string }
   "agent.queue.resume": { "name": string }
   "agent.queue.send": { "name": string; "id": string }
-  "agent.start": { "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
+  "agent.start": { "requestId"?: string; "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
   "agent.stop": { "name": string; "turnId"?: string }
   "agent.wait": { "name": string; "until"?: Array<string>; "timeoutMs"?: number; [key: string]: unknown }
   "perm.list": { "name"?: string }
@@ -4517,7 +4836,7 @@ export interface RustPartialResults {
   "agent.queue.remove": { "name": string; "queue": Array<{ "id": string; "text": string; "at": string; "attachments"?: Array<{ "path": string; "name": string; "mime": string; "bytes": number; "kind": "file" | "directory" | "file-reference" }> }>; "queuePaused": boolean }
   "agent.queue.resume": { "name": string; "queue": Array<{ "id": string; "text": string; "at": string; "attachments"?: Array<{ "path": string; "name": string; "mime": string; "bytes": number; "kind": "file" | "directory" | "file-reference" }> }>; "queuePaused": boolean }
   "agent.queue.send": { "turnId": string }
-  "agent.start": { "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; "memory"?: { "read": boolean; "write": "off" | "ask" }; [key: string]: unknown }
+  "agent.start": { "requestId"?: string; "phase"?: "registered" | "prompt-accepted" | "running"; "promptSent"?: boolean; "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; "memory"?: { "read": boolean; "write": "off" | "ask" }; [key: string]: unknown }
   "agent.stop": { "stopped": boolean }
   "agent.wait": { "name": string; "status": "cold" | "idle" | "working" | "blocked_permission" | "blocked_question" | "limited" | "interrupted" | "failed" | "done"; "reason": "matched" | "timeout"; "turnId"?: string; "ok"?: boolean; "errorCode"?: string; "message"?: string; "text"?: string }
   "perm.list": { "pending": Array<{ [key: string]: unknown }> }
