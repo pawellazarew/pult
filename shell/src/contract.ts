@@ -42,6 +42,7 @@ export const ALLOWED_METHODS = [
   'sessions.external.read',
   'agent.import',
   'agent.start',
+  'schedule.list', 'schedule.put', 'schedule.enable', 'schedule.remove', 'schedule.run',
   'agent.rename',
   'agent.archive',
   'agent.prompt',

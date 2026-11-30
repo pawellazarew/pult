@@ -4034,6 +4034,56 @@
       "resultSchema": null
     },
     {
+      "name": "schedule.enable",
+      "node": "implemented",
+      "rust": "unported",
+      "access": "owner",
+      "testOnly": false,
+      "description": "Pause or resume a scheduled task.",
+      "paramsSchema": null,
+      "resultSchema": null
+    },
+    {
+      "name": "schedule.list",
+      "node": "implemented",
+      "rust": "unported",
+      "access": "owner",
+      "testOnly": false,
+      "description": "List scheduled tasks and their recent run attempts.",
+      "paramsSchema": null,
+      "resultSchema": null
+    },
+    {
+      "name": "schedule.put",
+      "node": "implemented",
+      "rust": "unported",
+      "access": "owner",
+      "testOnly": false,
+      "description": "Create or edit a scheduled task.",
+      "paramsSchema": null,
+      "resultSchema": null
+    },
+    {
+      "name": "schedule.remove",
+      "node": "implemented",
+      "rust": "unported",
+      "access": "owner",
+      "testOnly": false,
+      "description": "Remove the schedule and run history.",
+      "paramsSchema": null,
+      "resultSchema": null
+    },
+    {
+      "name": "schedule.run",
+      "node": "implemented",
+      "rust": "unported",
+      "access": "owner",
+      "testOnly": false,
+      "description": "Start a scheduled task immediately.",
+      "paramsSchema": null,
+      "resultSchema": null
+    },
+    {
       "name": "sessions.external.list",
       "node": "implemented",
       "rust": "unported",

@@ -35,6 +35,12 @@ it('Файлы и Превью открываются и закрываются 
   await inbox.click()
   await files.waitFor()
 
+  const schedules = h.win.getByTestId('toggle-schedule')
+  await schedules.click()
+  await files.waitFor({ state: 'hidden' })
+  await schedules.click()
+  await files.waitFor()
+
   await h.win.keyboard.press('Escape')
   await files.waitFor({ state: 'hidden' })
 

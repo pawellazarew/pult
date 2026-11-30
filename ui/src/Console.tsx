@@ -45,6 +45,7 @@ import { configureParams, confirmNeeded, isNoop, modelWindows, settingsErrorText
 import type { SettingsPick } from './model/sessionSettings.js'
 import type { SettingsReply } from './model/newAgent.js'
 import type { NewSessionSettings } from '../../src/sessions/settings.js'
+import { TaskSchedules } from './components/TaskSchedules.js'
 import { ConsentDialog } from './components/Access.js'
 import { CONSENT_DIALOG_PROVIDERS, CONSENT_DIALOG_VERSION, isFullLevel } from './model/access.js'
 import type { ConsentView } from './model/access.js'
@@ -162,9 +163,10 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   const { appearance, setAppearance } = useAppearance()
   const [mobile, setMobile] = useState(() => window.innerWidth <= 760)
   const [flowView, setFlowView] = useState<'unopened' | 'active' | 'background'>('unopened')
-  const flowsActive = flowView === 'active'
+  const [schedulesOpen, setSchedulesOpen] = useState(false)
+  const flowsActive = flowView === 'active' && !schedulesOpen
   const flowFrame = useRef<HTMLIFrameElement>(null)
-  const showConversation = useCallback((): void => setFlowView(v => v === 'active' ? 'background' : v), [])
+  const showConversation = useCallback((): void => { setSchedulesOpen(false); setFlowView(v => v === 'active' ? 'background' : v) }, [])
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   useEffect(() => { const update = (): void => setMobile(window.innerWidth <= 760); window.addEventListener('resize', update); return () => window.removeEventListener('resize', update) }, [])
   const [conn, setConn] = useState<ConnState>({ state: 'connecting', attempt: 0 })
@@ -685,8 +687,8 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   const archivedViews = useMemo(() => agents.filter((a) => a.archived), [agents])
   const tabViews = useMemo(() => tabs.flatMap((n) => agents.filter((a) => a.name === n)), [tabs, agents])
   // Черновик открыт — разговора на экране нет: шапка, файлы и «прочитал» его не касаются.
-  const draft = !flowsActive && !temporaryChats.activeId && activeDraft ? drafts.find((d) => d.id === activeDraft) ?? null : null
-  const current = flowsActive || temporaryChats.activeId || draft ? null : agents.find((a) => a.name === selected && tabs.includes(a.name)) ?? tabViews[0] ?? null
+  const draft = !schedulesOpen && !flowsActive && !temporaryChats.activeId && activeDraft ? drafts.find((d) => d.id === activeDraft) ?? null : null
+  const current = schedulesOpen || flowsActive || temporaryChats.activeId || draft ? null : agents.find((a) => a.name === selected && tabs.includes(a.name)) ?? tabViews[0] ?? null
   useEffect(() => { visibleSession.current = current }, [current])
   const panel = current ? sessionPanels[sessionPanelKey(current)] : undefined
   const filesOpen = !inboxOpen && panel?.kind === 'files'
@@ -1645,7 +1647,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
         markUnread(current.name)
         return
       case 'approveFocused': {
-        if ((e.target as Element | null)?.closest?.('.temporary-chat')) { e.preventDefault(); return }
+        if (schedulesOpen || (e.target as Element | null)?.closest?.('.temporary-chat')) { e.preventDefault(); return }
         // ⌘↵ из поля реплики — только свой запрос текущей сессии; вне поля — любой видимый (свой или в открытом Inbox).
         const fromComposer = (e.target as { getAttribute?(n: string): string | null } | null)?.getAttribute?.('data-testid') === 'composer'
         const target = fromComposer ? composerApproves(focused, current?.name ?? null) : focused
@@ -1661,6 +1663,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
         const info = document.querySelector<HTMLDetailsElement>('.chat-info[open], .health-menu[open]')
         if (!modal && info) { e.preventDefault(); const fromInfo = info.contains(document.activeElement); info.open = false; if (fromInfo) info.querySelector('summary')?.focus(); return }
         if (modal) { e.preventDefault(); setModal(null); return }
+        if (schedulesOpen) return
         // Меню и поле обрабатывают Esc первыми; здесь закрытие при фокусе вне черновика.
         if (draft && !draftState[draft.id]?.sending) { e.preventDefault(); if (draftDirty.current[draft.id] ?? !draftEmpty(draft)) setModal({ type: 'discard-draft', id: draft.id }); else discardDraft(draft.id); return }
         if (runtimeOpen) { e.preventDefault(); closeSessionPanel(); return }
@@ -1692,6 +1695,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
     return () => window.removeEventListener('message', shortcut)
   }, [flowsActive])
   const openFlows = (): void => {
+    setSchedulesOpen(false)
     setFlowView('active')
     setMobileNavOpen(false)
     setInboxOpen(false)
@@ -1758,6 +1762,10 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
         onAddProject={() => void addProject()} onExternal={() => setModal({ type: 'external' })}
         onHelp={() => setModal({ type: 'help' })} onSettings={() => setModal({ type: 'settings' })}
         onNews={() => openUpdate()} update={updateIcon} onUpdate={() => openUpdate()}
+        schedulesOpen={schedulesOpen} onSchedules={() => {
+          if (schedulesOpen) { showConversation(); return }
+          setSchedulesOpen(true); setMobileNavOpen(false); setInboxOpen(false)
+        }}
         onInbox={toggleInbox}
         onGuardRecheck={() => { setModal({ type: 'doctor' }); void runDoctor() }}
         noticeTone={view.banner || blocked.length || guard.tone === 'fail' || bannerError ? 'fail' : updateView || updNote || settings?.disk?.status.state === 'low' ? 'wait' : undefined}>
@@ -1826,7 +1834,11 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
           </header>}
           <iframe ref={flowFrame} src="flows/index.html" title={tr('Редактор флоу')} data-testid="flow-workspace" />
         </section>}
-        {!flowsActive && <>
+        {schedulesOpen && <TaskSchedules bridge={bridge} online={conn.state === 'up'} consent={consentNow}
+          onBack={() => { showConversation(); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-testid="toggle-schedule"]')?.focus()) }}
+          onOpenChat={(name) => { void refreshAgents(); select(name) }} onGrantFull={grantFull}
+          headerActions={<WorkspaceActions sidebarHidden={effectiveSidebarHidden} onSidebar={toggleNavigation} filesOpen={false} runtimeOpen={false} />} />}
+        {!flowsActive && !schedulesOpen && <>
         {!!temporaryChats.error && <div className="strip strip-fail" role="status" data-testid="temporary-error">{temporaryErrorMessage(temporaryChats.error)}<button type="button" className="chrome-icon" aria-label={tr('Закрыть')} onClick={temporaryChats.clearError}><Icon name="x" /></button></div>}
         {temporaryChats.activeId ? (temporaryChats.snapshot ? (
           <TemporaryChat key={`${temporaryChats.snapshot.epoch}:${temporaryChats.snapshot.id}`} chat={temporaryChats.snapshot}
