@@ -135,6 +135,38 @@ describe('install.sh: скачивание только по https', () => {
   })
 })
 
+it('меню выбирает самый свежий из пяти стабильных релизов без терминала', async () => {
+  const box = makeBox()
+  try {
+    const bin = join(box.dir, 'fake-bin')
+    mkdirSync(bin)
+    const releases = Array.from({ length: 9 }, (_, i) => ({
+      tag_name: `v0.0.${i + 1}`,
+      published_at: `2026-11-0${i + 1}T00:00:00Z`,
+      draft: i === 8,
+      prerelease: i === 7,
+      assets: [{ name: `pult-0.0.${i + 1}.tgz` }],
+    }))
+    writeFileSync(join(box.dir, 'releases.json'), JSON.stringify(releases))
+    writeFileSync(join(bin, 'uname'), '#!/bin/sh\n[ "$1" = -s ] && { echo Linux; exit; }\nexec /usr/bin/uname "$@"\n', { mode: 0o755 })
+    writeFileSync(join(bin, 'curl'), `#!/bin/sh
+case "$*" in
+  *api.github.com*) for arg do out=$arg; done; cp releases.json "$out" ;;
+  *) printf '%s\\n' "$@" > download; exit 22 ;;
+esac
+`, { mode: 0o755 })
+    const r = await sh(box, ['--no-service'], { PATH: `${bin}:${box.env['PATH']}` })
+    assert.equal(r.code, 1, r.stdout)
+    assert.match(r.stderr, /не скачался/)
+    assert.deepEqual(r.stdout.match(/^  [1-5]\) .+$/gm), [
+      '  1) 0.0.7', '  2) 0.0.6', '  3) 0.0.5', '  4) 0.0.4', '  5) 0.0.3',
+    ])
+    assert.match(readFileSync(join(box.dir, 'download'), 'utf8'), /releases\/download\/v0\.0\.7\/pult-0\.0\.7\.tgz/)
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true })
+  }
+})
+
 describe('install.sh', () => {
   it('--no-service: ~/.pult по умолчанию, симлинк в ~/.local/bin, pult --version, doctor, подсказка про PATH', async () => {
     const box = makeBox()
@@ -222,9 +254,9 @@ describe('install.sh', () => {
       assert.match(r.stderr, /системный node v18\.19\.0 старше 22, а в пакете нет runtime\.env/)
       assert.match(r.stderr, /brew install node/)
       assert.deepEqual(readdirSync(box.home), [])
-      const noArgs = await sh(box, [])
+      const noArgs = await sh(box, ['--from='])
       assert.equal(noArgs.code, 1)
-      assert.match(noArgs.stderr, /нужен --from/)
+      assert.match(noArgs.stderr, /--from: нужен путь/)
       const missing = await sh(box, ['--from', join(box.dir, 'нет.tgz')])
       assert.equal(missing.code, 1)
       assert.match(missing.stderr, /нет файла/)

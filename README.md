@@ -216,17 +216,16 @@ macOS asks for microphone access. Temporary audio is removed after transcription
 
 ## Install
 
-### 1. The CLI and the daemon
-
-The installer is a plain POSIX `sh` script. Download it, read it, then run it:
+The installer lists the five most recent stable releases. Type a number, press Enter for the newest,
+or type `q` to exit. Without a terminal, the installer picks the newest release.
 
 ```sh
-curl -q --proto '=https' -fsSLO https://github.com/pawellazarew/pult/releases/latest/download/install.sh
+curl -q --proto '=https' -fsSLO https://raw.githubusercontent.com/pawellazarew/pult/main/install.sh
 less install.sh
-sh install.sh --from https://github.com/pawellazarew/pult/releases/latest/download/pult.tgz
+sh install.sh
 ```
 
-It installs into `~/.pult` (change with `--home`), links `~/.local/bin/pult` (`--bin-dir`), installs a user service
+It installs the CLI and daemon into `~/.pult` (change with `--home`), links `~/.local/bin/pult` (`--bin-dir`), installs a user service
 (launchd on macOS, `systemd --user` on Linux; skip it with `--no-service`) and runs `pult doctor --no-net`. It does not
 use sudo, does not install Node system-wide and does not edit your shell profile.
 
@@ -240,22 +239,13 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc     # bash: ~/.bashrc
 `total: ok 18 · warn 3 · fail 0`. A few `[warn]` lines are normal on a fresh install, e.g.
 `[warn] pultd daemon: Not responding (normal: daemon starts on demand)`. A line that needs action is followed by `fix:` and the exact command to run.
 
-### 2. The window (macOS, Apple Silicon)
+**The app on Apple Silicon.** The installer places `Pult.app` from the selected release in `/Applications`.
+If the folder is not writable, run `sh install.sh --app-dir ~/Applications`. Quit Pult (⌘Q) before replacing it.
+After installation, open it from Applications or run `pult ui`.
 
-Install the CLI first: `Pult.app` does not bundle Pult itself, it uses the copy in `~/.pult`. Then:
-
-```sh
-curl -q --proto '=https' -fsSLO https://github.com/pawellazarew/pult/releases/latest/download/Pult-arm64.zip
-ditto -x -k Pult-arm64.zip /Applications
-pult ui
-```
-
-Or download [`Pult-arm64.zip`](https://github.com/pawellazarew/pult/releases/latest/download/Pult-arm64.zip) in a
-browser, unzip it, move `Pult.app` to `/Applications` and run `pult ui` (or open the app from Launchpad).
-
-Since 0.3.16 the window has the same version number as Pult, and `Pult-arm64.zip` from the latest release always
-matches the latest Pult; after that, the window updates together with Pult (see [Updates](#updates)). If `pult ui` finds no `Pult.app` in `/Applications` or `~/Applications`, it exits with code 1 and
-prints how to build the window from source.
+To install just the CLI and daemon, pass a local tarball or a
+[link to pult.tgz](https://github.com/pawellazarew/pult/releases/latest/download/pult.tgz) with `--from`.
+On Linux, the menu requires Node.js 22 or newer. With `--from`, the installer can download Node.js itself.
 
 **If macOS refuses to open it.** `Pult.app` is ad-hoc signed and **not notarized** (there is no Apple Developer
 certificate behind it). A zip downloaded with `curl` usually opens without a prompt, because curl does not mark files as
@@ -544,7 +534,7 @@ pult update --app --rollback   # put the previous window back if the new one fai
   open window (a second copy of `Pult.app`, a development window) has to be closed first; Settings says which. If the
   window folder is not writable (for example, a non-admin user and `/Applications`), the bundle is not touched and
   Settings tells you how to replace the window by hand (download `Pult-arm64.zip` as in
-  [Install](#2-the-window-macos-apple-silicon)); the button still restarts the window so it shows the new interface.
+  [Install](#install)); the button still restarts the window so it shows the new interface.
 
 ## Network & privacy
 
