@@ -24,7 +24,7 @@ import { APPROVAL_LABEL, approvalBlocksBrowser, approvalHint, approvalLevels, pr
 import { folderFromDrop, hasFiles } from '../model/filePathsInput.js'
 import type { FilePathSource } from '../model/paths.js'
 import type { AgentProvider, ProviderCatalog } from '../model/types.js'
-import { Dictation } from './Dictation.js'
+import { Dictation, DictationPreview } from './Dictation.js'
 import { appendDictation } from '../model/speech.js'
 import { AttachmentStrip } from './AttachmentStrip.js'
 import { useAttachments } from './useAttachments.js'
@@ -216,6 +216,7 @@ export function DraftView(p: DraftViewProps): ReactElement {
   const general = d.scope === 'general'
   const textRef = useRef(d.text); textRef.current = d.text
   const [dictating, setDictating] = useState(false)
+  const [dictationPreview, setDictationPreview] = useState<readonly string[]>([])
   const [menu, setMenu] = useState<MenuKind | null>(p.initialMenu ?? null)
   const firstReset = useRef(p.menuReset)
   const box = useRef<HTMLTextAreaElement>(null)
@@ -604,6 +605,7 @@ export function DraftView(p: DraftViewProps): ReactElement {
                 readOnly={p.sending}
                 onChange={(e) => p.onText(e.target.value)} onKeyDown={onKey} onSelect={slash.onCaret} {...slash.aria}
                 onPaste={files.onPaste} onDragEnter={files.onDragEnter} onDragOver={files.onDragOver} onDragLeave={files.onDragLeave} onDrop={files.onDrop} />
+              <DictationPreview segments={dictationPreview} />
               <div className="draft-tb">
                 {files.enabled && <AttachButton disabled={p.sending || files.pending > 0} onFiles={files.addFiles} />}
                 <div className="dchips" data-testid="draft-chips" inert={p.sending}>
@@ -627,7 +629,7 @@ export function DraftView(p: DraftViewProps): ReactElement {
                   <button ref={refs.more} type="button" className="dchip icon-only" aria-haspopup="menu" aria-expanded={menu === 'more'}
                     data-testid="draft-chip-more" title={t('Ещё: ветка, браузер')} aria-label={t('Ещё: ветка, браузер')} onClick={() => toggle('more')}><Icon name="more" /></button>
                 </div>
-                <Dictation key={d.id} disabled={p.sending || p.obstructed} onBusy={setDictating} onText={(spoken) => { p.onText(appendDictation(textRef.current, spoken)); requestAnimationFrame(() => box.current?.focus()) }} />
+                <Dictation key={d.id} disabled={p.sending || p.obstructed} onBusy={setDictating} onPreview={setDictationPreview} onText={(spoken) => { p.onText(appendDictation(textRef.current, spoken)); requestAnimationFrame(() => box.current?.focus()) }} />
                 <button type="button" className="btn btn-primary draft-send" data-testid="draft-send" onClick={send}
                   disabled={p.sending || dictating || linkLocked || !hasText || blocked} aria-busy={p.sending || undefined} aria-label={p.sending ? t('Завожу…') : t('Отправить')} title={p.sending ? t('Завожу…') : t('Отправить')}>
                   {p.sending ? <Icon name="clock" /> : <svg className="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>}

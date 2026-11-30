@@ -216,6 +216,7 @@ export const componentsEn: Readonly<Record<string, string>> = {
   "Работа": "Work",
   "Разделы настроек": "Settings sections",
   "Распознаю…": "Transcribing…",
+  "Предпросмотр диктовки": "Dictation preview",
   "Речь не распознана. Попробуй ещё раз.": "Speech was not recognized. Try again.",
   "Русский": "Русский",
   "Скачать модель · 148 МБ": "Download model · 148 MB",

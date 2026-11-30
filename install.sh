@@ -1,11 +1,11 @@
 #!/bin/sh
 # install.sh — установщик Пульта (docs/08-PLAN-F1-M4.md §5). POSIX sh, без башизмов.
 #
-#   sh install.sh --from <pult-x.y.z.tgz | https://…/pult-x.y.z.tgz> [--home DIR] [--bin-dir DIR] [--no-service]
+#   sh install.sh [--app-dir DIR] [--no-service]
+#   sh install.sh --from <pult-x.y.z.tgz | URL> [--home DIR] [--bin-dir DIR] [--no-service]
 #
-# Последний релиз (M8c: install.sh и pult.tgz лежат в каждом релизе GitHub, pult.tgz — постоянное имя):
-#   curl -q --proto '=https' -fsSLO https://github.com/pawellazarew/pult/releases/latest/download/install.sh
-#   sh install.sh --from https://github.com/pawellazarew/pult/releases/latest/download/pult.tgz
+# Без --from: выбор из пяти релизов GitHub. На Apple Silicon устанавливает также Pult.app
+# из выбранного релиза в /Applications (или --app-dir). С --from ставит только CLI и демон.
 # Дальше версии приходят сами: `pult update` проверяет подписанный latest.json того же релиза.
 #
 # Что он делает — по шагам, чтобы его можно было прочитать до запуска:
@@ -21,8 +21,8 @@
 #      рантайм-зависимостей, он работает прямо из распаковки, и вся логика установки (версии, проба,
 #      откат) живёт в одном месте — в `pult update`, а не дублируется здесь;
 #   5. кладёт симлинк <bin-dir>/pult -> PULT_HOME/bin/pult (по умолчанию ~/.local/bin): лаунчер
-#      команды (service/pult) сам находит свой node Пульта, системный node команде не нужен. Это
-#      ЕДИНСТВЕННАЯ запись вне PULT_HOME (инвариант 8), и существующий НЕ-симлинк не трогается;
+#      команды (service/pult) сам находит свой node Пульта, системный node команде не нужен. Существующий НЕ-симлинк не трогается;
+#      При установке из меню на Apple Silicon заменяет Pult.app после проверки пакета.
 #   6. ставит службу (`pult daemon install`), если нет --no-service;
 #   7. показывает `pult doctor --no-net`.
 #
@@ -42,11 +42,15 @@ die()  { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
-Установка Пульта (pult + демон pultd).
+Установка Пульта.
 
+  sh install.sh [--app-dir DIR] [--home DIR] [--bin-dir DIR] [--no-service]
   sh install.sh --from <pult-x.y.z.tgz | URL> [--home DIR] [--bin-dir DIR] [--no-service]
 
-  --from       тарбол пакета: путь к файлу или https-адрес
+  Без --from: выбор из пяти последних стабильных релизов. Enter — самый свежий.
+
+  --app-dir    папка для Pult.app на Apple Silicon; по умолчанию /Applications
+  --from       установить только CLI и демон из файла или по https-адресу
   --home       куда ставить (PULT_HOME); по умолчанию $PULT_HOME или ~/.pult
   --bin-dir    куда положить симлинк pult; по умолчанию ~/.local/bin
   --no-service не ставить службу (демон будет подниматься по требованию)
@@ -57,14 +61,18 @@ EOF
 }
 
 FROM=''
+EXPLICIT_FROM=0
+APP_DIR=''
 HOME_DIR=''
 BIN_DIR=''
 SERVICE=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --from)       [ $# -ge 2 ] || die '--from: нужен путь или адрес тарбола'; FROM=$2; shift 2 ;;
-    --from=*)     FROM=${1#--from=}; shift ;;
+    --from)       [ $# -ge 2 ] || die '--from: нужен путь или адрес тарбола'; FROM=$2; EXPLICIT_FROM=1; shift 2 ;;
+    --from=*)     FROM=${1#--from=}; EXPLICIT_FROM=1; shift ;;
+    --app-dir)    [ $# -ge 2 ] && [ -n "$2" ] || die '--app-dir: нужен каталог'; APP_DIR=$2; shift 2 ;;
+    --app-dir=*)  APP_DIR=${1#--app-dir=}; [ -n "$APP_DIR" ] || die '--app-dir: нужен каталог'; shift ;;
     --home)       [ $# -ge 2 ] || die '--home: нужен каталог'; HOME_DIR=$2; shift 2 ;;
     --home=*)     HOME_DIR=${1#--home=}; shift ;;
     --bin-dir)    [ $# -ge 2 ] || die '--bin-dir: нужен каталог'; BIN_DIR=$2; shift 2 ;;
@@ -75,7 +83,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -n "$FROM" ] || { usage >&2; die 'нужен --from'; }
+if [ "$EXPLICIT_FROM" = 1 ]; then
+  [ -n "$FROM" ] || die '--from: нужен путь или адрес тарбола'
+  [ -z "$APP_DIR" ] || die '--app-dir применяется при установке из меню'
+fi
 
 # Абсолютный путь: симлинк в bin-dir и путь для `pult update` не должны зависеть от того,
 # из какой папки запустили установщик.
@@ -122,12 +133,151 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/pult-install.XXXXXX")
 # Недоразложенный node (`runtime/<имя>.partial-<pid>`) при обрыве убирается вместе с TMP;
 # не успел — его уберёт уборка `pult update` (src/update/runtime.ts → pruneRuntimes).
 WORK=''
+APP_STAGE=''
+APP_TARGET=''
 cleanup() {
+  if [ -n "$APP_STAGE" ]; then
+    if [ -e "$APP_STAGE/previous" ] && [ ! -e "$APP_TARGET" ]; then
+      mv -h "$APP_STAGE/previous" "$APP_TARGET" || {
+        printf 'Прежний Pult.app остался в %s/previous\n' "$APP_STAGE" >&2
+        APP_STAGE=''
+      }
+    fi
+    if [ -n "$APP_STAGE" ]; then rm -rf "${APP_STAGE:?}"; fi
+  fi
   rm -rf "${TMP:?}"
   if [ -n "$WORK" ]; then rm -rf "${WORK:?}"; fi
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
+
+# Оба способа чтения JSON используют один фильтр. На macOS он работает до установки Node.
+list_releases() {
+  cat > "$TMP/releases.js" <<'EOF'
+function releaseTags(json, withApp) {
+  return JSON.parse(json)
+    .filter(function (release) {
+      if (release.draft || release.prerelease || !/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(release.tag_name)) return false;
+      var assets = release.assets.map(function (asset) { return asset.name; });
+      var version = release.tag_name.slice(1);
+      return assets.indexOf('pult-' + version + '.tgz') !== -1
+        && (!withApp || assets.indexOf('Pult-' + version + '-arm64.zip') !== -1);
+    })
+    .sort(function (a, b) { return b.published_at.localeCompare(a.published_at); })
+    .slice(0, 5)
+    .map(function (release) { return release.tag_name; })
+    .join('\n');
+}
+
+function run(args) {
+  ObjC.import('Foundation');
+  var json = $.NSString.stringWithContentsOfFileEncodingError(args[0], $.NSUTF8StringEncoding, null);
+  return releaseTags(ObjC.unwrap(json), args[1] === '1');
+}
+
+if (typeof process !== 'undefined') {
+  var fs = require('node:fs');
+  console.log(releaseTags(fs.readFileSync(process.argv[2], 'utf8'), process.argv[3] === '1'));
+}
+EOF
+  if [ -n "$NODE" ]; then
+    NODE_OPTIONS='' "$NODE" "$TMP/releases.js" "$TMP/releases.json" "$WITH_APP"
+  elif [ "$(uname -s)" = Darwin ]; then
+    osascript -l JavaScript "$TMP/releases.js" "$TMP/releases.json" "$WITH_APP"
+  else
+    die 'для меню нужен Node.js >= 22; установка без системного Node: передай --from с адресом pult.tgz'
+  fi
+}
+
+choose_release() {
+  say 'Получаю список релизов Пульта…'
+  curl -q --proto '=https' --tlsv1.2 -fsSL --connect-timeout 20 --max-time 60 \
+    'https://api.github.com/repos/pawellazarew/pult/releases?per_page=100' -o "$TMP/releases.json" \
+    || die 'не удалось получить список релизов с GitHub; повтори позже или передай --from'
+  RELEASES=$(list_releases) || die 'не удалось прочитать список релизов'
+  # В RELEASES только теги vX.Y.Z, разделённые переводом строки.
+  set -- $RELEASES
+  [ "$#" -gt 0 ] || die 'не найдено подходящих релизов'
+  i=1
+  for tag do
+    say "  $i) ${tag#v}"
+    i=$((i + 1))
+  done
+  if [ -t 0 ]; then
+    read_release_choice "$@" <&0
+  elif [ -t 2 ] && ( : </dev/tty ) 2>/dev/null; then
+    read_release_choice "$@" </dev/tty
+  else
+    RELEASE_TAG=$1
+    say "Без терминала выбрана ${RELEASE_TAG#v}"
+  fi
+}
+
+read_release_choice() {
+  while :; do
+    printf 'Номер версии [1], q — выход: ' >&2
+    IFS= read -r choice || exit 0
+    case "${choice:-1}" in
+      q|Q) exit 0 ;;
+      [1-5])
+        choice=${choice:-1}
+        if [ "$choice" -le "$#" ]; then
+          shift "$((choice - 1))"
+          RELEASE_TAG=$1
+          return
+        fi
+        ;;
+    esac
+    say "Введи число от 1 до $#."
+  done
+}
+
+app_field() {
+  plutil -extract "$1" raw -o - "$2/Contents/Info.plist" 2>/dev/null
+}
+
+prepare_app() {
+  APP_TARGET="$APP_DIR/Pult.app"
+  mkdir -p "$APP_DIR" || die "не удалось создать $APP_DIR; укажи --app-dir ~/Applications"
+  if [ -L "$APP_TARGET" ] || { [ -e "$APP_TARGET" ] &&
+    [ "$(app_field CFBundleIdentifier "$APP_TARGET")" != io.github.pawellazarew.pult ]; }; then
+    die "в $APP_TARGET уже есть другой объект"
+  fi
+  if ps -axo comm= | grep -Fxq "$APP_TARGET/Contents/MacOS/Pult"; then
+    die 'закрой Пульт (⌘Q) и запусти установщик снова'
+  fi
+  stage="$APP_DIR/.Pult.app.install"
+  (umask 077 && mkdir "$stage") ||
+    die "не удалось создать $stage; проверь права (можно указать --app-dir ~/Applications) и другие установки"
+  APP_STAGE=$stage
+
+  say "скачиваю окно Пульта ${RELEASE_TAG#v} для $APP_TARGET"
+  set -- -sS
+  if [ -t 2 ]; then set -- --progress-bar; fi
+  curl -q --proto '=https' --tlsv1.2 -fL "$@" --connect-timeout 20 \
+    "$RELEASE_URL/Pult-${RELEASE_TAG#v}-arm64.zip" -o "$TMP/Pult.zip" || die 'не удалось скачать Pult.app'
+  ditto -x -k "$TMP/Pult.zip" "$APP_STAGE/extracted" || die 'не удалось распаковать Pult.app'
+  app="$APP_STAGE/extracted/Pult.app"
+  [ ! -L "$app" ] &&
+    [ "$(app_field CFBundleIdentifier "$app")" = io.github.pawellazarew.pult ] &&
+    [ "$(app_field CFBundleShortVersionString "$app")" = "${RELEASE_TAG#v}" ] &&
+    codesign --verify --deep --strict "$app" || die 'Pult.app не прошёл проверку версии или подписи'
+}
+
+WITH_APP=0
+if [ "$EXPLICIT_FROM" = 0 ]; then
+  if [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+    WITH_APP=1
+    APP_DIR=$(abs "${APP_DIR:-/Applications}")
+  elif [ -n "$APP_DIR" ]; then
+    die 'Pult.app доступен на macOS с Apple Silicon'
+  fi
+
+  choose_release
+  RELEASE_URL="https://github.com/pawellazarew/pult/releases/download/$RELEASE_TAG"
+  FROM="$RELEASE_URL/pult-${RELEASE_TAG#v}.tgz"
+  if [ "$WITH_APP" = 1 ]; then prepare_app; fi
+fi
 
 # Только https, и curl не пускается никуда, кроме https (`--proto '=https'` — ни сам адрес, ни
 # редирект на http://): тарбол дальше ИСПОЛНЯЕТСЯ (`node …/dist/cli/main.js update`), и раньше
@@ -303,12 +453,26 @@ if [ -z "$NODE" ]; then
   NODE=$OWN_NODE
 fi
 
+if [ "$EXPLICIT_FROM" = 0 ]; then
+  PACKAGE_VERSION=$(NODE_OPTIONS='' "$NODE" -p 'require(process.argv[1]).version' "$TMP/x/package/package.json") \
+    || die 'не удалось прочитать версию пакета'
+  [ "$PACKAGE_VERSION" = "${RELEASE_TAG#v}" ] || die "в пакете версия $PACKAGE_VERSION, ожидалась ${RELEASE_TAG#v}"
+fi
+
 # ---- 4. `pult update --from` из распаковки ------------------------------------
 say "ставлю в $PULT_HOME"
 if ! "$NODE" "$ENTRY" update --from "$TGZ"; then
   die "установка не удалась (текст выше). PULT_HOME: $PULT_HOME"
 fi
 [ -e "$PULT_HOME/current" ] || die "после установки нет $PULT_HOME/current"
+
+if [ -n "$APP_STAGE" ]; then
+  if [ -e "$APP_TARGET" ]; then
+    mv -h "$APP_TARGET" "$APP_STAGE/previous" || die "не удалось переместить $APP_TARGET"
+  fi
+  mv -h "$APP_STAGE/extracted/Pult.app" "$APP_TARGET" || die "не удалось установить $APP_TARGET"
+  say "Окно установлено в $APP_TARGET"
+fi
 
 # Указатель своего node пишет `pult update` (ensureRuntime). Но «уже стоит» до своего node не доходит:
 # повтор установки той же версии на машине без node оставил бы команду без него. Тогда — только если

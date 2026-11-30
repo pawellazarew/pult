@@ -27,7 +27,7 @@ import type { QueueItem } from '../model/types.js'
 import type { SlashListing } from '../model/slash.js'
 import type { ProviderUsage } from '../model/usage.js'
 import { formatClock, formatResetIn, limitHolds, limitWindowsView } from '../model/usage.js'
-import { Dictation } from './Dictation.js'
+import { Dictation, DictationPreview } from './Dictation.js'
 import { appendDictation } from '../model/speech.js'
 import { queueAttachmentEditNotice, useAttachments } from './useAttachments.js'
 import { AttachmentStrip } from './AttachmentStrip.js'
@@ -1188,6 +1188,7 @@ function Composer({ hidden = false, busy, needsYou, permFocused, link, disabled,
   }, [injected])
   const picker = useRef<HTMLInputElement>(null)
   const [dictating, setDictating] = useState(false)
+  const [dictationPreview, setDictationPreview] = useState<readonly string[]>([])
   const sendLock = useRef(false)
   const blocked = hidden || (busy && !queueable) || disabled || sending || link !== 'up' || attached.pending > 0 || attached.tooMany
   // С очередью — всегда `queue`: свободную сессию демон и так пустит сразу, а `busy` в окне мог устареть.
@@ -1267,10 +1268,11 @@ function Composer({ hidden = false, busy, needsYou, permFocused, link, disabled,
           onPaste={onPaste} onDragOver={onDragOver} onDragEnter={attached.onDragEnter} onDragLeave={attached.onDragLeave} onDrop={onDrop}
           placeholder={placeholderFor({ link, needsYou, busy, disabled, label, queueable })}
           data-testid="composer" aria-label={t("Реплика в сессию")} />
+        <DictationPreview segments={dictationPreview} />
         <div className="composer-toolbar">
           {footer}
           <div className="composer-actions">
-        <Dictation key={agentName} disabled={blocked} onBusy={setDictating} onText={(spoken) => {
+        <Dictation key={agentName} disabled={blocked} onBusy={setDictating} onPreview={setDictationPreview} onText={(spoken) => {
           setText((draft) => appendDictation(draft, spoken))
           requestAnimationFrame(() => ta.current?.focus())
         }} />
