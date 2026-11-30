@@ -41,7 +41,7 @@
 .attention-section.working h3 { color: var(--run); }
 .attention-sections .ag-list { margin: 0 7px; }
 .attention-sections { padding-bottom: 8px; border-bottom: 1px solid var(--hair); margin-bottom: 8px; }
-.sidebar-footer { display: flex; align-items: center; gap: 4px; flex: none; min-height: 54px; padding: 8px 12px; border-top: 1px solid var(--hair); position: relative; }
+.sidebar-footer { display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 2px 4px; flex: none; min-height: 54px; padding: 8px 12px; border-top: 1px solid var(--hair); position: relative; }
 .footer-icon, .chrome-icon { position: relative; display: inline-flex; justify-content: center; align-items: center; width: 30px; height: 30px; padding: 6px; border: 0; border-radius: 8px; background: transparent; color: var(--mut); cursor: pointer; flex: none; }
 .footer-icon:hover, .chrome-icon:hover, .footer-icon[aria-pressed="true"], .chrome-icon[aria-pressed="true"] { color: var(--ink); background: var(--sunk); }
 .footer-badge { position: absolute; right: 0; top: -2px; min-width: 13px; height: 13px; padding-inline: 3px; border-radius: 999px; background: var(--wait); color: var(--ground); font: 600 9px/13px var(--body); }
@@ -136,7 +136,7 @@
 .rail-groups { display: flex; align-items: center; flex-direction: column; width: 100%; flex: 1; gap: 8px; overflow: auto; }
 .rail-group { background: var(--sunk); }.rail-group:hover,.rail-new:hover { color: var(--ink); border-color: var(--line); }.rail-group[aria-current="true"] { border-color: var(--accent-edge); color: var(--ink); }
 .rail-wait { position: absolute; top: 1px; right: 1px; }
-.app[data-interface-mode="focus"] .sidebar-footer { flex-direction: column; padding-inline: 6px; gap: 8px; }
+.app[data-interface-mode="focus"] .sidebar-footer { flex-direction: column; flex-wrap: nowrap; padding-inline: 6px; gap: 8px; }
 .app[data-interface-mode="focus"] .sidebar-footer > .grow { display: none; }
 .app[data-interface-mode="focus"] .sidebar-footer .health-popover { left: 64px; bottom: 0; width: min(390px,calc(100vw - 80px)); }
 .navigation-scrim { display: none; }

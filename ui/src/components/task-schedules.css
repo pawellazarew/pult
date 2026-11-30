@@ -1,0 +1,24 @@
+.schedule-body { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+.schedule-body > * { max-width: 48rem; margin-inline: auto; }
+.schedule-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.schedule-toolbar > .mut { margin-inline-start: auto; }
+.schedule-form, .schedule-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 14px; }
+.schedule-form { margin-block: 14px; }
+.schedule-form h3, .schedule-card h3 { margin: 0; overflow-wrap: anywhere; }
+.schedule-form fieldset { display: grid; gap: 10px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.schedule-form .field { min-width: 0; margin: 0; }
+.schedule-form p { margin: 0; }
+.schedule-form textarea { resize: vertical; }
+.schedule-pair { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+.schedule-form .schedule-days { display: flex; flex-wrap: wrap; }
+.schedule-check { display: inline-flex; align-items: center; gap: 5px; }
+.schedule-check input { width: auto; margin: 0; }
+.schedule-path, .schedule-history p { overflow-wrap: anywhere; }
+.schedule-list { display: grid; gap: 10px; padding: 0; list-style: none; }
+.schedule-card p { margin: 4px 0 8px; }
+.schedule-card .schedule-toolbar + .schedule-toolbar { margin-block-start: 10px; }
+.schedule-history { margin-top: 10px; }
+.schedule-history summary { cursor: pointer; }
+.schedule-history ol { margin: 8px 0 0; padding: 0; list-style: none; }
+.schedule-history li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding-block: 4px; }
+.schedule-history p { flex-basis: 100%; }
