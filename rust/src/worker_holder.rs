@@ -259,11 +259,13 @@ fn zombie_members(bytes: &[u8], leader: i32) -> Result<std::collections::BTreeSe
 }
 
 #[cfg(target_os = "macos")]
-async fn process_snapshot(deadline: tokio::time::Instant) -> Result<Vec<u8>> {
+async fn process_snapshot(leader: i32, deadline: tokio::time::Instant) -> Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
     const MAX_SNAPSHOT: u64 = 2 * 1024 * 1024;
+    // Darwin ps uses the kernel's process-group query for one -g selector.
+    // Include members without a terminal, including the unreaped leader.
     let mut child = tokio::process::Command::new("/bin/ps")
-        .args(["-axo", "pid=,pgid=,stat="])
+        .args(["-xg", &leader.to_string(), "-o", "pid=,pgid=,stat="])
         .env_clear()
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
@@ -331,7 +333,9 @@ async fn confirm_zombie_group(
         )
         .await;
     }
-    confirm_zombie_group_with_snapshot(group.id.as_raw(), deadline, process_snapshot).await
+    let leader = group.id.as_raw();
+    confirm_zombie_group_with_snapshot(leader, deadline, |until| process_snapshot(leader, until))
+        .await
 }
 
 #[cfg(target_os = "macos")]
@@ -623,6 +627,30 @@ mod waitability_tests {
     }
 
     #[tokio::test]
+    async fn process_snapshot_includes_only_the_requested_group() {
+        let (mut group, input) = gated_child();
+        let (mut neighbor, other_input) = gated_child();
+        let pgid = group.id.as_raw();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let snapshot = process_snapshot(pgid, deadline).await;
+        release(&input);
+        release(&other_input);
+        reap(&mut group);
+        reap(&mut neighbor);
+
+        let snapshot = String::from_utf8(snapshot.unwrap()).unwrap();
+        let mut members = snapshot.lines().map(|line| {
+            let mut fields = line.split_whitespace();
+            (
+                fields.next().unwrap().parse::<i32>().unwrap(),
+                fields.next().unwrap().parse::<i32>().unwrap(),
+            )
+        });
+        assert_eq!(members.next(), Some((pgid, pgid)));
+        assert_eq!(members.next(), None);
+    }
+
+    #[tokio::test]
     async fn second_snapshot_failure_never_authorizes_partial_zombie_proof() {
         let (mut group, input) = gated_child();
         release(&input);
@@ -632,14 +660,15 @@ mod waitability_tests {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         let mut snapshots = 0;
-        let result = confirm_zombie_group_with_snapshot(group.id.as_raw(), deadline, |until| {
+        let leader = group.id.as_raw();
+        let result = confirm_zombie_group_with_snapshot(leader, deadline, |until| {
             snapshots += 1;
             let second = snapshots == 2;
             async move {
                 if second {
                     anyhow::bail!("synthetic second snapshot failure");
                 }
-                process_snapshot(until).await
+                process_snapshot(leader, until).await
             }
         })
         .await;
