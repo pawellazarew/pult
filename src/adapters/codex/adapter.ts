@@ -58,7 +58,7 @@ import type { CodexReload } from '../../perm/rulesText.js'
 import type {
   AdapterDeps, ApprovalMode, PermissionDecision, PermissionOffers, PermissionScope, ProviderAdapter, SessionSpec, StartedSession, TurnOutcome, TurnSettings, TurnStarted,
 } from '../types.js'
-import { createAppServerClient } from './client.js'
+import { AppServerError, createAppServerClient } from './client.js'
 import type { AppServerClient, JsonRpcId } from './client.js'
 import { CODEX_BACKGROUND_SILENCE_MS, createCodexBackground } from './background.js'
 import type { CodexBackground } from './background.js'
@@ -1528,6 +1528,19 @@ export function createCodexAdapter(opts: CodexAdapterOptions): ProviderAdapter {
 
   // --- демультиплексор -------------------------------------------------------
 
+  const emitThreadStarted = (l: Live, threadId: string, reason?: 'active_writer_fork'): void => {
+    emit({
+      sessionId: l.spec.name,
+      provider: 'codex',
+      kind: 'session.started',
+      data: {
+        providerSessionId: threadId, model: l.spec.model ?? null, cwd: l.spec.cwd,
+        sandbox: l.threadPolicy?.sandbox ?? codexThreadPolicy(l.spec.approval, l.spec.broker).sandbox,
+        ...(reason ? { reason } : {}),
+      },
+    })
+  }
+
   const applySignal = (l: Live, sig: CodexSignal, own: boolean): void => {
     const ctx = l.turn
     if (ctx?.retryTimer && own) return
@@ -1549,12 +1562,7 @@ export function createCodexAdapter(opts: CodexAdapterOptions): ProviderAdapter {
         if (!l.confirmed && l.threadId) {
           l.confirmed = true
           // Только ТЕПЕРЬ тред возобновляем, и только теперь его id имеет смысл в реестре.
-          emit({
-            sessionId: l.spec.name,
-            provider: 'codex',
-            kind: 'session.started',
-            data: { providerSessionId: l.threadId, model: l.spec.model ?? null, cwd: l.spec.cwd, sandbox: l.threadPolicy?.sandbox ?? codexThreadPolicy(l.spec.approval, l.spec.broker).sandbox },
-          })
+          emitThreadStarted(l, l.threadId)
           // До Ф2 О1 `session.started` в свёртке сбрасывал статус в `idle`, а ход в это время ИДЁТ.
           // Свёртка теперь держит working сама; явное подтверждение оставлено — журнал, прочитанный
           // старым клиентом со старой свёрткой, тоже не лжёт посреди хода.
@@ -1809,9 +1817,32 @@ export function createCodexAdapter(opts: CodexAdapterOptions): ProviderAdapter {
 
   const attachThread = async (l: Live, c: AppServerClient, common: Record<string, unknown>, mcpKey: string, policy: { sandbox: string; approvalPolicy: string }): Promise<void> => {
     if (l.threadId && l.confirmed) {
+      const originalId = l.threadId
+      const params = { threadId: originalId, excludeTurns: true, ...common }
+      let resumed: Record<string, unknown> | undefined
+      let forkId: string | null = null
       try {
-        const resumed = await c.request('thread/resume', { threadId: l.threadId, excludeTurns: true, ...common }, controlMs)
-        // Модель треда — для `context.updated`: поле `model` в ответе обязательное (схема 0.158).
+        resumed = await c.request('thread/resume', params, controlMs)
+      } catch (e) {
+        const message = (e as Error).message
+        if (e instanceof AppServerError && e.rpc.code === -32600 && message === `thread ${originalId} already has an active writer`) {
+          // Codex сохраняет копию на диск сразу. Исходный тред может оставаться открыт в другом процессе.
+          resumed = await c.request('thread/fork', params, controlMs)
+          forkId = str(obj(resumed['thread'])?.['id'])
+          if (!forkId || forkId === originalId) throw new Error('thread/fork не вернул id копии разговора')
+          if (live.get(l.spec.name) !== l || l.closing) return
+          if (threadOwner.get(originalId)?.name === l.spec.name) threadOwner.delete(originalId)
+          l.threadId = forkId
+        } else {
+          if (!NO_ROLLOUT_RE.test(message)) throw e
+          // Разговора на диске нет — возобновлять нечего. Реплика ещё не ушла.
+          logger.warn('тред codex не найден — начинаем новый', { session: l.spec.name, threadId: originalId })
+          threadOwner.delete(originalId)
+          l.threadId = null
+          l.confirmed = false
+        }
+      }
+      if (resumed) {
         l.mapper.setModel(str(resumed['model']))
         l.attached = true
         l.mcpKey = mcpKey
@@ -1819,18 +1850,14 @@ export function createCodexAdapter(opts: CodexAdapterOptions): ProviderAdapter {
         l.threadReport = threadReportOf(resumed)
         l.threadFresh = true
         rememberSandbox(l, resumed['sandbox'])
-        threadOwner.set(l.threadId, { name: l.spec.name })
-        logger.info('тред codex возобновлён', { session: l.spec.name, threadId: l.threadId })
+        threadOwner.set(forkId ?? originalId, { name: l.spec.name })
+        if (forkId) {
+          emitThreadStarted(l, forkId, 'active_writer_fork')
+          logger.info('создана копия занятого треда codex', { session: l.spec.name, originalId, threadId: forkId })
+        } else {
+          logger.info('тред codex возобновлён', { session: l.spec.name, threadId: originalId })
+        }
         return
-      } catch (e) {
-        const message = (e as Error).message
-        if (!NO_ROLLOUT_RE.test(message)) throw e
-        // Разговора на диске нет — возобновлять нечего. Заводим новый тред ПРЯМО СЕЙЧАС:
-        // реплика ещё не ушла, токены не потрачены, человеку это чинить незачем.
-        logger.warn('тред codex не найден — начинаем новый', { session: l.spec.name, threadId: l.threadId })
-        threadOwner.delete(l.threadId)
-        l.threadId = null
-        l.confirmed = false
       }
     }
     if (l.threadId && !l.confirmed) {
@@ -2277,9 +2304,7 @@ export function createCodexAdapter(opts: CodexAdapterOptions): ProviderAdapter {
         },
         threadId,
         attached: false,
-        // Реестр хранит `providerSessionId` только подтверждённый (его пишет менеджер по
-        // `session.started`, а его — первый `turn/started`). Значит записанный тред точно
-        // пережил хотя бы один ход и возобновляем.
+        // Менеджер хранит id треда, который Codex уже сохранил на диск: после первого хода или fork.
         confirmed: threadId !== null,
         mapper: createCodexMapper({
           sessionId: name,

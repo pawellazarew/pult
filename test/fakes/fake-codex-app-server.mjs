@@ -202,7 +202,9 @@ async function onRequest(id, method, params) {
     case 'thread/fork': {
       const source = (cfg.externalThreads ?? []).find((t) => t.id === params.threadId)
       if (!source) { replyErr(id, -32600, 'thread not found'); return }
-      replyOk(id, { thread: { ...source, id: FORK_ID } })
+      if (cfg.forkFails) { replyErr(id, -32600, 'thread/fork rejected'); return }
+      threads.set(FORK_ID, { cwd: params.cwd, subscribed: true, turn: null })
+      replyOk(id, { thread: { ...source, id: FORK_ID }, model: params.model ?? 'gpt-6-astra' })
       return
     }
     case 'initialize': {
@@ -238,6 +240,10 @@ async function onRequest(id, method, params) {
       return
     }
     case 'thread/resume': {
+      if (params.threadId === cfg.activeWriterThread) {
+        replyErr(id, -32600, `thread ${params.threadId} already has an active writer`)
+        return
+      }
       // Чужие треды и копии от `thread/fork` у настоящего сервера лежат на диске (rollout), и их
       // возобновляет ЛЮБОЙ процесс app-server — измерено лидом 06.10.2026: копия, сделанная
       // одним процессом, возобновилась другим. Фальшивка держит треды в памяти, поэтому такие id

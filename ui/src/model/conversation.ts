@@ -596,6 +596,14 @@ export function applyConversation(conv: Conversation, ev: PultEvent): Conversati
       })
     }
 
+    case 'session.started':
+      if (d['reason'] !== 'active_writer_fork') return { ...conv, lastId: ev.id }
+      return push(conv, ev, {
+        ...base, type: 'notice', tone: 'info',
+        title: tr('Пульт продолжил чат в копии истории'),
+        text: tr('Исходный чат открыт в другом процессе Codex. Новые сообщения сохраняются в этой копии.'),
+      })
+
     case 'session.configured': {
       // M8f: модель, усилие или режим сменили — тихая строка «… — со следующего хода» (и о браузере, если он выключен
       // или возвращён режимом).

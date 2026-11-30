@@ -46,6 +46,8 @@ export const modelsEn: Readonly<Record<string, string>> = {
   "Лимит {0} исчерпан{1}": "{0} limit reached{1}",
   "Ход без браузера": "Turn without browser access",
   "Браузер — после перезапуска демона": "Browser available after daemon restart",
+  "Пульт продолжил чат в копии истории": "Pult continued this chat in a copy",
+  "Исходный чат открыт в другом процессе Codex. Новые сообщения сохраняются в этой копии.": "Another Codex process has the original chat open. New messages are saved in this copy.",
   "Похоже, завис": "May be stuck",
   "{0} — останови его «Стоп» или подожди": "{0} — press Stop or wait",
   "ход молчит {0} мин": "no activity for {0} min",

@@ -644,10 +644,8 @@ export function createManager(opts: ManagerOptions): SessionManager {
         }
       }
     }
-    // Единственное место, где в реестр попадает providerSessionId. `session.started` — это
-    // `system/init` от самого CLI, то есть доказательство, что разговор на диске есть и его
-    // можно возобновлять после рестарта демона. Запись редкая (раз на сессию), на бюджет
-    // fsync-ов не влияет.
+    // `session.started` подтверждает, что провайдер записал историю и её можно возобновить.
+    // Codex также публикует событие сразу после сохранения копии занятого треда.
     if (ev.kind === 'session.started') {
       const id = (ev.data as { providerSessionId?: unknown }).providerSessionId
       const rec = registry.get(ev.sessionId)

@@ -721,6 +721,49 @@ describe('адаптер codex: страж сети, лимиты, самоле�
 })
 
 describe('адаптер codex: resume и незнакомые сессии', () => {
+  for (const forkFails of [false, true]) {
+    it(forkFails ? 'занятый тред: ошибка копирования сохраняет исходный id' : 'занятый тред: копия сохраняется до отправки реплики', async () => {
+      const originalId = '01a2132f-0c18-7d12-834e-c77880e74dfb'
+      const r = rig({ fake: {
+        activeWriterThread: originalId, externalThreads: [{ id: originalId }], forkFails,
+      } })
+      try {
+        const record = {
+          name: 'w', provider: 'codex', cwd: r.cwd, mode: 'turn', approval: 'read-only',
+          providerSessionId: originalId, createdAt: '2026-09-21T10:00:00.000Z', lastStatus: 'cold', lastEventId: 0,
+        } as const
+        await r.adapter.resume('w', record)
+        const result = await (await r.adapter.send('w', 'продолжи')).done
+        assert.equal(result.ok, !forkFails, result.message)
+        assert.ok(!r.methods().includes('thread/start'), 'исходную историю нельзя заменять пустым тредом')
+        const fork = r.client().find((entry) => entry.msg.method === 'thread/fork')?.msg.params
+        assert.equal(fork?.['threadId'], originalId)
+        assert.equal(fork?.['sandbox'], 'read-only')
+        assert.equal(fork?.['cwd'], r.cwd)
+        const started = r.drafts.find((event) => event.kind === 'session.started')
+        if (forkFails) {
+          assert.equal(started, undefined)
+          assert.ok(!r.methods().includes('turn/start'))
+          assert.match(result.message ?? '', /thread\/fork rejected/)
+          return
+        }
+        const forkId = started?.data?.['providerSessionId']
+        assert.equal(typeof forkId, 'string')
+        assert.notEqual(forkId, originalId)
+        assert.equal(started?.data?.['reason'], 'active_writer_fork')
+        assert.ok(!statuses(r).includes('failed'))
+        assert.deepEqual(r.client().filter((entry) => entry.msg.method === 'turn/start')
+          .map((entry) => entry.msg.params?.['threadId']), [forkId])
+        await r.adapter.close('w')
+        await r.adapter.resume('w', { ...record, providerSessionId: String(forkId) })
+        assert.equal((await (await r.adapter.send('w', 'следующая реплика')).done).ok, true)
+        assert.deepEqual(r.client().filter((entry) => entry.msg.method === 'thread/resume')
+          .map((entry) => entry.msg.params?.['threadId']), [originalId, forkId])
+        assert.equal(r.methods().filter((method) => method === 'thread/fork').length, 1)
+      } finally { await r.adapter.shutdown(); r.remove() }
+    })
+  }
+
   it('resume идемпотентен, ничего не спавнит и переживает рестарт демона', async () => {
     const r = rig()
     try {
