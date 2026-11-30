@@ -1,10 +1,10 @@
 name: rust-core
 on:
   pull_request:
-    paths: ['rust/**', 'protocol/**', 'scripts/generate-rpc-catalog.mjs', 'src/core/methodCatalog.ts', '.github/workflows/rust-core.yml']
+    paths: ['rust/**', 'package.json', 'protocol/**', 'scripts/generate-rpc-catalog.mjs', 'src/core/methodCatalog.ts', '.github/workflows/rust-core.yml']
   push:
     branches: [main]
-    paths: ['rust/**', 'protocol/**', 'scripts/generate-rpc-catalog.mjs', 'src/core/methodCatalog.ts', '.github/workflows/rust-core.yml']
+    paths: ['rust/**', 'package.json', 'protocol/**', 'scripts/generate-rpc-catalog.mjs', 'src/core/methodCatalog.ts', '.github/workflows/rust-core.yml']
 permissions:
   contents: read
 jobs:
