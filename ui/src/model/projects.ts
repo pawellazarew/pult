@@ -36,9 +36,23 @@ export function projectName(path: string): string {
  * место: закреплённые в порядке добавления, затем неявные по имени. Порядок сессий внутри — как
  * пришёл (`sortAgents`: ждущие тебя первыми).
  */
-export function groupByProject(projects: readonly string[], sessions: readonly AgentView[]): ProjectGroup[] {
-  const pinned = [...new Set(projects)]
-  const byDepth = [...pinned].sort((a, b) => b.length - a.length)
+export interface PinnedProject {
+  path: string
+  canonicalPath?: string
+}
+
+export function groupByProject(projects: readonly (string | PinnedProject)[], sessions: readonly AgentView[]): ProjectGroup[] {
+  const roots = new Map<string, string>()
+  for (const project of projects) {
+    const path = typeof project === 'string' ? project : project.path
+    if (!roots.has(path)) roots.set(path, typeof project === 'string' ? path : project.canonicalPath ?? path)
+  }
+  const pinned = [...roots.keys()]
+  const byDepth = Array.from(roots.keys(), (path) => ({ path, root: path, canonical: false }))
+  for (const [path, canonicalPath] of roots) {
+    if (path !== canonicalPath) byDepth.push({ path, root: canonicalPath, canonical: true })
+  }
+  byDepth.sort((a, b) => b.root.length - a.root.length || Number(a.canonical) - Number(b.canonical))
   const groups = new Map<string, ProjectGroup>()
   for (const p of pinned) groups.set(p, { path: p, name: projectName(p), pinned: true, sessions: [], waiting: 0, unread: 0 })
   const loose: ProjectGroup[] = []
@@ -54,7 +68,7 @@ export function groupByProject(projects: readonly string[], sessions: readonly A
       continue
     }
     const anchor = s.repo ?? s.cwd
-    const root = byDepth.find((p) => under(anchor, p))
+    const root = byDepth.find(({ root }) => under(anchor, root))?.path
     let g = root ? groups.get(root) : groups.get(anchor)
     if (!g) {
       g = { path: anchor, name: projectName(anchor), pinned: false, sessions: [], waiting: 0, unread: 0 }

@@ -706,6 +706,20 @@ describe('проекты: дерево сессий', () => {
     assert.deepEqual(g.map((x) => [x.name, x.pinned, x.sessions.map((s) => s.name)]),
       [['Me', true, ['b']], ['pult', true, ['a', 'c']], ['Medium', false, ['d']]])
   })
+  it('keeps the pinned folder spelling when a Rust session uses the canonical path', () => {
+    const groups = groupByProject([
+      { path: '/var/project', canonicalPath: '/private/var/project' },
+      { path: '/var/project/pkg', canonicalPath: '/private/var/project/pkg' },
+    ], [
+      ses('a', '/private/var/project'),
+      ses('b', '/private/var/project/pkg'),
+      ses('c', '/var/project/pkg'),
+    ])
+    assert.deepEqual(groups.map((g) => [g.path, g.sessions.map((s) => s.name)]), [
+      ['/var/project', ['a']],
+      ['/var/project/pkg', ['b', 'c']],
+    ])
+  })
   it('архивные сессии — не в проектах (у них своя секция)', () => {
     const g = groupByProject(['/srv/w'], [ses('a', '/srv/w'), ses('b', '/srv/w', { archived: true }), ses('c', '/srv/loose', { archived: true })])
     assert.deepEqual(g.map((x) => [x.name, x.sessions.map((s) => s.name)]), [['w', ['a']]])

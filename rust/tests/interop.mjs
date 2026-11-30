@@ -240,18 +240,22 @@ try {
     }
   })
   await check('project management interoperates with the Node store and archives only valid sessions', async () => {
+    // A previous test deliberately left an old token after rejecting a live socket.
+    rmSync(paths.token, { force: true })
     daemon = launch()
     await ready()
     client = await connectClient(paths)
     const folder = realpathSync(scratch)
     const project = join(folder, 'project')
     const other = join(folder, 'other')
+    const alias = join(folder, 'alias')
     const file = join(home, 'projects.json')
     mkdirSync(project)
     mkdirSync(other)
-    const original = createProjectStore(file).add(project)
-    assert.deepEqual(await client.request('project.list'), { projects: [original] })
-    assert.deepEqual(await client.request('project.add', { path: project + '/.' }), original)
+    symlinkSync(project, alias)
+    const original = createProjectStore(file).add(alias)
+    assert.deepEqual(await client.request('project.list'), { projects: [{ ...original, canonicalPath: project }] })
+    assert.deepEqual(await client.request('project.add', { path: alias + '/.' }), original)
     const second = await client.request('project.add', { path: other + '/..' + '/other' })
     assert.deepEqual(createProjectStore(file).list(), [original, second])
     assert.equal(statSync(file).mode & 0o777, 0o600)
@@ -260,19 +264,19 @@ try {
     await client.request('agent.start', { kind: 'codex', name: 'outside', cwd: other, approval: 'ask' })
     const sessions = async () => (await client.request('agent.list')).sessions
     await assert.rejects(
-      client.request('project.remove', { path: project, sessions: ['inside', 'outside'] }),
+      client.request('project.remove', { path: alias, sessions: ['inside', 'outside'] }),
       (error) => error.code === 'invalid_params',
     )
     assert.ok((await sessions()).every((session) => !session.archived))
     assert.deepEqual(createProjectStore(file).list(), [original, second])
 
-    assert.deepEqual(await client.request('project.remove', { path: project, sessions: ['inside', 'inside'] }),
+    assert.deepEqual(await client.request('project.remove', { path: alias, sessions: ['inside', 'inside'] }),
       { removed: true, archived: ['inside'] })
     assert.equal((await sessions()).find((session) => session.name === 'inside').archived, true)
     assert.ok(!(await sessions()).find((session) => session.name === 'outside').archived)
     assert.deepEqual(createProjectStore(file).list(), [second])
     assert.ok(statSync(project).isDirectory())
-    assert.deepEqual(await client.request('project.remove', { path: project }), { removed: false })
+    assert.deepEqual(await client.request('project.remove', { path: alias }), { removed: false })
 
     writeFileSync(file, 'invalid JSON')
     await assert.rejects(client.request('project.add', { path: project }), (error) => error.code === 'internal')

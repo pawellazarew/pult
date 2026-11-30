@@ -1,5 +1,5 @@
 //! Pinned folders in the shared Node/Rust projects.json format.
-use crate::{State, session_api::ApiError, session_live::Status};
+use crate::{State, host_paths::lexical_absolute, session_api::ApiError, session_live::Status};
 use anyhow::{Context, Result, ensure};
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use std::{
     collections::HashSet,
     fs::{self, File},
     io::Write,
-    path::{Component, Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -97,21 +97,6 @@ fn save(home: &Path, before: Option<&[u8]>, projects: Vec<Project>) -> Result<()
     Ok(())
 }
 
-// Match Node's lexical path resolution, retaining the spelling of symlinks.
-fn resolve_absolute(path: &Path) -> PathBuf {
-    let mut result = PathBuf::from("/");
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                result.pop();
-            }
-            Component::Normal(part) => result.push(part),
-            _ => {}
-        }
-    }
-    result
-}
-
 fn error(code: &'static str, message: impl Into<String>) -> ApiError {
     ApiError {
         code,
@@ -134,6 +119,7 @@ fn archive(state: &State, path: &Path, names: &[String]) -> Result<Vec<String>, 
     if names.is_empty() {
         return Ok(Vec::new());
     }
+    let canonical = fs::canonicalize(path).ok();
     let store = state.store.lock().map_err(storage)?;
     let mut registry = state.registry.lock().map_err(storage)?;
     let mut guards = Vec::new();
@@ -153,7 +139,9 @@ fn archive(state: &State, path: &Path, names: &[String]) -> Result<Vec<String>, 
             .and_then(|tree| tree["repo"].as_str().map(str::to_owned))
             .or_else(|| record.scalar("cwd"))
             .ok_or_else(|| storage("invalid session folder"))?;
-        if !resolve_absolute(Path::new(&cwd)).starts_with(path) {
+        let cwd = lexical_absolute(Path::new(&cwd));
+        let under_canonical_root = canonical.as_ref().is_some_and(|root| cwd.starts_with(root));
+        if !cwd.starts_with(path) && !under_canonical_root {
             return Err(invalid(format!(
                 "session {name} is outside the project folder"
             )));
@@ -223,7 +211,20 @@ pub(crate) async fn execute(
         let before = read(&state.home).map_err(storage)?;
         let mut items = projects(before.as_deref()).map_err(storage)?;
         if method == "project.list" {
-            return Ok(json!({ "projects": items }));
+            let projects: Vec<_> = items
+                .into_iter()
+                .map(|project| {
+                    let canonical = fs::canonicalize(&project.path).ok();
+                    let mut public = json!(project);
+                    if let Some(canonical) = canonical.as_deref().and_then(Path::to_str)
+                        && canonical != project.path
+                    {
+                        public["canonicalPath"] = json!(canonical);
+                    }
+                    public
+                })
+                .collect();
+            return Ok(json!({ "projects": projects }));
         }
 
         let path = params["path"].as_str().unwrap_or_default();
@@ -234,7 +235,7 @@ pub(crate) async fn execute(
         if !absolute {
             return Err(invalid("an absolute project folder is required"));
         }
-        let path = resolve_absolute(Path::new(path));
+        let path = lexical_absolute(Path::new(path));
         if method == "project.add" {
             let info = fs::metadata(&path)
                 .map_err(|_| error("not_found", "project folder does not exist"))?;

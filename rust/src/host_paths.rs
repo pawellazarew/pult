@@ -14,7 +14,7 @@ fn absolute(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn lexical_absolute(path: &Path) -> PathBuf {
+pub(crate) fn lexical_absolute(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {

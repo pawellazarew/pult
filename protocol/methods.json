@@ -3840,6 +3840,9 @@
                 },
                 "addedAt": {
                   "type": "string"
+                },
+                "canonicalPath": {
+                  "type": "string"
                 }
               },
               "required": [

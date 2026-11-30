@@ -102,6 +102,7 @@ import { applyPhaseFrame, EMPTY_PHASES, LIVE_CURSOR_BASE } from './model/phase.j
 import type { PhaseMap } from './model/phase.js'
 import type { SessionContext } from './model/context.js'
 import { closeTab, groupByProject, openTab, projectName, pruneTabs } from './model/projects.js'
+import type { PinnedProject } from './model/projects.js'
 import { plural } from './lib/ru.js'
 
 declare global {
@@ -186,7 +187,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   // Вкладки открытых сессий (порядок — порядок открытия) и свёрнутые проекты: переживают перезапуск окна.
   const [tabs, setTabs] = useState<string[]>(() => { const t = store.list('pult.tabs'); const s = store.get('pult.selected'); return s ? openTab(t, s) : t })
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(store.list('pult.collapsed')))
-  const [projects, setProjects] = useState<string[]>([])
+  const [projects, setProjects] = useState<PinnedProject[]>([])
   const [loaded, setLoaded] = useState(false)
   const [sidebarHidden, setSidebarHidden] = useState(() => store.get('pult.sidebarHidden') === '1')
   useEffect(() => { store.set('pult.sidebarHidden', sidebarHidden ? '1' : '0') }, [sidebarHidden])
@@ -343,8 +344,8 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   // Старая оболочка `project.*` не пропускает — дерево тогда строится из одних папок сессий.
   const refreshProjects = useCallback(async (): Promise<void> => {
     try {
-      const r = (await bridge.call('project.list')) as { projects: Array<{ path: string }> }
-      setProjects(r.projects.map((p) => p.path))
+      const r = (await bridge.call('project.list')) as { projects: PinnedProject[] }
+      setProjects(r.projects)
     } catch { /* нет метода или связи — неявные проекты всё равно видны */ }
   }, [bridge])
 

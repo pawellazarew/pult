@@ -3843,6 +3843,9 @@ export const RPC_CATALOG = {
                 },
                 "addedAt": {
                   "type": "string"
+                },
+                "canonicalPath": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -4484,7 +4487,7 @@ export interface RustFoundationResults {
   "memory.search": { "memories": Array<{ "id": string; "scope": "project" | "global"; "projectId"?: string; "name": string; "summary": string; "pinned": boolean; "version": number; "createdAt": string; "updatedAt": string; "deleted": boolean; "author": string; "reason": string; "sourceSession"?: string }>; "hasMore": boolean }
   "memory.update": { "id": string; "scope": "project" | "global"; "projectId"?: string; "name": string; "summary": string; "details": string; "pinned": boolean; "version": number; "createdAt": string; "updatedAt": string; "deleted": boolean; "author": "owner" | "claude" | "codex" | "zcode"; "reason": string; "sourceSession"?: string; "sourceEventId"?: number; "sourceTurnId"?: string; "sourceCreatedAt"?: string }
   "project.add": { "path": string; "addedAt": string; [key: string]: unknown }
-  "project.list": { "projects": Array<{ "path": string; "addedAt": string; [key: string]: unknown }>; [key: string]: unknown }
+  "project.list": { "projects": Array<{ "path": string; "addedAt": string; "canonicalPath"?: string; [key: string]: unknown }>; [key: string]: unknown }
   "project.remove": { "removed": boolean; "archived"?: Array<string>; [key: string]: unknown }
   "protocol.catalog": { "catalogVersion": 1; "protocolVersion": 1; "methods": Array<{ "name": string; "node": "implemented" | "reserved" | "extension"; "rust": "implemented" | "partial" | "unported"; "access": "owner" | "ask" | "owner-or-runtime" | "owner-shell" | "owner-or-memory" | "owner-or-turn-memory"; "testOnly": boolean; "description": string; "paramsSchema": { [key: string]: unknown } | null; "resultSchema": { [key: string]: unknown } | null }> }
   "usage.get": { "usage": Array<{ "session": string; "provider": string; "totalCostUsd": number | null; "inputTokens": number | null; "outputTokens": number | null; "cacheReadTokens": number | null; "turns": number; "rateLimit": { [key: string]: unknown } | null }> }
