@@ -15,8 +15,8 @@ const PROVIDERS = { codex: 'Codex', claude: 'Claude Code', zcode: 'ZCode' } as c
 const DAYS = [1, 2, 3, 4, 5, 6, 0]
 const TIMES = ['once', 'daily', 'weekly'] as const
 const STATUS: Record<ScheduleRun['status'], string> = {
-  starting: 'Запускается', started: 'Запущена', missed: 'Пропущена',
-  failed: 'Ошибка запуска', interrupted: 'Запуск прерван',
+  starting: t('Запускается'), started: t('Запущена'), missed: t('Пропущена'),
+  failed: t('Ошибка запуска'), interrupted: t('Запуск прерван'),
 }
 
 type Draft = Omit<ScheduleInput, 'timing'> & {
@@ -150,7 +150,7 @@ export function TaskSchedules(p: {
       {!!loadError && <p role="status" className="t-fail">{loadError}</p>}
       {!!error && <p role="alert" className="t-fail">{error}</p>}
       {draft && <form className="schedule-form" onSubmit={save}>
-        <h3>{t(draft.id ? 'Редактирование задачи' : 'Новая задача')}</h3>
+        <h3>{draft.id ? t('Редактирование задачи') : t('Новая задача')}</h3>
         <fieldset disabled={!enabled}>
           <label className="field"><span className="lbl">{t('Название')}</span><input ref={titleInput} required maxLength={60} value={draft.title} onChange={e => patch({ title: e.target.value })} /></label>
           <label className="field"><span className="lbl">{t('Задача')}</span><textarea required rows={4} value={draft.prompt} onChange={e => patch({ prompt: e.target.value })} /></label>
@@ -197,7 +197,7 @@ export function TaskSchedules(p: {
           <p>{!task.enabled ? t('На паузе') : task.nextAt === null ? t('Ближайших запусков нет') : t`Следующий запуск ${dateText(task.nextAt)}`}</p>
           <div className="schedule-toolbar">
             <button type="button" className="btn" disabled={!enabled} onClick={() => void send('schedule.run', { id: task.id })}>{t('Запустить сейчас')}</button>
-            <button type="button" className="btn" disabled={!enabled} onClick={() => void send('schedule.enable', { id: task.id, enabled: !task.enabled })}>{t(task.enabled ? 'Приостановить' : 'Возобновить')}</button>
+            <button type="button" className="btn" disabled={!enabled} onClick={() => void send('schedule.enable', { id: task.id, enabled: !task.enabled })}>{task.enabled ? t('Приостановить') : t('Возобновить')}</button>
             <button type="button" className="btn" disabled={!enabled || !!draft} onClick={() => edit(task)}>{t('Редактировать')}</button>
             <button type="button" className="btn" disabled={!enabled || !!draft} onClick={() => setRemove(task.id)}>{t('Удалить')}</button>
           </div>
@@ -210,7 +210,7 @@ export function TaskSchedules(p: {
             <summary>{t('История запусков')}{task.runs[0]?.status === 'failed' && <span className="t-fail"> · {t('Ошибка запуска')}</span>}</summary>
             <ol>{task.runs.map(run => <li key={run.id}>
               <time dateTime={new Date(run.at).toISOString()}>{dateText(run.at)}</time>
-              <span className={run.status === 'failed' ? 't-fail' : 'mut'}>{t(STATUS[run.status])}{run.manual ? ` · ${t('Вручную')}` : ''}</span>
+              <span className={run.status === 'failed' ? 't-fail' : 'mut'}>{STATUS[run.status]}{run.manual ? ` · ${t('Вручную')}` : ''}</span>
               {run.session && <button type="button" className="link-btn" onClick={() => { if (run.session) p.onOpenChat(run.session) }}>{t('Открыть чат')}</button>}
               {run.error && <p className="t-fail">{run.error}</p>}
             </li>)}</ol>
