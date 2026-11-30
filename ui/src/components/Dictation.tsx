@@ -37,6 +37,7 @@ export function Dictation({ disabled, onText, onBusy, onPreview, settingsOnly = 
   const [activeMic, setActiveMic] = useState('')
   const run = useRef(0)
   const active = useRef<Recording | null>(null)
+  const openingMic = useRef<MediaStream | null>(null)
   const state = useRef(phase); state.current = phase
   const live = useRef({ disabled, prefs, onText, onBusy, onPreview }); live.current = { disabled, prefs, onText, onBusy, onPreview }
   const update = (next: Phase): void => { state.current = next; setPhase(next); live.current.onBusy(next !== 'idle') }
@@ -49,8 +50,14 @@ export function Dictation({ disabled, onText, onBusy, onPreview, settingsOnly = 
     }
     recording.stream = null
   }
+  const releaseOpeningMic = (stream: MediaStream | null): void => {
+    if (!stream || openingMic.current !== stream) return
+    openingMic.current = null
+    stream.getTracks().forEach((track) => track.stop())
+  }
   const cancel = (): void => {
     ++run.current
+    releaseOpeningMic(openingMic.current)
     const recording = active.current
     active.current = null
     if (recording) {
@@ -109,6 +116,7 @@ export function Dictation({ disabled, onText, onBusy, onPreview, settingsOnly = 
       if (chosen === null) throw new Error(t('Нет подходящего микрофона. Подключи другой или измени список «Не использовать».'))
       stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: chosen }, channelCount: 1, echoCancellation: true }, video: false })
       if (run.current !== id) { stream.getTracks().forEach((t) => t.stop()); return }
+      openingMic.current = stream
       setActiveMic(stream.getAudioTracks()[0]?.label ?? t('Микрофон'))
       const segments = new SpeechSegments()
       const preview: string[] = []
@@ -137,9 +145,9 @@ export function Dictation({ disabled, onText, onBusy, onPreview, settingsOnly = 
       })
       if (run.current !== id) {
         capture.close()
-        stream.getTracks().forEach((t) => t.stop())
         return
       }
+      openingMic.current = null
       for (const track of stream.getTracks()) track.onended = () => { if (run.current === id) { cancel(); setNotice(t('Микрофон отключён. Запись отменена.')) } }
       const began = Date.now()
       const timer = window.setInterval(() => {
@@ -159,7 +167,7 @@ export function Dictation({ disabled, onText, onBusy, onPreview, settingsOnly = 
       }
       update('recording')
     } catch (e) {
-      stream?.getTracks().forEach((t) => t.stop())
+      releaseOpeningMic(stream)
       if (run.current === id) { cancel(); setNotice(errorText(e)) }
     }
   }

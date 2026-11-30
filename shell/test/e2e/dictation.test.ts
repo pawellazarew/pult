@@ -24,9 +24,10 @@ describe('dictation: browser capture and draft lifecycle', () => {
       const base = document.createElement('base');
       base.href = 'app://pult/';
       document.head.append(base);
-      let delayed = false, resolveText;
+      let delayed = false, resolveText, resolveWorklet;
       window.testSpeech = { stopped: 0, requests: 0, cancel: 0, ready: true, delay: () => delayed = true, finish: () => { delayed = false; resolveText?.('голосом') },
-        audio: (frames, level) => { for (let i = 0; i < frames; i++) port.onmessage({ data: new Float32Array(320).fill(level) }) } };
+        audio: (frames, level) => { for (let i = 0; i < frames; i++) port.onmessage({ data: new Float32Array(320).fill(level) }) },
+        delayWorklet: false, workletPending: false, loadWorklet: () => resolveWorklet?.() };
       window.pult = { speech: {
         status: async () => ({ runtime: true, ready: window.testSpeech.ready, downloading: false, received: 0, total: 148000000 }),
         prepare: async () => {}, install: async () => { window.testSpeech.ready = true },
@@ -47,7 +48,13 @@ describe('dictation: browser capture and draft lifecycle', () => {
         disconnect() {}
       };
       window.AudioContext = class {
-        audioWorklet = { addModule: async () => {} };
+        audioWorklet = { addModule: async () => {
+          if (window.testSpeech.delayWorklet) {
+            window.testSpeech.workletPending = true;
+            await new Promise(resolve => resolveWorklet = resolve);
+            window.testSpeech.workletPending = false;
+          }
+        } };
         createMediaStreamSource() { return { connect() {}, disconnect() {} } }
         resume = async () => {};
         close = async () => {};
@@ -115,6 +122,24 @@ describe('dictation: browser capture and draft lifecycle', () => {
     await page.evaluate(() => (window as any).testSpeech.finish())
     assert.equal(await page.getByTestId('draft').inputValue(), 'Допечатал голосом')
     assert.ok(await waitFor(() => page.getByTestId('send').isEnabled()))
+  })
+  it('releases the microphone if Escape arrives while capture is loading', async () => {
+    const stopped = await page.evaluate(() => {
+      const speech = (window as any).testSpeech
+      speech.delayWorklet = true
+      return speech.stopped
+    })
+    await page.getByTestId('dictation-toggle').click()
+    assert.ok(await waitFor(() => page.evaluate(() => (window as any).testSpeech.workletPending)))
+    await page.keyboard.press('Escape')
+    assert.ok(await waitFor(() => page.getByTestId('send').isEnabled()))
+    assert.equal(await page.evaluate(() => (window as any).testSpeech.stopped), stopped + 2)
+    await page.evaluate(() => {
+      const speech = (window as any).testSpeech
+      speech.delayWorklet = false
+      speech.loadWorklet()
+    })
+    assert.ok(await waitFor(() => page.getByRole('button', { name: 'Диктовать сообщение' }).isEnabled()))
   })
   it('loads the shipped worklet under the app CSP and flushes real Chromium PCM', async () => {
     const result = await h.win.evaluate(async () => {
