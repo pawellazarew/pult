@@ -63,7 +63,7 @@ describe('RPC catalog generation and source drift', () => {
     const catalog = JSON.parse(readFileSync(catalogSource, 'utf8')) as Catalog
     const implemented = catalog.methods.filter((method) => method.rust === 'implemented').map((method) => method.name)
     const partial = catalog.methods.filter((method) => method.rust === 'partial')
-    assert.equal(implemented.length, 36)
+    assert.equal(implemented.length, 41)
     assert.equal(catalog.methods.length, 107)
     assert.equal(catalog.methods.filter((method) => method.node === 'implemented').length, 90)
     assert.deepEqual(partial.map((method) => method.name), ['agent.list', 'agent.prompt', 'agent.queue.move', 'agent.queue.remove', 'agent.queue.resume', 'agent.queue.send', 'agent.start', 'agent.stop', 'agent.wait', 'perm.list', 'perm.request', 'perm.resolve'])

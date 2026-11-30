@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import net from 'node:net'
 const { connectClient } = await import('../../dist/cli/client.js')
 const { layout } = await import('../../dist/core/paths.js')
+const { createScheduleService } = await import('../../dist/schedules/service.js')
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const binary = resolve(process.argv[2])
 const temp = mkdtempSync('/tmp/r3-session-')
@@ -28,6 +29,28 @@ const identity = file => {
 const env = { ...process.env, HOME: account, PULT_TEST: '1', PULT_CODEX_BIN: selectedProvider, PULT_CURL_BIN: join(root, 'rust/tests/fixtures/curl_loc_fi.sh'), OPENAI_API_KEY: 'fixture-only' }
 for (const key of ['PULT_MEMORY_KEY', 'PULT_HOLDER_BIN']) delete env[key]
 const paths = layout(home)
+const scheduleFile = join(home, 'schedules.json')
+const nodeFolder = () => {
+  const path = realpathSync(project), stat = statSync(path, { bigint: true })
+  return { path, dev: String(stat.dev), ino: String(stat.ino) }
+}
+const nodeSchedule = () => createScheduleService({
+  file: scheduleFile,
+  authorize() { return { folder: nodeFolder() } },
+  async launch() { throw new Error('test must not dispatch from Node') },
+  sessionFor(_id, name) { return name },
+  onError(error) { throw error },
+})
+const scheduleOptions = {
+  title: 'Node schedule fixture', prompt: 'from schedule', cwd: project,
+  provider: 'codex', approval: 'ask',
+  timing: { kind: 'once', at: Date.now() + 60 * 60_000 },
+}
+nodeSchedule().put(scheduleOptions)
+const storedSchedules = JSON.parse(readFileSync(scheduleFile, 'utf8'))
+storedSchedules[0].timing.at = storedSchedules[0].nextAt = Date.now() - 1500
+storedSchedules[0].runs = [{ id: '39bc26dd-2441-4149-b0a2-91d8cc78b69b', at: Date.now() - 24 * 60 * 60_000, manual: true, status: 'starting' }]
+writeFileSync(scheduleFile, JSON.stringify(storedSchedules) + '\n')
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 let client
 let child, exited, stderr
@@ -334,6 +357,52 @@ try {
     } finally { writeFileSync(join(native, 'release-probe'), ''); raw.close() }
     client = await connectClient(paths, { timeoutMs: 3000 })
     assert.equal((await client.request('daemon.status')).nativeRuntime.hosts, 0)
+  })
+  await check('Node schedules recover and Rust handles manual and timed agent starts', async () => {
+    const list = async () => (await client.request('schedule.list')).schedules
+    const [existing] = await list()
+    assert.equal(existing.title, scheduleOptions.title)
+    assert.equal(existing.nextAt, null)
+    assert.deepEqual(existing.runs.map(run => run.status), ['missed', 'interrupted'])
+    assert.ok(!('folder' in existing) && !('consentRev' in existing))
+    await client.request('schedule.enable', { id: existing.id, enabled: false })
+    await client.request('schedule.run', { id: existing.id })
+    const [after] = await list()
+    const manual = after.runs[0]
+    assert.equal(manual.status, 'started', manual.error)
+    assert.equal(manual.manual, true)
+    assert.equal(after.enabled, false)
+    assert.match(manual.session, /^chat-/)
+    await until(() => journal().some(row => row.sessionId === manual.session && row.kind === 'message.user' && row.data.text === 'from schedule'), 'scheduled manual turn did not reach provider acceptance')
+    assert.equal(nodeSchedule().list()[0].runs[0].session, manual.session)
+
+    await client.request('schedule.put', { ...scheduleOptions, title: 'Timed Rust fixture', prompt: 'from timer', timing: { kind: 'once', at: Date.now() + 1500 } })
+    const created = (await list()).find(task => task.title === 'Timed Rust fixture')
+    let timed
+    await until(async () => {
+      timed = (await list()).find(task => task.id === created.id).runs[0]
+      return timed && timed.status !== 'starting'
+    }, 'timer did not start a session')
+    assert.equal(timed.status, 'started', timed.error)
+    assert.equal(timed.manual, false)
+    assert.notEqual(timed.session, manual.session)
+    await until(() => journal().some(row => row.sessionId === timed.session && row.kind === 'message.user' && row.data.text === 'from timer'), 'timed turn did not reach provider acceptance')
+    await client.request('schedule.remove', { id: created.id })
+    assert.deepEqual(nodeSchedule().list().map(task => task.id), [existing.id])
+
+    const changed = join(temp, 'changed-folder')
+    mkdirSync(changed)
+    await client.request('schedule.put', { ...scheduleOptions, title: 'Folder identity fixture', cwd: changed })
+    const obsolete = (await list()).find(task => task.title === 'Folder identity fixture')
+    renameSync(changed, changed + '-previous')
+    mkdirSync(changed)
+    const sessions = (await client.request('agent.list')).sessions.length
+    await client.request('schedule.run', { id: obsolete.id })
+    const refused = (await list()).find(task => task.id === obsolete.id).runs[0]
+    assert.equal(refused.status, 'failed')
+    assert.match(refused.error, /folder/)
+    assert.equal(refused.session, undefined)
+    assert.equal((await client.request('agent.list')).sessions.length, sessions)
   })
 } finally {
   if (client) { try { await client.request('daemon.stop', {}, { timeoutMs: 3000 }) } catch {} client.close() }

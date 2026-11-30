@@ -786,6 +786,7 @@ pub(crate) mod tests {
             host_jobs: Arc::default(),
             session_commands: Arc::default(),
             projects: Mutex::new(()),
+            schedules: Mutex::new(None),
             session_waits: Default::default(),
             native_runtime: OnceLock::new(),
             native_installation: OnceLock::new(),
