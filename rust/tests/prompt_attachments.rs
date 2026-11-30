@@ -141,24 +141,66 @@ fn maximum_count_is_twenty_and_per_file_limit_is_twenty_five_mib() {
     );
 }
 #[test]
-fn node_only_large_file_references_fail_closed_until_rust_support_is_qualified() {
+fn large_file_references_are_external_stat_only_attachments() {
     let home = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
-    let original = outside.path().join("original.mov");
-    fs::File::create(&original)
-        .unwrap()
-        .set_len(27_282_841)
-        .unwrap();
-    for bytes in [1_u64, 27_282_841] {
-        let reference = json!({"path": original, "name":"original.mov", "bytes":bytes,
-            "mime":"video/quicktime", "kind":"file-reference"});
-        assert_eq!(
-            validate_owned_prompt_attachments(home.path(), "alpha", Some(&json!([reference]))),
-            Err(AttachmentError::InvalidMetadata)
-        );
-    }
-    assert_eq!(fs::metadata(original).unwrap().len(), 27_282_841);
+    let original = outside.path().join("original.png");
+    let bytes = MAX_PROMPT_ATTACHMENT_BYTES + 1;
+    let file = fs::File::create(&original).unwrap();
+    file.set_len(bytes).unwrap();
+    let reference = json!({"path": original, "name":"original.png", "bytes":bytes,
+        "mime":"image/png", "kind":"file-reference"});
+    let refs = checked(home.path(), &json!([reference]));
+    assert_eq!(refs[0].value(), reference);
+    assert!(!is_native_prompt_image(&refs[0]));
+    let scope = PromptAttachmentScope {
+        home: home.path(),
+        session_id: "alpha",
+    };
+    let input = codex_prompt_input(&scope, "", &refs).unwrap();
+    assert_eq!(input.len(), 1);
+    assert_eq!(input[0]["type"], "text");
+    assert!(
+        input[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(original.to_str().unwrap())
+    );
     assert!(!home.path().join("attachments").exists());
+
+    let mut invalid = reference.clone();
+    invalid["bytes"] = json!(MAX_PROMPT_ATTACHMENT_BYTES);
+    assert_eq!(
+        validate_owned_prompt_attachments(home.path(), "alpha", Some(&json!([invalid]))),
+        Err(AttachmentError::InvalidMetadata)
+    );
+    let alias = outside.path().join("linked.png");
+    symlink(&original, &alias).unwrap();
+    let mut link = reference.clone();
+    link["path"] = json!(alias);
+    assert_eq!(
+        validate_owned_prompt_attachments(home.path(), "alpha", Some(&json!([link]))),
+        Err(AttachmentError::Unavailable)
+    );
+
+    let cache = home.path().join("attachments");
+    fs::create_dir(&cache).unwrap();
+    let cached = cache.join("cached.png");
+    fs::File::create(&cached).unwrap().set_len(bytes).unwrap();
+    let cache_alias = outside.path().join("cache-alias");
+    symlink(cache, &cache_alias).unwrap();
+    let mut invalid = reference.clone();
+    invalid["path"] = json!(cache_alias.join("cached.png"));
+    assert_eq!(
+        validate_owned_prompt_attachments(home.path(), "alpha", Some(&json!([invalid]))),
+        Err(AttachmentError::Unavailable)
+    );
+
+    file.set_len(bytes + 1).unwrap();
+    assert_eq!(
+        validate_owned_prompt_attachments(home.path(), "alpha", Some(&json!([reference]))),
+        Err(AttachmentError::Unavailable)
+    );
 }
 #[test]
 fn metadata_limits_count_utf16_and_use_javascript_whitespace() {

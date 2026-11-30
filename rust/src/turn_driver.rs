@@ -1,7 +1,5 @@
 //! Owned asynchronous execution. Host authorization and real adapters are separate.
-use crate::prompt_attachments::{
-    AttachmentKind, MAX_PROMPT_ATTACHMENT_BYTES, MAX_PROMPT_ATTACHMENTS, PromptAttachment,
-};
+use crate::prompt_attachments::{AttachmentKind, MAX_PROMPT_ATTACHMENTS, PromptAttachment};
 use crate::turn_completion::{
     CompletedAnswer, CompletionReadError, CompletionRef, CompletionUnavailable, Latest,
     WorkerCompletion,
@@ -1111,7 +1109,7 @@ fn input_draft(
             || a.name.encode_utf16().count() > 512
             || a.mime.is_empty()
             || a.mime.encode_utf16().count() > 128
-            || a.bytes > MAX_PROMPT_ATTACHMENT_BYTES
+            || !a.kind.valid_bytes(a.bytes)
             || (a.kind == AttachmentKind::Directory
                 && (a.bytes != 0 || a.mime != "inode/directory"))
         {

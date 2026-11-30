@@ -486,7 +486,14 @@ fn attachments(raw: Option<&RawValue>) -> Result<Option<Vec<Raw>>> {
         let path = fields.get("path").and_then(units);
         let name = fields.get("name").and_then(units);
         let mime = fields.get("mime").and_then(units);
-        let bytes = fields.get("bytes").and_then(safe);
+        use crate::prompt_attachments::AttachmentKind;
+        let kind = fields
+            .get("kind")
+            .and_then(scalar)
+            .and_then(|kind| AttachmentKind::from_wire(&kind));
+        let bytes = fields.get("bytes").and_then(safe).filter(|bytes| {
+            *bytes >= 0.0 && kind.is_some_and(|kind| kind.valid_bytes(*bytes as u64))
+        });
         if !path
             .as_ref()
             .is_some_and(|s| s.first() == Some(&47) && s.len() <= 16384)
@@ -496,8 +503,7 @@ fn attachments(raw: Option<&RawValue>) -> Result<Option<Vec<Raw>>> {
             || !mime
                 .as_ref()
                 .is_some_and(|s| !s.is_empty() && s.len() <= 128)
-            || !bytes.is_some_and(|n| (0.0..=26_214_400.0).contains(&n))
-            || !(eq(fields.get("kind"), "file") || eq(fields.get("kind"), "directory"))
+            || bytes.is_none()
         {
             return Ok(None);
         }

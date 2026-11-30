@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -219,6 +219,34 @@ try {
     const attachment = sessions().find((r) => r.name === 'attachments')
     assert.equal(attachment.queue.length, 1)
     assert.equal(attachment.queue[0].at, epoch)
+  })
+  await check('Node queued file references survive Rust edits, cold restart and return to Node', async () => {
+    const p = await prepare()
+    const original = join(scratch, 'large-original.mov')
+    const bytes = 25 * 1024 * 1024 + 1
+    writeFileSync(original, '')
+    truncateSync(original, bytes)
+    const reference = { path: original, name: 'large-original.mov', bytes, mime: 'video/quicktime', kind: 'file-reference' }
+    const queued = { id: 'large', text: 'Look at this file', at: epoch, attachments: [reference] }
+    const second = { id: 'next', text: 'Later', at: epoch }
+    assert.equal(createRegistry(p).create(record('large-file', { queue: [queued, second], queuePaused: true })), true)
+    const journal = readFileSync(p.journal, 'utf8')
+    let live = await start(p)
+    const load = () => sessions(p).find((row) => row.name === 'large-file')
+    assert.deepEqual(load().queue, [queued, second])
+    assert.equal(load().queuePaused, true)
+    assert.equal(readFileSync(p.journal, 'utf8'), journal)
+    await live.client.request('agent.queue.move', { name: 'large-file', id: 'large', text: 'Edited' })
+    await live.client.request('agent.queue.move', { name: 'large-file', id: 'large', to: 1 })
+    await stop(live.client, live.daemon)
+    assert.equal(statSync(original).size, bytes)
+    rmSync(original)
+    live = await start(p)
+    const expected = [second, { ...queued, text: 'Edited' }]
+    assert.deepEqual(load().queue, expected)
+    assert.equal(load().queuePaused, true)
+    await stop(live.client, live.daemon)
+    assert.deepEqual(createRegistry(p).get('large-file').queue, expected)
   })
   await check('rename preserves full queue storage but returns the same 200-codepoint preview as Node', async () => {
     const long = '🌊'.repeat(240) + lonely
