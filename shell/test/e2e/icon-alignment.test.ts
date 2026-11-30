@@ -47,9 +47,22 @@ describe('icon-only controls stay visually centered', () => {
     }
   }
 
-  const checkComposer = async (): Promise<void> => {
+  const setLayout = async (viewport: number, min: number, max: number): Promise<void> => {
+    await h.win.setViewportSize({ width: viewport, height: 812 })
+    const width = await h.win.locator('.composer .box').evaluate(box => {
+      const css = getComputedStyle(box)
+      return box.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
+    })
+    assert.ok(width > min && width <= max, `unexpected composer width ${width} at viewport ${viewport}`)
+  }
+
+  const checkComposer = async (layoutMode: 'wide' | 'medium' | 'compact'): Promise<void> => {
     for (const selector of COMPOSER_ICONS) await centered(selector)
     for (const id of ['send', 'steer']) {
+      if (layoutMode === 'compact' || (layoutMode === 'medium' && id === 'steer')) {
+        await centered(`[data-testid="${id}"]`)
+        continue
+      }
       const layout = await h.win.getByTestId(id).evaluate(button => {
         const icon = button.querySelector('svg')!.getBoundingClientRect()
         const label = document.createRange()
@@ -65,12 +78,13 @@ describe('icon-only controls stay visually centered', () => {
   }
 
   it('centers composer, chrome, footer and dialog buttons while retaining text-button spacing', async () => {
-    await checkComposer()
+    await setLayout(1728, 840, Infinity)
+    await checkComposer('wide')
     await centered('.workspace-actions .chrome-icon')
     await centered('.sidebar-footer .footer-icon:has(svg)')
     await h.shot('composer-icons-desktop')
     await h.scheme('dark')
-    await checkComposer()
+    await checkComposer('wide')
     await h.shot('composer-icons-dark')
     await h.win.getByTestId('open-maintenance').click()
     await h.win.getByTestId('maintenance-panel').waitFor()
@@ -85,15 +99,14 @@ describe('icon-only controls stay visually centered', () => {
     await h.win.getByTestId('maintenance-panel').getByRole('button', { name: 'Закрыть', exact: true }).click()
   })
 
-  it('keeps icons and labels aligned and composer controls reachable at a phone width', async () => {
-    await h.app.evaluate(({ BrowserWindow }) => {
-      const window = BrowserWindow.getAllWindows()[0]!
-      window.setMinimumSize(240, 320)
-      window.setContentSize(390, 812)
-    })
-    assert.ok(await waitFor(async () => h.win.evaluate(() => innerWidth === 390)))
-    await h.win.evaluate(async () => { await document.fonts.ready })
-    await checkComposer()
+  it('centers the steer icon and retains the queue label at intermediate widths', async () => {
+    await setLayout(1080, 620, 840)
+    await checkComposer('medium')
+  })
+
+  it('keeps composer controls centered and reachable at a phone width', async () => {
+    await setLayout(390, 0, 620)
+    await checkComposer('compact')
     for (const selector of [...COMPOSER_ICONS, '[data-testid="send"]', '[data-testid="steer"]']) {
       const rect = await h.win.locator(selector).boundingBox()
       assert.ok(rect && rect.x >= 0 && rect.x + rect.width <= 391, `${selector} left the viewport`)
