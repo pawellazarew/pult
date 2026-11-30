@@ -195,8 +195,10 @@ navigation between sections. Speech language and microphone preferences save imm
 The sidebar has one project/chat list without a duplicate Recents area.
 
 Click the microphone to start and finish dictation, or hold `Ctrl+Shift+Space` in the Pult window.
-Escape, switching chats or leaving the window cancels the recording. Text is appended to your draft
-and never sent automatically. Recordings are limited to two minutes.
+A preview appears under the message field as you speak, after pauses or about every five seconds
+of continuous speech. Finish dictation to append the text, including the last phrase, to the draft.
+Escape, switching chats or leaving the window discards the current dictation. You send the message
+yourself. Recordings are limited to two minutes.
 
 Download Whisper base (148 MB) once from Settings → Dictation. Recognition then runs locally,
 without an API key or internet. Select Russian, English or automatic language detection, a preferred

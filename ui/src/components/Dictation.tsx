@@ -4,10 +4,18 @@ import type { ReactElement } from 'react'
 import type { SpeechStatus } from '../../../shell/src/contract.js'
 import { errorText } from '../bridge.js'
 import { chooseMicrophone, pcmWav } from '../model/speech.js'
+import { speechCapture } from '../model/speechCapture.js'
+import { SpeechSegments } from '../model/speechSegments.js'
 import { Icon } from './common.js'
 import './dictation.css'
 
 type Phase = 'idle' | 'starting' | 'recording' | 'transcribing'
+type Recording = {
+  stream: MediaStream | null
+  capture: Awaited<ReturnType<typeof speechCapture>>
+  timer: number
+  save(): Promise<void>
+}
 type Preferences = { microphone: string; never: string; language: 'ru' | 'en' | 'auto' }
 const defaults: Preferences = { microphone: '', never: 'AirPods', language: 'ru' }
 function preferences(): Preferences {
@@ -17,7 +25,7 @@ function preferences(): Preferences {
   } catch { return defaults }
 }
 
-export function Dictation({ disabled, onText, onBusy, settingsOnly = false }: { settingsOnly?: boolean; disabled: boolean; onText(text: string): void; onBusy(busy: boolean): void }): ReactElement | null {
+export function Dictation({ disabled, onText, onBusy, onPreview, settingsOnly = false }: { settingsOnly?: boolean; disabled: boolean; onText(text: string): void; onBusy(busy: boolean): void; onPreview?(segments: readonly string[]): void }): ReactElement | null {
   const api = typeof window === 'undefined' ? undefined : window.pult?.speech
   const [phase, setPhase] = useState<Phase>('idle')
   const [settings, setSettings] = useState(settingsOnly)
@@ -28,30 +36,50 @@ export function Dictation({ disabled, onText, onBusy, settingsOnly = false }: { 
   const [seconds, setSeconds] = useState(0)
   const [activeMic, setActiveMic] = useState('')
   const run = useRef(0)
-  const active = useRef<{ recorder: MediaRecorder; stream: MediaStream; timer: number; chunks: Blob[] } | null>(null)
+  const active = useRef<Recording | null>(null)
   const state = useRef(phase); state.current = phase
-  const live = useRef({ disabled, prefs, onText, onBusy }); live.current = { disabled, prefs, onText, onBusy }
+  const live = useRef({ disabled, prefs, onText, onBusy, onPreview }); live.current = { disabled, prefs, onText, onBusy, onPreview }
   const update = (next: Phase): void => { state.current = next; setPhase(next); live.current.onBusy(next !== 'idle') }
   const refresh = async (): Promise<void> => { if (api) setStatus(await api.status()) }
-  const stopTracks = (): void => {
-    const a = active.current
-    if (!a) return
-    clearInterval(a.timer)
-    for (const track of a.stream.getTracks()) { track.onended = null; track.stop() }
-    if (a.recorder.state !== 'inactive') a.recorder.stop()
-    active.current = null
+  const releaseMic = (recording: Recording): void => {
+    clearInterval(recording.timer)
+    for (const track of recording.stream?.getTracks() ?? []) {
+      track.onended = null
+      track.stop()
+    }
+    recording.stream = null
   }
   const cancel = (): void => {
     ++run.current
-    stopTracks()
-    void api?.cancel().catch(() => {})
+    const recording = active.current
+    active.current = null
+    if (recording) {
+      releaseMic(recording)
+      recording.capture.close()
+      void api?.cancel().catch(() => {})
+    }
+    live.current.onPreview?.([])
     update('idle')
   }
   const stop = (): void => {
     if (state.current === 'starting') { cancel(); return }
-    if (state.current !== 'recording') return
+    const recording = active.current
+    if (state.current !== 'recording' || !recording) return
     update('transcribing')
-    stopTracks()
+    const flushed = recording.capture.finish()
+    releaseMic(recording)
+    void flushed.then(async () => {
+      if (active.current !== recording) return
+      await recording.save()
+    }).catch((e: unknown) => {
+      if (active.current === recording) setNotice(errorText(e))
+    }).finally(() => {
+      if (active.current !== recording) return
+      active.current = null
+      recording.capture.close()
+      live.current.onPreview?.([])
+      update('idle')
+    })
   }
   const listDevices = async (): Promise<MediaDeviceInfo[]> => {
     const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput')
@@ -82,28 +110,35 @@ export function Dictation({ disabled, onText, onBusy, settingsOnly = false }: { 
       stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: chosen }, channelCount: 1, echoCancellation: true }, video: false })
       if (run.current !== id) { stream.getTracks().forEach((t) => t.stop()); return }
       setActiveMic(stream.getAudioTracks()[0]?.label ?? t('Микрофон'))
-      const chunks: Blob[] = []
-      const recorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' })
-      recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
-      recorder.onerror = () => { if (run.current === id) { cancel(); setNotice(t('Запись прервалась. Попробуй ещё раз.')) } }
-      recorder.onstop = () => {
-        if (run.current !== id) return
-        update('transcribing')
-        void (async () => {
-          const context = new OfflineAudioContext(1, 1, 16000)
-          const decoded = await context.decodeAudioData(await new Blob(chunks).arrayBuffer())
+      const segments = new SpeechSegments()
+      const preview: string[] = []
+      let pending = Promise.resolve()
+      let attempted = false
+      let failed = false
+      const transcribe = (samples: Float32Array | undefined): void => {
+        if (!samples) return
+        attempted = true
+        pending = pending.then(async () => {
           if (run.current !== id) return
-          if (decoded.length < 1600) throw new Error(t('Запись слишком короткая. Удерживай клавишу, пока говоришь.'))
-          const channels = Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i).subarray(0, 16000 * 120))
-          let energy = 0
-          for (const value of channels[0]) energy += value * value
-          if (energy / channels[0].length < 0.000001) throw new Error(t('Не слышно речи. Проверь выбранный микрофон.'))
-          const text = await api.transcribe(pcmWav(channels), p.language)
+          const text = (await api.transcribe(pcmWav([samples]), p.language)).trim()
+          if (!text || run.current !== id) return
+          preview.push(text)
+          live.current.onPreview?.([...preview])
+        }).catch((e: unknown) => {
           if (run.current !== id) return
-          if (text) live.current.onText(text)
-          else setNotice(t('Речь не распознана. Попробуй ещё раз.'))
-        })().catch((e: unknown) => { if (run.current === id) setNotice(errorText(e)) })
-          .finally(() => { if (run.current === id) update('idle') })
+          failed = true
+          setNotice(errorText(e))
+        })
+      }
+      const capture = await speechCapture(stream, (samples) => {
+        if (run.current === id) transcribe(segments.push(samples))
+      }, () => {
+        if (run.current === id) { cancel(); setNotice(t('Запись прервалась. Попробуй ещё раз.')) }
+      })
+      if (run.current !== id) {
+        capture.close()
+        stream.getTracks().forEach((t) => t.stop())
+        return
       }
       for (const track of stream.getTracks()) track.onended = () => { if (run.current === id) { cancel(); setNotice(t('Микрофон отключён. Запись отменена.')) } }
       const began = Date.now()
@@ -112,12 +147,20 @@ export function Dictation({ disabled, onText, onBusy, settingsOnly = false }: { 
         setSeconds(elapsed)
         if (elapsed >= 120) stop()
       }, 250)
-      active.current = { recorder, stream, timer, chunks }
-      recorder.start(250)
+      active.current = {
+        stream, capture, timer,
+        async save() {
+          transcribe(segments.finish())
+          await pending
+          if (run.current !== id) return
+          if (preview.length) live.current.onText(preview.join(' '))
+          else if (!failed) setNotice(attempted ? t('Речь не распознана. Попробуй ещё раз.') : t('Не слышно речи. Проверь выбранный микрофон.'))
+        },
+      }
       update('recording')
     } catch (e) {
       stream?.getTracks().forEach((t) => t.stop())
-      if (run.current === id) { stopTracks(); setNotice(errorText(e)); update('idle') }
+      if (run.current === id) { cancel(); setNotice(errorText(e)) }
     }
   }
   const actions = useRef({ start, stop, cancel }); actions.current = { start, stop, cancel }
@@ -140,7 +183,7 @@ export function Dictation({ disabled, onText, onBusy, settingsOnly = false }: { 
     return () => {
       observer.disconnect()
       window.removeEventListener('keydown', down, true); window.removeEventListener('keyup', up, true); window.removeEventListener('blur', blur)
-      ++run.current; stopTracks(); void api?.cancel().catch(() => {}); live.current.onBusy(false)
+      actions.current.cancel()
     }
   }, [api])
   useEffect(() => { if (disabled && state.current !== 'idle') cancel() }, [disabled])
@@ -163,13 +206,13 @@ export function Dictation({ disabled, onText, onBusy, settingsOnly = false }: { 
     {!settingsOnly && <>
     <button type="button" className={`btn dictation-mic${phase === 'recording' ? ' recording' : ''}`} disabled={disabled || phase === 'starting' || phase === 'transcribing'}
       aria-label={phase === 'recording' ? t('Завершить диктовку') : t('Диктовать сообщение')} aria-pressed={phase === 'recording'} data-testid="dictation-toggle"
-      title={phase === 'recording' ? t('Завершить диктовку') : t('Диктовать сообщение')} onClick={() => phase === 'recording' ? stop() : void start()}>
+      title={phase === 'recording' ? t('Завершить диктовку') : t('Диктовать сообщение')}
+      aria-description={phase === 'recording' ? `${activeMic}${t("· до 2 минут")}` : undefined} onClick={() => phase === 'recording' ? stop() : void start()}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/></svg>
       {phase === 'recording' ? t`${seconds} с · Готово` : phase === 'transcribing' ? t('Распознаю…') : phase === 'starting' ? t('Подключаю…') : null}
     </button>
     <button type="button" className="btn dictation-options" aria-label={t("Настройки диктовки")} aria-expanded={settings} disabled={phase !== 'idle'} onClick={() => { if (document.querySelector('[data-testid="open-settings"]')) window.dispatchEvent(new CustomEvent('pult:settings', { detail: 'voice' })); else setSettings(!settings) }}><Icon name="chevd" /></button>
     {phase !== 'idle' && <button type="button" className="btn" onClick={cancel} title={t("Отменить диктовку (Esc)")}>{t("Отмена")}</button>}
-    {phase === 'recording' && <span className="dictation-state" role="status">{activeMic}{t("· до 2 минут")}</span>}
     </>}
     {settings && <section className="dictation-settings" aria-label={t("Диктовка")}>
       <div className="dictation-heading" hidden={settingsOnly}><strong>{t("Диктовка на устройстве")}</strong><button type="button" className="btn" aria-label={t("Закрыть настройки диктовки")} onClick={() => setSettings(false)} hidden={settingsOnly}>×</button></div>
@@ -188,5 +231,16 @@ export function Dictation({ disabled, onText, onBusy, settingsOnly = false }: { 
       <p>{t("Удерживай Ctrl+Shift+Space в окне Пульта. Esc или уход из окна отменяют запись.")}</p>
     </section>}
     {notice && <div className="dictation-notice" role="alert"><span>{notice}</span><button type="button" className="btn" aria-label={t("Закрыть сообщение диктовки")} onClick={() => setNotice('')}>×</button></div>}
+  </div>
+}
+
+export function DictationPreview({ segments }: { segments: readonly string[] }): ReactElement | null {
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight
+  }, [segments])
+  if (!segments.length) return null
+  return <div ref={box} className="dictation-preview" role="log" aria-label={t('Предпросмотр диктовки')} data-testid="dictation-preview">
+    {segments.map((text, index) => <span key={index}>{index > 0 ? ' ' : ''}{text}</span>)}
   </div>
 }
