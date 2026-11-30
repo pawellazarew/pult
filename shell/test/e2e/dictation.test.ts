@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
 import { build } from 'esbuild'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { launch, REPO, waitFor } from './harness.js'
 import type { Harness } from './harness.js'
 import type { Page } from 'playwright-core'
@@ -21,11 +19,15 @@ describe('dictation: browser capture and draft lifecycle', () => {
     const bundle = await build({ stdin: { contents: `
       import React, { useState } from 'react';
       import { createRoot } from 'react-dom/client';
-      import { Dictation } from './ui/src/components/Dictation.tsx';
-      import { appendDictation, pcmWav } from './ui/src/model/speech.ts';
-      window.nativeSpeechCodec = { AudioContext: window.AudioContext, MediaRecorder: window.MediaRecorder, OfflineAudioContext: window.OfflineAudioContext, pcmWav };
-      let delayed = false, resolveText;
-      window.testSpeech = { stopped: 0, requests: 0, cancel: 0, ready: true, delay: () => delayed = true, finish: () => resolveText?.('голосом') };
+      import { Dictation, DictationPreview } from './ui/src/components/Dictation.tsx';
+      import { appendDictation } from './ui/src/model/speech.ts';
+      const base = document.createElement('base');
+      base.href = 'app://pult/';
+      document.head.append(base);
+      let delayed = false, resolveText, resolveWorklet;
+      window.testSpeech = { stopped: 0, requests: 0, cancel: 0, ready: true, delay: () => delayed = true, finish: () => { delayed = false; resolveText?.('голосом') },
+        audio: (frames, level) => { for (let i = 0; i < frames; i++) port.onmessage({ data: new Float32Array(320).fill(level) }) },
+        delayWorklet: false, workletPending: false, loadWorklet: () => resolveWorklet?.() };
       window.pult = { speech: {
         status: async () => ({ runtime: true, ready: window.testSpeech.ready, downloading: false, received: 0, total: 148000000 }),
         prepare: async () => {}, install: async () => { window.testSpeech.ready = true },
@@ -38,29 +40,58 @@ describe('dictation: browser capture and draft lifecycle', () => {
         enumerateDevices: async () => [{ kind: 'audioinput', deviceId: 'mac', label: 'MacBook Microphone' }],
         addEventListener() {}, removeEventListener() {}
       }});
-      window.MediaRecorder = class {
-        state = 'inactive'; onstop; ondataavailable; onerror;
-        start() { this.state = 'recording' }
-        stop() { this.state = 'inactive'; this.ondataavailable?.({ data: new Blob(['test']) }); setTimeout(() => this.onstop?.(), 0) }
+      let port;
+      window.AudioWorkletNode = class {
+        port = { onmessage: null, postMessage: () => queueMicrotask(() => this.port.onmessage({ data: 'flushed' })), close() {} };
+        constructor() { port = this.port }
+        connect() {}
+        disconnect() {}
       };
-      window.OfflineAudioContext = class { async decodeAudioData() { return { length: 16000, numberOfChannels: 1, getChannelData: () => new Float32Array(16000).fill(.1) } } };
+      window.AudioContext = class {
+        audioWorklet = { addModule: async () => {
+          if (window.testSpeech.delayWorklet) {
+            window.testSpeech.workletPending = true;
+            await new Promise(resolve => resolveWorklet = resolve);
+            window.testSpeech.workletPending = false;
+          }
+        } };
+        createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+        resume = async () => {};
+        close = async () => {};
+      };
       function App() {
-        const [draft, setDraft] = useState('Мой текст'); const [busy, setBusy] = useState(false); const [session, setSession] = useState(0);
-        return <><textarea data-testid="draft" value={draft} onChange={e => setDraft(e.target.value)} /><button data-testid="send" disabled={busy}>Отправить</button><button data-testid="switch" onClick={() => setSession(s => s + 1)}>Смена</button><Dictation key={session} disabled={false} onBusy={setBusy} onText={t => setDraft(d => appendDictation(d, t))}/></>;
+        const [draft, setDraft] = useState('Мой текст'); const [busy, setBusy] = useState(false); const [session, setSession] = useState(0); const [segments, setSegments] = useState([]);
+        return <><textarea data-testid="draft" value={draft} onChange={e => setDraft(e.target.value)} /><button data-testid="send" disabled={busy}>Отправить</button><button data-testid="switch" onClick={() => setSession(s => s + 1)}>Смена</button><DictationPreview segments={segments}/><Dictation key={session} disabled={false} onBusy={setBusy} onPreview={setSegments} onText={t => setDraft(d => appendDictation(d, t))}/></>;
       }
       document.body.innerHTML = '<div id="root"></div>'; createRoot(document.getElementById('root')).render(<App/>);
     `, resolveDir: REPO, loader: 'tsx' }, bundle: true, write: false, outfile: '/tmp/pult-dictation-harness.js', platform: 'browser', format: 'iife', jsx: 'automatic' })
     await page.addScriptTag({ content: bundle.outputFiles[0].text })
     await page.getByTestId('dictation-toggle').waitFor()
   })
-  after(async () => { await h?.close() })
-  it('records, releases microphone, preserves edited draft and never submits', async () => {
+  after(async () => {
+    await h?.app.evaluate(({ BrowserWindow }) => {
+      for (const win of BrowserWindow.getAllWindows()) if (win.webContents.getURL() === 'about:blank') win.destroy()
+    }).catch(() => {})
+    await h?.close()
+  })
+  it('shows phrases while recording, drains the tail and preserves the edited draft', async () => {
     await page.getByTestId('dictation-toggle').click()
     await page.getByRole('button', { name: 'Завершить диктовку' }).waitFor()
     assert.equal(await page.getByTestId('send').isDisabled(), true)
     await page.getByTestId('draft').fill('Допечатал')
+    await page.evaluate(() => {
+      const speech = (window as any).testSpeech
+      speech.audio(80, 0.1)
+      speech.audio(25, 0)
+    })
+    await page.getByTestId('dictation-preview').getByText('голосом').waitFor()
+    assert.equal(await page.getByTestId('draft').inputValue(), 'Допечатал')
+    assert.equal(await page.getByTestId('send').isDisabled(), true)
+    assert.equal(await page.evaluate(() => (window as any).testSpeech.stopped), 1)
+    await page.evaluate(() => (window as any).testSpeech.audio(30, 0.1))
     await page.getByTestId('dictation-toggle').click()
-    assert.ok(await waitFor(async () => await page.getByTestId('draft').inputValue() === 'Допечатал голосом'))
+    assert.ok(await waitFor(async () => await page.getByTestId('draft').inputValue() === 'Допечатал голосом голосом'))
+    assert.equal(await page.getByTestId('dictation-preview').count(), 0)
     assert.ok(await waitFor(() => page.getByTestId('send').isEnabled()))
     assert.equal(await page.evaluate(() => (window as any).testSpeech.stopped), 2)
   })
@@ -70,32 +101,73 @@ describe('dictation: browser capture and draft lifecycle', () => {
     await page.getByTestId('draft').focus()
     await page.keyboard.press('Space')
     assert.equal(await page.getByRole('button', { name: 'Завершить диктовку' }).count(), 1)
+    const editedDraft = await page.getByTestId('draft').inputValue()
+    await page.evaluate(() => (window as any).testSpeech.audio(250, 0.1))
+    await page.getByTestId('dictation-preview').waitFor()
     await page.keyboard.press('Escape')
     assert.ok(await waitFor(() => page.getByTestId('send').isEnabled()))
-    assert.equal(await page.evaluate(() => (window as any).testSpeech.requests), 1)
+    assert.equal(await page.getByTestId('dictation-preview').count(), 0)
+    assert.equal(await page.getByTestId('draft').inputValue(), editedDraft)
+    assert.equal(await page.evaluate(() => (window as any).testSpeech.requests), 3)
     await page.getByTestId('draft').fill('Допечатал голосом')
   })
   it('push-to-talk ends on release and session switch discards a late transcript', async () => {
     await page.evaluate(() => (window as any).testSpeech.delay())
     await page.keyboard.down('Control'); await page.keyboard.down('Shift'); await page.keyboard.down('Space')
     await page.getByRole('button', { name: 'Завершить диктовку' }).waitFor()
+    await page.evaluate(() => (window as any).testSpeech.audio(30, 0.1))
     await page.keyboard.up('Space'); await page.keyboard.up('Shift'); await page.keyboard.up('Control')
-    assert.ok(await waitFor(async () => await page.evaluate(() => (window as any).testSpeech.requests) === 2))
+    assert.ok(await waitFor(async () => await page.evaluate(() => (window as any).testSpeech.requests) === 4))
     await page.getByTestId('switch').click()
     await page.evaluate(() => (window as any).testSpeech.finish())
     assert.equal(await page.getByTestId('draft').inputValue(), 'Допечатал голосом')
     assert.ok(await waitFor(() => page.getByTestId('send').isEnabled()))
   })
-  it('real Chromium WebM/Opus decodes to canonical 16 kHz WAV without audio hardware', { timeout: 15_000 }, async () => {
-    // Generated 350 ms / 440 Hz tone: 48 kHz mono, libopus 24 kbps. No microphone or user audio.
-    const bytes = Array.from(readFileSync(join(REPO, 'shell/test/fixtures/speech-tone.webm')))
-    const result = await page.evaluate(async (bytes) => {
-      const native = (window as any).nativeSpeechCodec
-      const decoded = await new native.OfflineAudioContext(1, 1, 16000).decodeAudioData(new Uint8Array(bytes).buffer)
-      const wav = native.pcmWav([decoded.getChannelData(0)]) as Uint8Array
-      return { rate: decoded.sampleRate, length: wav.length, riff: new TextDecoder().decode(wav.subarray(0, 4)) }
-    }, bytes)
-    assert.equal(result.rate, 16000); assert.equal(result.riff, 'RIFF'); assert.ok(result.length > 3244)
+  it('releases the microphone if Escape arrives while capture is loading', async () => {
+    const stopped = await page.evaluate(() => {
+      const speech = (window as any).testSpeech
+      speech.delayWorklet = true
+      return speech.stopped
+    })
+    await page.getByTestId('dictation-toggle').click()
+    assert.ok(await waitFor(() => page.evaluate(() => (window as any).testSpeech.workletPending)))
+    await page.keyboard.press('Escape')
+    assert.ok(await waitFor(() => page.getByTestId('send').isEnabled()))
+    assert.equal(await page.evaluate(() => (window as any).testSpeech.stopped), stopped + 2)
+    await page.evaluate(() => {
+      const speech = (window as any).testSpeech
+      speech.delayWorklet = false
+      speech.loadWorklet()
+    })
+    assert.ok(await waitFor(() => page.getByRole('button', { name: 'Диктовать сообщение' }).isEnabled()))
+  })
+  it('loads the shipped worklet under the app CSP and flushes real Chromium PCM', async () => {
+    const result = await h.win.evaluate(async () => {
+      const context = new AudioContext({ sampleRate: 16_000 })
+      const oscillator = context.createOscillator()
+      try {
+        await context.audioWorklet.addModule(new URL('dictation-worklet.js', document.baseURI).href)
+        const node = new AudioWorkletNode(context, 'pult-dictation')
+        oscillator.connect(node).connect(context.destination)
+        const chunks: Float32Array[] = []
+        const flushed = new Promise<void>((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error('Worklet produced no audio')), 5_000)
+          node.port.onmessage = ({ data }) => {
+            if (data === 'flushed') { clearTimeout(timeout); resolve(); return }
+            chunks.push(data)
+            if (chunks.length === 2) node.port.postMessage('flush')
+          }
+        })
+        oscillator.start()
+        await context.resume()
+        await flushed
+        node.port.close()
+        node.disconnect()
+        return { rate: context.sampleRate, count: chunks.length, valid: chunks.every((c) => c instanceof Float32Array && c.length > 0 && c.length <= 320) }
+      } finally { oscillator.disconnect(); await context.close() }
+    })
+    assert.equal(result.rate, 16_000)
+    assert.ok(result.count >= 2 && result.valid)
   })
   it('missing model opens a concrete download proposal without recording', async () => {
     await page.evaluate(() => { (window as any).testSpeech.ready = false })

@@ -93,7 +93,11 @@ function fontsPlugin(faces) {
 }
 
 const appOptions = (faces) => ({
-  entryPoints: { app: join(UI, 'src', 'main.tsx'), 'flows/appearance': join(UI, 'src', 'flowAppearance.ts') },
+  entryPoints: {
+    app: join(UI, 'src', 'main.tsx'),
+    'dictation-worklet': join(UI, 'src', 'dictation-worklet.js'),
+    'flows/appearance': join(UI, 'src', 'flowAppearance.ts'),
+  },
   outdir: OUT,
   bundle: true,
   format: 'esm',
