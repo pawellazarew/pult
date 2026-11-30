@@ -111,6 +111,12 @@ declare global {
   }
 }
 
+type SessionPanel = { kind: 'files'; expanded: boolean } | { kind: 'runtime' }
+
+function sessionPanelKey(session: { name: string; createdAt?: string }): string {
+  return `${session.name}:${session.createdAt ?? ''}`
+}
+
 type Modal = null | { type: 'maintenance' } | { type: 'external' } | { type: 'doctor' } | { type: 'mcp' } | { type: 'stop'; name: string } | { type: 'rm'; name: string } | { type: 'hide'; path: string; sessions: readonly string[]; busy: readonly string[] } | { type: 'rename'; name: string } | { type: 'help' } | { type: 'search' }
   | { type: 'update'; fromSettings?: true }
   | { type: 'memory'; fromSettings?: true }
@@ -185,18 +191,20 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   const [sidebarHidden, setSidebarHidden] = useState(() => store.get('pult.sidebarHidden') === '1')
   useEffect(() => { store.set('pult.sidebarHidden', sidebarHidden ? '1' : '0') }, [sidebarHidden])
   const [inboxOpen, setInboxOpen] = useState<boolean>(() => store.get('pult.inbox') === '1')
-  const [filesOpen, setFilesOpen] = useState(false)
-  const [runtimeOpen, setRuntimeOpen] = useState(false)
-  const [runtimeNavigate, setRuntimeNavigate] = useState<string | null>(null)
-  const [filesExpanded, setFilesExpanded] = useState(false)
-  const [fileRequest, setFileRequest] = useState<FileRequest | null>(null)
-  useEffect(() => { if (inboxOpen) { setFilesOpen(false); setRuntimeOpen(false) } }, [inboxOpen])
-  useEffect(() => { if (filesOpen) setRuntimeOpen(false) }, [filesOpen])
-  useEffect(() => {
-    const resize = (): void => { if (window.innerWidth < 1200) setFilesExpanded(true) }
-    window.addEventListener('resize', resize)
-    return () => window.removeEventListener('resize', resize)
+  const [sessionPanels, setSessionPanels] = useState<Record<string, SessionPanel>>({})
+  const visibleSession = useRef<{ name: string; createdAt?: string } | null>(null)
+  const setSessionPanel = useCallback((session: { name: string; createdAt?: string }, panel: SessionPanel | null): void => {
+    const key = sessionPanelKey(session)
+    setSessionPanels((panels) => {
+      if (panel) return { ...panels, [key]: panel }
+      if (!panels[key]) return panels
+      const next = { ...panels }
+      delete next[key]
+      return next
+    })
   }, [])
+  const [runtimeNavigate, setRuntimeNavigate] = useState<string | null>(null)
+  const [fileRequest, setFileRequest] = useState<FileRequest | null>(null)
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>(() => { const f = store.get('pult.inboxFilter'); return isInboxFilter(f) ? f : 'all' })
   // M8c: плашка обновления. Скрытая крестиком версия помнится до следующей; версия окна — из user agent.
   // Скрытые крестиком «Доступна X» и «не встало» — списком: скрыть одно не должно воскрешать другое.
@@ -571,16 +579,20 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
     }
     const off = bridge.subscribe(bootSince, (ev) => {
       debug.current.ids.push(ev.id)
-      if (ev.kind === 'runtime.changed' && ev.sessionId === store.get('pult.selected')) {
+      const session = visibleSession.current
+      if (ev.kind === 'runtime.changed' && session && ev.sessionId === session.name) {
         const state = (ev.data as Record<string, unknown>)['state']
-        if (state === 'attached' || state === 'setup') { setRuntimeOpen(true); setFilesOpen(false); setInboxOpen(false) }
+        if (state === 'attached' || state === 'setup') {
+          setSessionPanel(session, { kind: 'runtime' })
+          setInboxOpen(false)
+        }
       }
       queue.push(ev)
       // Пачкой: доигрывание истории — сотни кадров, перерисовка на каждый — лишняя работа.
       if (timer === null) timer = window.setTimeout(flush, 24)
     })
     return () => { off(); if (timer !== null) clearTimeout(timer) }
-  }, [bridge, scheduleRefresh, bootSince, notify])
+  }, [bridge, scheduleRefresh, bootSince, notify, setSessionPanel])
 
   // 0.3.5: живой канал фаз хода — отдельная подписка с курсором от LIVE_CURSOR_BASE (src/sessions/turnPhase.ts).
   // Журнал по ней не идёт; первый кадр — `reset`, следом текущие фазы, дальше перемены (не чаще ~7 в секунду на
@@ -603,10 +615,14 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   // A simulator/browser attach can arrive before the periodic agent.list snapshot.
   // Wait for that session instead of interpreting an internal navigation as a stale link.
   useEffect(() => {
-    if (!runtimeNavigate || !records.some((record) => record.name === runtimeNavigate)) return
-    select(runtimeNavigate); setRuntimeOpen(true); setFilesOpen(false); setInboxOpen(false)
+    if (!runtimeNavigate) return
+    const session = records.find((record) => record.name === runtimeNavigate)
+    if (!session) return
+    select(session.name)
+    setSessionPanel(session, { kind: 'runtime' })
+    setInboxOpen(false)
     setRuntimeNavigate(null)
-  }, [runtimeNavigate, records, select])
+  }, [runtimeNavigate, records, select, setSessionPanel])
   useEffect(() => bridge.onNavigate((t) => {
     if (t.runtime && t.sessionId) {
       setRuntimeNavigate(t.sessionId)
@@ -673,14 +689,42 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   // Черновик открыт — разговора на экране нет: шапка, файлы и «прочитал» его не касаются.
   const draft = !schedulesOpen && !flowsActive && !temporaryChats.activeId && activeDraft ? drafts.find((d) => d.id === activeDraft) ?? null : null
   const current = schedulesOpen || flowsActive || temporaryChats.activeId || draft ? null : agents.find((a) => a.name === selected && tabs.includes(a.name)) ?? tabViews[0] ?? null
+  useEffect(() => { visibleSession.current = current }, [current])
+  const panel = current ? sessionPanels[sessionPanelKey(current)] : undefined
+  const filesOpen = !inboxOpen && panel?.kind === 'files'
+  const runtimeOpen = !inboxOpen && panel?.kind === 'runtime'
+  const filesExpanded = panel?.kind === 'files' && panel.expanded
+  useEffect(() => {
+    if (!current || !filesOpen || filesExpanded) return
+    const resize = (): void => {
+      if (window.innerWidth < 1200) setSessionPanel(current, { kind: 'files', expanded: true })
+    }
+    resize()
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
+  }, [current, filesOpen, filesExpanded, setSessionPanel])
+  const closeSessionPanel = (): void => {
+    if (current) setSessionPanel(current, null)
+  }
+  const toggleRuntime = (): void => {
+    if (!current) return
+    setMobileNavOpen(false)
+    setSessionPanel(current, runtimeOpen ? null : { kind: 'runtime' })
+    setInboxOpen(false)
+  }
+  const toggleInbox = (): void => {
+    setMobileNavOpen(false)
+    setInboxOpen((v) => !v)
+  }
   const showFiles = (source?: string): void => {
     if (!current || !bridge.previewFile || !bridge.listFiles) return
     setMobileNavOpen(false)
-    setFilesOpen(true); setInboxOpen(false); setFilesExpanded(window.innerWidth < 1200)
+    setSessionPanel(current, { kind: 'files', expanded: window.innerWidth < 1200 })
+    setInboxOpen(false)
     setFileRequest((r) => ({ sessionId: current.name, path: source ?? '', nonce: (r?.nonce ?? 0) + 1 }))
   }
   const closeFiles = (): void => {
-    setFilesOpen(false)
+    closeSessionPanel()
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-testid="toggle-files"]')?.focus())
   }
   // Лента открытой сессии — из истории, один раз (model/state.ts finishHydrate). Отказ не
@@ -1580,8 +1624,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
       case 'toggleInbox':
         if (modal) return
         e.preventDefault()
-        setFilesOpen(false)
-        setInboxOpen((v) => !v)
+        toggleInbox()
         return
       case 'nextWaiting': {
         e.preventDefault()
@@ -1623,7 +1666,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
         if (schedulesOpen) return
         // Меню и поле обрабатывают Esc первыми; здесь закрытие при фокусе вне черновика.
         if (draft && !draftState[draft.id]?.sending) { e.preventDefault(); if (draftDirty.current[draft.id] ?? !draftEmpty(draft)) setModal({ type: 'discard-draft', id: draft.id }); else discardDraft(draft.id); return }
-        if (runtimeOpen) { e.preventDefault(); setRuntimeOpen(false); return }
+        if (runtimeOpen) { e.preventDefault(); closeSessionPanel(); return }
         if (filesOpen) { e.preventDefault(); closeFiles(); return }
         if (current && statusView(current.status).busy) { e.preventDefault(); setModal({ type: 'stop', name: current.name }) }
         return
@@ -1655,8 +1698,6 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
     setSchedulesOpen(false)
     setFlowView('active')
     setMobileNavOpen(false)
-    setRuntimeOpen(false)
-    setFilesOpen(false)
     setInboxOpen(false)
     requestAnimationFrame(() => document.querySelector<HTMLHeadingElement>('#flow-workspace-heading')?.focus())
   }
@@ -1664,13 +1705,13 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   const openTemporary = (id: string): void => {
     showConversation()
     leaveDraft()
-    setFilesOpen(false); setRuntimeOpen(false); setInboxOpen(false); setMobileNavOpen(false)
+    setInboxOpen(false); setMobileNavOpen(false)
     temporaryChats.activate(id)
   }
   const newTemporary = (): void => {
     showConversation()
     leaveDraft()
-    setFilesOpen(false); setRuntimeOpen(false); setInboxOpen(false); setMobileNavOpen(false)
+    setInboxOpen(false); setMobileNavOpen(false)
     void temporaryChats.start()
   }
   const summaryShown = appearance.mode === 'expanded' && !!current && !draft && !inboxOpen && !filesOpen && !runtimeOpen && !mobile
@@ -1678,7 +1719,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   const workspaceActions = <WorkspaceActions sidebarHidden={effectiveSidebarHidden} onSidebar={toggleNavigation}
     filesOpen={filesOpen} runtimeOpen={runtimeOpen}
     {...(current && bridge.listFiles && bridge.previewFile ? { onFiles: () => filesOpen ? closeFiles() : showFiles() } : {})}
-    {...(current && conn.state === 'up' ? { onRuntime: () => { setMobileNavOpen(false); setRuntimeOpen((v) => !v); setFilesOpen(false); setInboxOpen(false) } } : {})}
+    {...(current && conn.state === 'up' ? { onRuntime: toggleRuntime } : {})}
     {...(draft || !current ? { mode: appearance.mode, onMode: (mode) => setAppearance({ mode }) } : {})} />
   return (
     // Реплики модели копируют код и открывают ссылки через мост — без прокидывания пропсов по ленте.
@@ -1689,7 +1730,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
 
 
       {mobile && mobileNavOpen && <button type="button" className="navigation-scrim" aria-label={tr("Закрыть навигацию")} onClick={() => setMobileNavOpen(false)} />}
-      <WorkspaceLayout mode={appearance.mode} sidebarHidden={effectiveSidebarHidden} inboxOpen={inboxOpen || summaryShown} filesOpen={filesOpen || (!!current && runtimeOpen)} filesExpanded={filesOpen && filesExpanded}>
+      <WorkspaceLayout mode={appearance.mode} sidebarHidden={effectiveSidebarHidden} inboxOpen={inboxOpen || summaryShown} filesOpen={filesOpen || runtimeOpen} filesExpanded={filesOpen && filesExpanded}>
         <div className="agents-col">
           <ProjectTree mode={appearance.mode} flowsActive={flowsActive} onOpenFlows={openFlows} groups={groups} selected={current?.name ?? null} revealSend={revealSend} now={now} collapsed={collapsed}
             temporaryChats={temporaryChats.listing?.chats ?? []} activeTemporaryId={flowsActive ? null : temporaryChats.activeId}
@@ -1714,7 +1755,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
         providers={providers} providersChecking={providersChecking} onProvidersCheck={() => void checkProviders()}
         doctorTone={doctorTone(doctor.report)} inboxCount={inboxNums.all} inboxOpen={inboxOpen}
         sidebarHidden={sidebarHidden} onToggleSidebar={() => setSidebarHidden((v) => !v)}
-        runtimeOpen={runtimeOpen} runtimeAvailable={!!current && conn.state === 'up'} onRuntime={() => { setMobileNavOpen(false); setRuntimeOpen((v) => !v); setFilesOpen(false); setInboxOpen(false) }}
+        runtimeOpen={runtimeOpen} runtimeAvailable={!!current && conn.state === 'up'} onRuntime={toggleRuntime}
         filesOpen={filesOpen} filesAvailable={!!current && !!bridge.listFiles && !!bridge.previewFile} onFiles={() => filesOpen ? closeFiles() : showFiles()}
         onMaintenance={() => setModal({ type: 'maintenance' })}
         onDoctor={() => { setModal({ type: 'doctor' }); if (!doctor.loading) void runDoctor() }}
@@ -1723,9 +1764,9 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
         onNews={() => openUpdate()} update={updateIcon} onUpdate={() => openUpdate()}
         schedulesOpen={schedulesOpen} onSchedules={() => {
           if (schedulesOpen) { showConversation(); return }
-          setSchedulesOpen(true); setMobileNavOpen(false); setFilesOpen(false); setRuntimeOpen(false); setInboxOpen(false)
+          setSchedulesOpen(true); setMobileNavOpen(false); setInboxOpen(false)
         }}
-        onInbox={() => { setMobileNavOpen(false); setFilesOpen(false); setRuntimeOpen(false); setInboxOpen((v) => !v) }}
+        onInbox={toggleInbox}
         onGuardRecheck={() => { setModal({ type: 'doctor' }); void runDoctor() }}
         noticeTone={view.banner || blocked.length || guard.tone === 'fail' || bannerError ? 'fail' : updateView || updNote || settings?.disk?.status.state === 'low' ? 'wait' : undefined}>
       {view.banner && (
@@ -1868,8 +1909,8 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
         {summaryShown && current && <ConversationSummary agent={current} items={currentItems} />}
         {current && bridge.previewFile && bridge.listFiles && <FileWorkspace bridge={bridge} sessionId={current.name} cwd={current.cwd}
           open={filesOpen} expanded={filesExpanded} request={fileRequest} onClose={closeFiles}
-          onExpand={() => setFilesExpanded((v) => window.innerWidth < 1200 ? true : !v)} />}
-        {current && runtimeOpen && <RuntimePanel key={current.name} bridge={bridge} sessionId={current.name} obstructed={modal !== null} onClose={() => setRuntimeOpen(false)} />}
+          onExpand={() => setSessionPanel(current, { kind: 'files', expanded: window.innerWidth < 1200 || !filesExpanded })} />}
+        {current && runtimeOpen && <RuntimePanel key={current.name} bridge={bridge} sessionId={current.name} obstructed={modal !== null} onClose={closeSessionPanel} />}
         {inboxOpen && (
           <Inbox items={inboxShown.perms} cards={inboxShown.sessions} systemCards={systemShown} filter={inboxFilter} counts={inboxNums} onFilter={setInboxFilter}
             onSystemAction={(id) => {
