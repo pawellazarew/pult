@@ -24,7 +24,9 @@ case "$fixture_mode" in
     *) exit 3 ;;
 esac
 printf '%s\n' PULT_CLAUDE_FIXTURE_POST_IMPORT >&2
-printf '%s' "$$" > "$fixture_dir/provider.pid"
+# A denied turn can stop the fixture during startup. Publish only a complete PID.
+printf '%s' "$$" > "$fixture_dir/provider.pid.tmp"
+/bin/mv -f "$fixture_dir/provider.pid.tmp" "$fixture_dir/provider.pid"
 
 step() {
     if [ "$fixture_mode" = memory-observe ]; then
