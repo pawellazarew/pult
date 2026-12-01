@@ -5,7 +5,8 @@ use crate::claude_settings::Settings;
 use crate::registry::owner_private_file::{Policy, read};
 use crate::session_runtime_api::{Result, error, invalid, raw};
 use serde::Serialize;
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Map, Value, json, value::RawValue};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write;
@@ -17,6 +18,13 @@ use std::sync::Arc;
 // the read-only fallback for legacy, malformed or oversized preference files.
 const MAX_FOLDERS_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_FOLDER_HISTORY: usize = 500;
+
+pub(crate) const METHODS: &[&str] = &[
+    "folders.list",
+    "folders.recent",
+    "folders.forget",
+    "folders.clearHistory",
+];
 
 fn folder_bytes(
     home: &Path,
@@ -128,12 +136,7 @@ impl Folder {
         let (Some(dev), Some(ino)) = (row["dev"].as_str(), row["ino"].as_str()) else {
             return view;
         };
-        let access = row["access"].as_str().filter(|access| {
-            matches!(
-                *access,
-                "read-only" | "ask" | "workspace" | "full" | "inherit"
-            )
-        });
+        let access = known_access(row);
         if dev != self.stamp.dev || ino != self.stamp.ino {
             if access.is_some() {
                 view["changed"] = json!(true);
@@ -243,20 +246,8 @@ impl RememberAccess {
                 return Ok(());
             }
         }
-        let previous = folder_bytes(home)?;
-        let mut document = if let Some(bytes) = &previous {
-            serde_json::from_slice::<Value>(bytes)?
-        } else {
-            json!({"version":1,"rev":0,"folders":{}})
-        };
-        let rev = document["rev"].as_u64().unwrap_or(0);
-        anyhow::ensure!(
-            document["version"] == 1 && rev < crate::journal::MAX_EVENT_ID,
-            "folder store profile changed"
-        );
-        let records = document["folders"]
-            .as_object_mut()
-            .ok_or_else(|| anyhow::anyhow!("folder store rows are invalid"))?;
+        let mut document = FolderDocument::load(home)?;
+        let records = document.rows_mut();
         let key = self.folder.stamp.key;
         let mut record = records
             .remove(&key)
@@ -289,8 +280,50 @@ impl RememberAccess {
                 records.remove(&key);
             }
         }
-        document["rev"] = json!(rev + 1);
-        let bytes = serde_json::to_vec(&document)?;
+        document.commit(home)
+    }
+}
+
+struct FolderDocument {
+    previous: Option<Vec<u8>>,
+    value: Value,
+}
+
+impl FolderDocument {
+    fn load(home: &Path) -> anyhow::Result<Self> {
+        let previous = folder_bytes(home)?;
+        let value = if let Some(bytes) = &previous {
+            serde_json::from_slice::<Value>(bytes)?
+        } else {
+            json!({"version":1,"rev":0,"folders":{}})
+        };
+        anyhow::ensure!(
+            value["version"] == 1 && value["folders"].is_object(),
+            "folder store profile changed"
+        );
+        Ok(Self { previous, value })
+    }
+
+    fn rows(&self) -> &Map<String, Value> {
+        self.value["folders"]
+            .as_object()
+            .expect("validated folder store")
+    }
+
+    fn rows_mut(&mut self) -> &mut Map<String, Value> {
+        self.value["folders"]
+            .as_object_mut()
+            .expect("validated folder store")
+    }
+
+    fn commit(mut self, home: &Path) -> anyhow::Result<()> {
+        let rev = self.value["rev"].as_u64().unwrap_or(0);
+        anyhow::ensure!(
+            rev < crate::journal::MAX_EVENT_ID,
+            "folder store revision exhausted"
+        );
+        self.value["rev"] = json!(rev + 1);
+        let bytes = serde_json::to_vec(&self.value)?;
         anyhow::ensure!(
             (bytes.len() as u64) < MAX_FOLDERS_BYTES,
             "folder store capacity"
@@ -300,13 +333,262 @@ impl RememberAccess {
         temporary.write_all(b"\n")?;
         temporary.as_file().sync_all()?;
         anyhow::ensure!(
-            folder_bytes(home)? == previous,
+            folder_bytes(home)? == self.previous,
             "folder store changed before commit"
         );
         temporary.persist(home.join("folders.json"))?;
         File::open(home)?.sync_all()?;
         Ok(())
     }
+}
+
+fn absolute_text(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|s| Path::new(s).is_absolute() && !s.contains('\0'))
+}
+
+fn known_access(row: &Value) -> Option<&str> {
+    row["access"].as_str().filter(|access| {
+        matches!(
+            *access,
+            "read-only" | "ask" | "workspace" | "full" | "inherit"
+        )
+    })
+}
+
+fn entry(key: &str, row: &Value) -> Option<Value> {
+    if !Path::new(key).is_absolute() || key.contains('\0') {
+        return None;
+    }
+    let display = absolute_text(&row["display"]).unwrap_or(key);
+    let mut result = json!({"key": key, "display": display, "dev": row["dev"].as_str()?, "ino": row["ino"].as_str()?});
+    copy_date(&mut result, row, "lastUsedAt");
+    if let Some(access) = known_access(row) {
+        result["access"] = json!(access);
+        copy_date(&mut result, row, "accessSetAt");
+    }
+    Some(result)
+}
+
+fn forget(document: &mut FolderDocument, path: &Path) -> bool {
+    let identity = Folder::inspect(path, true).map(|folder| folder.stamp.key);
+    let fallback = crate::host_paths::lexical_absolute(path);
+    let key = identity.or_else(|| {
+        let path = fallback.to_str()?;
+        let rows = document.rows();
+        if rows.contains_key(path) {
+            Some(path.to_owned())
+        } else {
+            rows.iter()
+                .find(|(key, row)| entry(key, row).is_some_and(|p| p["display"] == path))
+                .map(|(key, _)| key.to_owned())
+        }
+    });
+    let Some(key) = key else {
+        return false;
+    };
+    if document
+        .rows()
+        .get(&key)
+        .and_then(|row| entry(&key, row))
+        .is_none()
+    {
+        return false;
+    }
+    document.rows_mut().remove(&key).is_some()
+}
+
+fn clear_history(document: &mut FolderDocument) -> usize {
+    let mut cleared = 0;
+    document.rows_mut().retain(|key, row| {
+        if entry(key, row).is_none() {
+            return true;
+        }
+        // Keep unknown future access values even though we cannot offer them.
+        if row.get("access").is_some() && !row["access"].is_null() {
+            if row
+                .as_object_mut()
+                .is_some_and(|row| row.remove("lastUsedAt").is_some())
+            {
+                cleared += 1;
+            }
+            true
+        } else {
+            cleared += 1;
+            false
+        }
+    });
+    cleared
+}
+
+fn valid_recent(state: &State, folder: &Folder) -> bool {
+    let key = Path::new(&folder.stamp.key);
+    !key.starts_with(state.home.join("conversations"))
+        && crate::host_paths::covers_pult_home(key, &state.home).is_ok_and(|covers| !covers)
+}
+
+fn recent(state: &State, doc: &FolderDocument, limit: usize) -> Result<Value> {
+    let records = {
+        let registry = state
+            .registry
+            .lock()
+            .map_err(|_| error("storage_unavailable", "session registry is unavailable"))?;
+        registry
+            .records()
+            .iter()
+            .filter(|record| {
+                !crate::owner_trust::yes(record, "archived")
+                    && record.scalar("scope").as_deref() != Some("general")
+            })
+            .filter_map(|record| {
+                let worktree = record
+                    .get("worktree")
+                    .and_then(|value| crate::history::Fields::parse(value).ok());
+                let path = worktree
+                    .as_ref()
+                    .and_then(|fields| fields.get("repo"))
+                    .and_then(|value| serde_json::from_str::<String>(value.get()).ok())
+                    .or_else(|| record.scalar("cwd"))?;
+                Some((
+                    path,
+                    record
+                        .scalar("lastTurnAt")
+                        .or_else(|| record.scalar("createdAt"))?,
+                ))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut candidates: BTreeMap<String, Value> = BTreeMap::new();
+    let mut add = |folder: Folder, display: &Path, at: &str, access: Option<&str>| {
+        if !valid_recent(state, &folder) {
+            return;
+        }
+        let key = folder.stamp.key;
+        let existing = candidates.get(&key);
+        let previous_access = existing.and_then(known_access);
+        if existing
+            .and_then(|row| row["at"].as_str())
+            .is_some_and(|old| old >= at)
+        {
+            if previous_access.is_none()
+                && let Some(access) = access
+            {
+                candidates.get_mut(&key).expect("existing candidate")["access"] = json!(access);
+            }
+            return;
+        }
+        let mut row =
+            json!({"path":crate::host_paths::lexical_absolute(display), "at":at, "source":"pult"});
+        if let Some(access) = access.or(previous_access) {
+            row["access"] = json!(access);
+        }
+        candidates.insert(key, row);
+    };
+    let mut history: Vec<_> = doc
+        .rows()
+        .iter()
+        .filter_map(|(key, row)| entry(key, row))
+        .filter(|row| row["lastUsedAt"].is_string())
+        .collect();
+    history.sort_by(|a, b| b["lastUsedAt"].as_str().cmp(&a["lastUsedAt"].as_str()));
+    let mut found = 0;
+    for row in history {
+        if found >= limit * 2 {
+            break;
+        }
+        let key = Path::new(row["key"].as_str().expect("folder key"));
+        let Some(folder) = Folder::inspect(key, false) else {
+            continue;
+        };
+        if row["dev"] != folder.stamp.dev || row["ino"] != folder.stamp.ino {
+            continue;
+        }
+        let display = Path::new(row["display"].as_str().expect("folder display"));
+        let display =
+            if Folder::inspect(display, true).is_some_and(|target| target.stamp == folder.stamp) {
+                display
+            } else {
+                key
+            };
+        add(
+            folder,
+            display,
+            row["lastUsedAt"].as_str().expect("folder date"),
+            known_access(&row),
+        );
+        found += 1;
+    }
+    for (cwd, at) in records {
+        let path = Path::new(&cwd);
+        if path.is_absolute()
+            && let Some(folder) = Folder::inspect(path, true)
+        {
+            add(folder, path, &at, None);
+        }
+    }
+    let mut folders: Vec<_> = candidates.into_values().collect();
+    folders.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
+    folders.truncate(limit);
+    Ok(json!({"folders":folders}))
+}
+
+pub(crate) fn manage(
+    state: Arc<State>,
+    method: &str,
+    params: Value,
+) -> crate::turn_driver::Task<Result<Box<RawValue>>> {
+    let method = method.to_owned();
+    Box::pin(async move {
+        crate::session_runtime_api::diagnostic_available(&state)?;
+        let job = state.host_jobs.track();
+        tokio::task::spawn_blocking(move || {
+            let _job = job;
+            let file_error = || error("storage_unavailable", "folder store is unavailable");
+            match method.as_str() {
+                "folders.list" | "folders.recent" => {
+                    let doc = FolderDocument::load(&state.home).map_err(|_| file_error())?;
+                    if method == "folders.list" {
+                        let folders = doc
+                            .rows()
+                            .iter()
+                            .filter_map(|(key, row)| entry(key, row))
+                            .collect::<Vec<_>>();
+                        return raw(json!({"folders":folders}));
+                    }
+                    let limit = params["limit"]
+                        .as_f64()
+                        .unwrap_or(8.0)
+                        .floor()
+                        .clamp(1.0, 20.0) as usize;
+                    raw(recent(&state, &doc, limit)?)
+                }
+                "folders.forget" | "folders.clearHistory" => {
+                    let _owner = state
+                        .session_commands
+                        .folder_access
+                        .lock()
+                        .map_err(|_| file_error())?;
+                    let mut doc = FolderDocument::load(&state.home).map_err(|_| file_error())?;
+                    let (changed, response) = if method == "folders.forget" {
+                        let path = absolute_text(&params["path"]).ok_or_else(invalid)?;
+                        let forgotten = forget(&mut doc, Path::new(path));
+                        (forgotten, json!({"forgotten":forgotten}))
+                    } else {
+                        let cleared = clear_history(&mut doc);
+                        (cleared != 0, json!({"cleared":cleared}))
+                    };
+                    if changed {
+                        doc.commit(&state.home).map_err(|_| file_error())?;
+                    }
+                    raw(response)
+                }
+                _ => Err(invalid()),
+            }
+        })
+        .await
+        .map_err(|_| error("internal", "folder command failed"))?
+    })
 }
 
 pub(crate) fn settings(home: &Path, test: bool) -> Result<Settings> {

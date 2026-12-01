@@ -2652,42 +2652,189 @@
     {
       "name": "folders.clearHistory",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for folders.clearHistory.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Clear stored folder usage history while preserving remembered access.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "cleared": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cleared"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "folders.forget",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for folders.forget.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Forget stored usage and access for an exact folder or its saved display path.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "forgotten": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "forgotten"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "folders.list",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for folders.list.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "List saved folder identities, usage history and remembered access.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "display": {
+                  "type": "string"
+                },
+                "dev": {
+                  "type": "string"
+                },
+                "ino": {
+                  "type": "string"
+                },
+                "access": {
+                  "type": "string",
+                  "enum": [
+                    "read-only",
+                    "ask",
+                    "workspace",
+                    "full",
+                    "inherit"
+                  ]
+                },
+                "accessSetAt": {
+                  "type": "string"
+                },
+                "lastUsedAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "display",
+                "dev",
+                "ino"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "folders"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "folders.recent",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for folders.recent.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "List recent folders from Pult history and registered chats. Native Claude and Codex history is not included.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "pult"
+                  ]
+                },
+                "access": {
+                  "type": "string",
+                  "enum": [
+                    "read-only",
+                    "ask",
+                    "workspace",
+                    "full",
+                    "inherit"
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "at",
+                "source"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "folders"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "mcp.list",
