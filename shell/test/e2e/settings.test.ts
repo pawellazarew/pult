@@ -134,7 +134,7 @@ describe('окно: настройки сессии M8f', () => {
     await h.win.getByTestId('guard-search').fill('герм')
     await h.win.getByTestId('guard-add-DE').click()
     await h.win.locator('[data-testid="guard-chip"][data-code="DE"]').waitFor({ timeout: 5000 })
-    assert.match((await h.win.getByTestId('guard-warning').textContent()) ?? '', /С этими правилами сейчас ходы не пойдут: claude \(выход XX\)/)
+    assert.match((await h.win.getByTestId('guard-warning').textContent()) ?? '', /Общее правило блокирует эти выходы: claude \(выход XX\)/)
     assert.match((await exit.textContent()) ?? '', /не проходит/)
     await h.screen('net-guard-settings')
     await h.win.getByTestId('settings-save').click()

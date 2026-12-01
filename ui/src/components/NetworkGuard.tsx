@@ -97,7 +97,7 @@ export function NetGuardSection({ panel, rule, onChange }: {
     return () => window.clearTimeout(t)
   }, [coolUntil])
   const rows = exitRows(rule, panel.checks)
-  const warn = refusedWarning(rows)
+  const warn = refusedWarning(rows, panel.modelGuards !== undefined)
   const newest = rows.reduce<string | null>((a, r) => (r.checkedAt && (!a || Date.parse(r.checkedAt) > Date.parse(a)) ? r.checkedAt : a), null)
   const canCheck = canCheckNet(panel.checking, coolUntil, Date.now())
   return (

@@ -145,6 +145,7 @@ export const modelsEn: Readonly<Record<string, string>> = {
   "{0}: выход {1} — {2}": "{0}: exit {1} — {2}",
   "проходит": "allowed",
   "не проходит": "blocked",
+  "Общее правило блокирует эти выходы: {0}": "The common rule blocks these exits: {0}",
   "С этими правилами сейчас ходы не пойдут: {0}": "These rules would currently block requests: {0}",
   "{0} (выход {1})": "{0} (exit {1})",
   "Только чтение": "Read only",

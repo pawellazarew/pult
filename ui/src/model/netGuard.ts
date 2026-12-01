@@ -145,10 +145,11 @@ export function exitRows(rule: GuardRule, checks: readonly GuardCheck[]): ExitRo
 }
 
 /** Известный выход, который черновик правила НЕ пустит: «С этими правилами сейчас ходы не пойдут: claude (выход DE)». */
-export function refusedWarning(rows: readonly ExitRow[]): string | null {
+export function refusedWarning(rows: readonly ExitRow[], commonOnly = false): string | null {
   const bad = rows.filter((r) => r.loc && r.ok === false)
   if (!bad.length) return null
-  return tr`С этими правилами сейчас ходы не пойдут: ${bad.map((r) => tr`${r.provider} (выход ${r.loc})`).join(', ')}`
+  const rejected = bad.map((r) => tr`${r.provider} (выход ${r.loc})`).join(', ')
+  return commonOnly ? tr`Общее правило блокирует эти выходы: ${rejected}` : tr`С этими правилами сейчас ходы не пойдут: ${rejected}`
 }
 
 /** «Проверить сеть» доступна: проверка не идёт и прошлая была раньше паузы. */
