@@ -131,6 +131,22 @@ for line in sys.stdin:
         proof['memoryId'] = instruction['id']
         proof['proposal'] = case == 'proposal'
         save()
+        if case.startswith('native_question'):
+            question = json.loads(Path(__file__).with_name('zcode_question_018.json').read_text())
+            question['params']['sessionId'] = sid
+            question['params']['turnId'] = turn
+            if case == 'native_question_foreign':
+                question['params']['turnId'] = 'foreign-native-turn'
+            if case == 'native_question_mismatch':
+                question['params']['questions'][0]['options'][0]['label'] = 'Changed'
+                question['params']['questions'][0]['options'][0]['value'] = 'Changed'
+            output(question)
+            if case in ('native_question', 'native_question_changed_reannounced'):
+                reannounced = dict(question, id='reannounced-question-rpc')
+                if case == 'native_question_changed_reannounced':
+                    reannounced['params'] = dict(question['params'], prompt='untrusted replacement')
+                output(reannounced)
+            continue
         permission = dict(
             requestId='native-permission-request', sessionId=sid, turnId=turn,
             toolCallId='native-memory-call', toolName='mcp__pult-memory__memory_get',
@@ -164,16 +180,24 @@ for line in sys.stdin:
             permission['requestId'] = 'native-permission-request'+suffix
             permission['toolCallId'] = 'native-memory-call'+suffix
             output(dict(id='native-permission-rpc'+suffix, method='interaction/requestPermission', params=permission))
-        if case in ('duplicate_rpc','duplicate_request','changed_same_rpc'):
+        if case in ('duplicate_rpc','changed_request','changed_same_rpc','reannounced_permission'):
             duplicate=dict(permission)
             rpc='native-permission-rpc'
-            if case=='duplicate_request':
+            if case in ('changed_request','reannounced_permission'):
                 rpc='second-native-rpc'
+                if case=='changed_request':
+                    duplicate['reason']='Changed after the first permission'
             elif case=='changed_same_rpc':
                 duplicate['input']=dict(id='changed-after-original')
             output(dict(id=rpc,method='interaction/requestPermission',params=duplicate))
         if case == 'pre_started':
             started()
+    elif r.get('id') == 'native-question-rpc' and 'result' in r:
+        proof['replied'] = True
+        proof['questionResponse'] = r['result']
+        save()
+        event('turn.completed', dict(response='native question fixture complete', resultType='success',
+              tokenCount=1, toolCallCount=1, duration=1))
     elif isinstance(r.get('id'), str) and r['id'].startswith('native-permission-rpc') and 'result' in r:
         proof['replied'] = True
         proof['rpcId'] = r['id']

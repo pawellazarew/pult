@@ -56,6 +56,22 @@ The profile validates exact bounded params for `session/requestRuntimePreference
 - Permissions: `{decision:"deny",reason:"Host approval is unavailable"}`; never echoes proposed persistent rules or modified input.
 - Questions: `{action:"cancel",reason:"Host input is unavailable"}`.
 
+- Official MCP auth headers: an exact owned workspace may receive
+  `{ok:false,reason:"official_auth_unavailable"}`. The app-server worker replies
+  directly and does not consult the user's account or header providers.
+
+Installed ZCode 0.18.3 emits `startup/storageState` and
+`session/lifecycle/changed` during bootstrap. The codec validates these bounded
+notifications and discards their payloads. They grant no dispatch or cleanup
+authority. Its create header can identify the requested session while the
+projection reports the pristine placeholder `unknown`. The worker confirms the
+same workspace, session and nondecreasing revision through `session/setMode`
+before storing the native identity or sending model input. When repeating the
+initial mode would leave the projection empty, it first requests a narrower
+mode and then re-confirms the selected one. Read-only never requests a wider
+mode. A foreign projection or a placeholder on resume or mode confirmation
+fails closed.
+
 A future transport handles unsupported/malformed reverse requests with its own static protocol-error policy. A JSON request's session/origin/model/permission fields never authorize host operations.
 
 ## Required future integration work
@@ -73,3 +89,22 @@ OS spawn and create contain no prompt. `session/send` is the future durable inpu
 - Standalone `rustfmt --edition 2024 --check` on the owned new module/tests and `git diff --check`: EXIT 0.
 
 Final persistent logs are in the parent Me `.agents/workspaces/pult-migration/STATE/`: `zcode-protocol-v2-tests-final.log` and `zcode-protocol-v2-clippy.log`. Adversarial findings and resolution are in `STATE/ZCODE_PROTOCOL_REVIEW.md`. Earlier 22-test logs remain in the parent migration directory for historical provenance. The first test attempt reused a stale library from the shared target and failed to find the new module; touching the owned `lib.rs` forced an actual library rebuild and both subsequent targeted test runs passed. The new verification uses a fresh dedicated target rather than reusing that shared artifact directory; each future worktree should use its own target. This is verification of the pure codec only, not Route B integration or live qualification. Full old-base test suites were intentionally not run in this isolated worktree; parent M3 has newer fixture fixes.
+
+## Native questions
+
+The app-server path recognizes the installed 0.18.3 local `AskUserQuestion`
+profile. Both native and presented options must agree. Each question gets a
+stable per-card ID and appears through the existing `requestUserInput` Inbox
+card. An answer must name labels offered by that card. The reply returns the
+selected labels under exact native question text. It uses the same one-use
+reply gate and owned cancellation as native permissions. The CLI repeats the
+same question or permission request under fresh RPC IDs while the user is
+deciding. Exact reannouncements retain the original card, deadline and reply
+ID. A changed payload or reused RPC ID fails closed.
+
+The fixture `zcode_question_018.json` comes from invoking the installed bundle's
+question emitter and answer normalizer functions with synthetic input and stubbed
+transport callbacks. A real Rust holder, Driver and Inbox test replay that frame
+with the actual bound session/turn IDs. The fixture does not establish parity
+for an installed authenticated model turn. Free text, previews, delegated
+origins, plan approvals and other elicitation profiles remain conservative.

@@ -141,6 +141,27 @@ try {
     assert.ok(alive(dispatch.pid)); assert.equal(dispatch.pid, neighborPid)
     assert.ok(alive(neighborPid))
   })
+  await check('Codex child output never borrows the parent memory lease', async () => {
+    for (const delegate of ['foreground', 'background']) {
+      const before = jsonl(join(home, 'events', 'journal.jsonl')).length
+      const run = 'isolated-child-' + delegate
+      await prompt('writer', { run, delegate })
+      const report = await result(run, 'writer')
+      assert.equal(report.childDenied, true)
+      assert.ok(report.list.memories.some(row => row.id === note.id))
+      const events = jsonl(join(home, 'events', 'journal.jsonl')).slice(before)
+        .filter(row => row.sessionId === 'writer')
+      const child = events.find(row => row.kind === 'agent.spawned')
+      assert.ok(child?.data.toolUseId)
+      assert.ok(events.some(row => row.parentId === child.data.toolUseId &&
+        row.kind === 'message.done' && row.data.text === 'child result with separate memory scope'))
+      assert.ok(events.some(row => row.kind === 'agent.finished' && row.data.toolUseId === child.data.toolUseId))
+      assert.ok(!events.some(row => row.kind === 'tool.called' && row.data.toolUseId.startsWith('isolated-child-tool-')))
+      if (delegate === 'background') {
+        assert.deepEqual(events.filter(row => row.kind === 'background.changed').map(row => row.data.count), [1, 0])
+      }
+    }
+  })
   await check('denied proposal leaves record unchanged; allow commits exact server provenance', async () => {
     await prompt('writer', { run: 'denied', id: note.id, proposal: proposal(note, 'denied-update', 'MUST_NOT_COMMIT') })
     const denied = await card('writer')

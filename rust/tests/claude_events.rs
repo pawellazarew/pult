@@ -312,43 +312,133 @@ fn untagged_background_notice_drain_is_deferred_but_tagged_zero_turn_command_fin
     );
 }
 #[test]
-fn subagents_and_background_are_explicitly_deferred_without_fake_tree_or_root_text() {
-    let (mut n, c) = setup(Limits::default());
-    let mut child = assistant("child secret text");
-    child["parent_tool_use_id"] = json!("parent-tool");
-    let batch = push(&mut n, &c, child);
-    assert!(batch.drafts.is_empty());
-    assert!(matches!(
-        batch.signals[0],
-        Signal::Deferred(Deferred::Subagent)
-    ));
-    let batch = push(
-        &mut n,
-        &c,
-        json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"agent-id","name":"Agent","input":{"prompt":"private"}}]}}),
-    );
-    assert!(batch.drafts.is_empty());
-    assert!(matches!(
-        batch.signals[0],
-        Signal::Deferred(Deferred::Subagent)
-    ));
-    let batch = push(
-        &mut n,
-        &c,
-        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"agent-id","content":"Async agent launched"}]}}),
-    );
-    assert!(batch.drafts.is_empty());
-    let batch = push(
-        &mut n,
-        &c,
-        json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"description":"private"}]}),
-    );
-    assert!(batch.drafts.is_empty());
-    assert!(matches!(
-        batch.signals[0],
-        Signal::Deferred(Deferred::Background)
-    ));
+fn recorded_subagents_and_background_match_node_until_work_is_proved_complete() {
+    for name in ["06-subagent.jsonl", "12-background-live.jsonl"] {
+        let frames = fixture(name);
+        let sid = frames
+            .iter()
+            .find_map(|frame| frame["session_id"].as_str())
+            .unwrap();
+        let b = binding(sid, "input-uuid");
+        let c = TrustedCallback {
+            generation: b.generation,
+            ticket: b.ticket.clone(),
+        };
+        let mut mapper = Normalizer::new(b, Limits::default(), Box::new(LogRedactor)).unwrap();
+        let expected = node_oracle(&frames);
+        let lifecycle = |draft: &Value| {
+            matches!(
+                draft["kind"].as_str(),
+                Some("agent.spawned" | "agent.finished" | "background.changed" | "background.task")
+            ) || draft.get("parentId").is_some()
+        };
+        let mut child_text = 0;
+        let mut finished = 0;
+        let mut saw_result = false;
+        let mut root_result_while_pending = false;
+        for (frame, expected) in frames.iter().zip(expected.as_array().unwrap()) {
+            let batch = mapper.push(&c, frame);
+            assert!(
+                batch.fault.is_none(),
+                "Claude rejected recorded {name} frame"
+            );
+            assert!(
+                batch
+                    .signals
+                    .iter()
+                    .all(|signal| !matches!(signal, Signal::Deferred(Deferred::Subagent)))
+            );
+            let actual = drafts(&batch);
+            assert_eq!(
+                actual
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|draft| lifecycle(draft))
+                    .collect::<Vec<_>>(),
+                expected
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|draft| lifecycle(draft))
+                    .collect::<Vec<_>>(),
+                "{name} {} {}",
+                frame["type"],
+                frame["subtype"]
+            );
+            child_text += batch
+                .drafts
+                .iter()
+                .filter(|draft| draft.kind == Kind::MessageDone && draft.parent_id.is_some())
+                .count();
+            finished += batch
+                .drafts
+                .iter()
+                .filter(|draft| draft.kind == Kind::AgentFinished)
+                .count();
+            if let Some(result) = batch.terminal {
+                assert!(!saw_result);
+                assert!(result.ok);
+                saw_result = true;
+                root_result_while_pending = mapper.pending_background();
+            }
+            if saw_result && !mapper.pending_background() {
+                break;
+            }
+        }
+        assert!(saw_result && !mapper.pending_background());
+        assert!(child_text > 0);
+        assert_eq!(finished, 1);
+        assert_eq!(root_result_while_pending, name.starts_with("12-"));
+    }
 }
+#[test]
+fn task_notice_needs_an_empty_snapshot_and_a_finished_task_cannot_be_revived() {
+    let (mut n, c) = setup(Limits::default());
+    let active =
+        json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"task"}]});
+    let started =
+        json!({"type":"system","subtype":"task_started","task_id":"task","is_backgrounded":true});
+    let finished = json!({"type":"system","subtype":"task_notification","task_id":"task","status":"completed"});
+    assert!(push(&mut n, &c, active.clone()).fault.is_none());
+    assert!(n.awaiting_background_evidence());
+    assert!(push(&mut n, &c, started).fault.is_none());
+    assert!(!n.awaiting_background_evidence());
+    assert!(push(&mut n, &c, result("root answer")).terminal.unwrap().ok);
+    assert!(push(&mut n, &c, finished).fault.is_none());
+    assert!(n.pending_background());
+    assert_eq!(push(&mut n, &c, active).fault, Some(Error::Invalid));
+}
+
+#[test]
+fn foreground_subagents_need_their_own_result_and_foreign_child_frames_are_excluded() {
+    let (mut n, c) = setup(Limits::default());
+    let mut child = assistant("nested child text");
+    child["parent_tool_use_id"] = json!("parent-tool");
+    let batch = push(&mut n, &c, child.clone());
+    assert!(batch.drafts.is_empty());
+    assert!(matches!(
+        batch.signals[0],
+        Signal::Deferred(Deferred::Subagent)
+    ));
+    let batch = push(
+        &mut n,
+        &c,
+        json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"parent-tool","name":"Agent","input":{"prompt":"private"}}]}}),
+    );
+    assert_eq!(batch.drafts[0].kind, Kind::AgentSpawned);
+    assert!(batch.drafts[0].data.get("prompt").is_none());
+    let child = push(&mut n, &c, child);
+    assert_eq!(child.drafts[0].parent_id.as_deref(), Some("parent-tool"));
+    assert!(n.pending_background());
+    let child_result = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"parent-tool","content":"finished"}]}});
+    let closed = push(&mut n, &c, child_result.clone());
+    assert_eq!(closed.drafts[0].kind, Kind::AgentFinished);
+    assert!(push(&mut n, &c, child_result).ignored, "duplicate close");
+    assert!(!n.pending_background());
+    assert!(push(&mut n, &c, result("root answer")).terminal.unwrap().ok);
+}
+
 #[test]
 fn rate_limit_allowed_warning_is_not_terminal_and_rejected_is_a_signal() {
     let (mut n, c) = setup(Limits::default());
@@ -549,12 +639,16 @@ fn text_uses_utf16_units_and_batch_and_tool_state_are_bounded() {
         events: 1,
         ..Limits::default()
     });
-    assert!(push(&mut n, &c, json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"agent","name":"Agent","input":{}}]}})).fault.is_none());
-    let repeated = json!({"type":"tool_result","tool_use_id":"agent"});
+    for id in ["first", "second"] {
+        assert!(push(&mut n, &c, json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":"Agent","input":{}}]}})).fault.is_none());
+    }
     let batch = push(
         &mut n,
         &c,
-        json!({"type":"user","message":{"content":[repeated.clone(),repeated]}}),
+        json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"first"},
+            {"type":"tool_result","tool_use_id":"second"}
+        ]}}),
     );
     assert_eq!(batch.fault, Some(Error::Capacity));
     assert!(batch.signals.is_empty());

@@ -384,11 +384,7 @@ pub fn load_claude(
     absolute(&child_home)?;
     // Keep the source bytes: canonicalizing HOME here could silently change
     // which native settings the later child/resolver actually observes.
-    let managed_directory = if cfg!(target_os = "macos") {
-        PathBuf::from("/Library/Application Support/ClaudeCode")
-    } else {
-        PathBuf::from("/etc/claude-code")
-    };
+    let managed_directory = crate::claude_settings::Settings::managed_directory();
     let parsed = configuration(&home)?;
     executable(current_exe)?;
     let test = parent

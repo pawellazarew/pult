@@ -39,6 +39,35 @@ It passes unchanged to Worker and final input admission. Deadline expiration doe
 not detach owned IO or reset the timeout. Legacy Route A start_timeout semantics
 remain unchanged.
 
+## Installed ZCode ReadOnly
+
+ZCode 0.18.3 keeps Plan separate from the legacy mode field. On the audited
+bundled CLI, a fresh ReadOnly session starts directly in Plan and the V4
+conversation snapshot confirms `mode: build` and `planEnabled: true`. For a
+cold session on the Build base, the worker applies Plan with the current
+legacy revision. If the operation emits a mode change, the legacy subscription
+must replay the exact event for that session and sequence, with the Build mode
+and the Plan flag transitioning from false to true. A no-op needs a V4 snapshot
+with the exact subscription ID, epoch, session and matching legacy sequence.
+Cold history can put the V4 and legacy sequences in different domains. When
+that prevents correlation, the worker refuses input. Both paths confirm an
+unchanged legacy revision with no active turn or pending requests, and pin the
+same revision on the first input.
+
+This path requires the exact audited vendor `zcode.cjs` bundle with SHA-256
+`4d21a0e0fce9d961c80de5f11045cf56d7ccc890aae76f513f3437901e284b1d`.
+The worker checks the selected executable's contents and confirms the same
+regular file identity before admitting input. Other builds must prove Plan via
+an exact legacy `mode: plan`. A modern Guarded or Yolo base under Plan can
+still auto-approve some non-read-only MCP calls. Modern ReadOnly refuses those
+bases and other unaudited configurations before sending input.
+
+Offline scratch probes used the installed bundle to verify the fresh Plan
+snapshot and a cold resume of two imported synthetic history rows. Rust reached
+the first revision-pinned send in both cases. The probes intercepted both sends
+and denied network access for the CLI. Live model and account qualification
+remain open.
+
 ## Guard order
 
 Final Route A spawn acquires Registry before RuntimeState, checks exact current

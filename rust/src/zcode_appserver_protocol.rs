@@ -297,6 +297,37 @@ impl OutboundRequest {
             params,
         })
     }
+    pub fn plan_subscribe(id: RequestId, session_id: &str, connection: &str) -> Result<Self> {
+        let topic = conversation_topic(session_id)?;
+        identifier(connection)?;
+        Ok(Self {
+            id,
+            method: "v4/conversation/subscribe",
+            params: json!({"topic":topic,"clientMode":"desktop-continuous","connectionId":connection}),
+        })
+    }
+    pub fn plan_unsubscribe(
+        id: RequestId,
+        session_id: &str,
+        connection: &str,
+        subscription: &PlanSubscription,
+    ) -> Result<Self> {
+        let topic = conversation_topic(session_id)?;
+        identifier(connection)?;
+        Ok(Self {
+            id,
+            method: "v4/conversation/unsubscribe",
+            params: json!({"topic":topic,"connectionId":connection,"subscriptionId":subscription.id}),
+        })
+    }
+    pub fn plan_read(id: RequestId, session_id: &str) -> Result<Self> {
+        identifier(session_id)?;
+        Ok(Self {
+            id,
+            method: "session/read",
+            params: json!({"sessionId":session_id}),
+        })
+    }
     /// Encoding does not mean delivery. Unknown send outcomes must never be automatically replayed.
     pub fn send(
         id: RequestId,
@@ -314,6 +345,13 @@ impl OutboundRequest {
             method: "session/send",
             params: json!({"sessionId":session_id,"inputId":input_id,"queryId":query_id,"content":content}),
         })
+    }
+    pub fn at_revision(mut self, revision: u64) -> Result<Self> {
+        if self.method != "session/send" || revision > JS_SAFE_INTEGER {
+            return Err(ProtocolError::Unsupported);
+        }
+        self.params["expectedRevision"] = json!(revision);
+        Ok(self)
     }
     pub fn close(id: RequestId, session_id: &str) -> Result<Self> {
         identifier(session_id)?;
@@ -360,6 +398,8 @@ pub enum Incoming {
     TurnStarted(TurnStartedCandidate),
     Reverse(ReverseRequest),
     Notification(BoundedNotification),
+    Advisory,
+    PlanProjection(PlanProjection),
 }
 /// Recognized, bounded observability only. It must never mint Driver or owner authority.
 pub struct BoundedNotification {
@@ -398,6 +438,51 @@ pub struct SubscribeAcknowledgement {
     snapshot: Option<Value>,
 }
 impl SubscribeAcknowledgement {
+    pub fn verify_plan_change(
+        &self,
+        after_seq: u64,
+        current: &SnapshotAcknowledgement,
+    ) -> Result<()> {
+        if self.session_id != current.session_id
+            || self.event_seq != current.event_seq
+            || after_seq.checked_add(1) != Some(current.event_seq)
+            || self.snapshot.is_some()
+        {
+            return Err(ProtocolError::CorrelationMismatch);
+        }
+        let [event] = self.events.as_slice() else {
+            return Err(ProtocolError::CorrelationMismatch);
+        };
+        let event = object(event)?;
+        if uint(&event["seq"])? != current.event_seq
+            || event["type"] != "session.updated"
+            || event["deliveryKind"] != "desktop-continuous"
+            || event.contains_key("turnId")
+        {
+            return Err(ProtocolError::CorrelationMismatch);
+        }
+        let payload = object(&event["payload"])?;
+        fields(
+            payload,
+            &[
+                "mode",
+                "planEnabled",
+                "previousMode",
+                "previousPlanEnabled",
+                "source",
+            ],
+            &[],
+        )?;
+        if payload["mode"] != "build"
+            || payload["previousMode"] != "build"
+            || payload["planEnabled"] != true
+            || payload["previousPlanEnabled"] != false
+            || payload["source"] != "command"
+        {
+            return Err(ProtocolError::Unsupported);
+        }
+        Ok(())
+    }
     pub fn untrusted_events(&self) -> &[Value] {
         &self.events
     }
@@ -410,6 +495,7 @@ pub enum SnapshotMethod {
     Create,
     Resume,
     SetMode,
+    VerifyPlan,
 }
 /// Pinned identity/header extraction only; opaque sections are NOT fully schema validated.
 pub struct SnapshotAcknowledgement {
@@ -421,12 +507,43 @@ pub struct SnapshotAcknowledgement {
     pub state_revision: u64,
     pub event_seq: u64,
     pub active_turn_id: Option<String>,
+    pub has_pending_requests: bool,
+    pub projection_ready: bool,
     opaque_snapshot: Value,
 }
 impl SnapshotAcknowledgement {
     /// Untrusted bounded data for a future projection parser. It conveys no execution authority.
     pub fn untrusted_snapshot(&self) -> &Value {
         &self.opaque_snapshot
+    }
+}
+pub struct PlanSubscription {
+    id: String,
+    epoch: String,
+}
+/// Initial, complete V4 conversation snapshot carrying the separate native Plan flag.
+pub struct PlanProjection {
+    session_id: String,
+    subscription_id: String,
+    epoch: String,
+    mode: SessionMode,
+    plan_enabled: bool,
+    seq: u64,
+    revision: u64,
+}
+impl PlanProjection {
+    pub fn verifies(
+        &self,
+        subscription: &PlanSubscription,
+        prior: &SnapshotAcknowledgement,
+    ) -> bool {
+        self.session_id == prior.session_id
+            && self.subscription_id == subscription.id
+            && self.epoch == subscription.epoch
+            && self.mode == prior.session_mode
+            && self.plan_enabled
+            && self.seq == prior.event_seq
+            && self.revision == 0
     }
 }
 impl Response {
@@ -511,6 +628,30 @@ impl Response {
                 .map(|v| v.as_bool().ok_or(ProtocolError::InvalidShape))
                 .transpose()?,
         })
+    }
+    pub fn plan_subscribe_ack(self, expected: &RequestId) -> Result<PlanSubscription> {
+        let v = self.result(expected)?;
+        let o = object(&v)?;
+        fields(o, &["ack"], &[])?;
+        let ack = object(&o["ack"])?;
+        fields(
+            ack,
+            &["subscriptionId", "mode", "logEpoch"],
+            &["openTiming"],
+        )?;
+        if ack["mode"] != "snapshot" {
+            return Err(ProtocolError::Unsupported);
+        }
+        if let Some(timing) = ack.get("openTiming") {
+            object(timing)?;
+        }
+        Ok(PlanSubscription {
+            id: id_field(ack, "subscriptionId")?.into(),
+            epoch: id_field(ack, "logEpoch")?.into(),
+        })
+    }
+    pub fn plan_unsubscribe_ack(self, expected: &RequestId) -> Result<()> {
+        fields(object(&self.result(expected)?)?, &[], &[])
     }
     /// The caller supplies the pending request method, never a peer-provided authorization tag.
     pub fn snapshot_ack(
@@ -597,9 +738,8 @@ impl Response {
         let workspace_key = id_field(w, "workspaceKey")?.to_owned();
         object(&o["settings"])?;
         let projection = object(&o["projection"])?;
-        if id_field(projection, "sessionId")? != session_id {
-            return Err(ProtocolError::CorrelationMismatch);
-        }
+        let projection_id = id_field(projection, "sessionId")?;
+        let projection_ready = projection_id == session_id;
         let runtime = object(&o["runtime"])?;
         fields(
             runtime,
@@ -623,11 +763,36 @@ impl Response {
         if let Some(v) = runtime.get("activeTurnKind") {
             enum_string(v, &["regular", "compact", "rewind"])?;
         }
-        for id in array(&runtime["pendingRequestIds"], 0, MAX_NODES)? {
+        let pending_requests = array(&runtime["pendingRequestIds"], 0, MAX_NODES)?;
+        for id in pending_requests {
             identifier(id.as_str().ok_or(ProtocolError::InvalidShape)?)?;
         }
-        if !o["messages"].is_array() {
-            return Err(ProtocolError::InvalidShape);
+        let messages = o["messages"]
+            .as_array()
+            .ok_or(ProtocolError::InvalidShape)?;
+        // Installed ZCode 0.18.3 initially returns a blank projection while
+        // the authoritative create header already matches. Only a pristine
+        // create may defer projection correlation. Plan also brackets its V4
+        // proof with a read of that same pristine legacy state.
+        if !(projection_ready
+            || (matches!(method, SnapshotMethod::Create | SnapshotMethod::VerifyPlan)
+                && projection_id == "unknown"
+                && session["status"] == "idle"
+                && active_turn_id.is_none()
+                && pending_requests.is_empty()
+                && messages.is_empty()
+                && projection.get("status").is_some_and(|v| v == "idle")
+                && projection.get("turnCount").and_then(Value::as_u64) == Some(0)
+                && ["pendingPermissions", "activeToolCalls", "backgroundJobs"]
+                    .into_iter()
+                    .all(|key| {
+                        projection
+                            .get(key)
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                    })))
+        {
+            return Err(ProtocolError::CorrelationMismatch);
         }
         for k in ["todos", "todoGroups", "slashCommands"] {
             if let Some(v) = o.get(k)
@@ -648,6 +813,8 @@ impl Response {
             state_revision,
             event_seq,
             active_turn_id,
+            has_pending_requests: !pending_requests.is_empty(),
+            projection_ready,
             opaque_snapshot: v,
         })
     }
@@ -672,13 +839,38 @@ pub enum ReverseRequest {
         session_id: String,
         request_id: String,
         payload: NativePermissionPayload,
+        payload_fingerprint: [u8; 32],
     },
     UserInput {
         id: RequestId,
         session_id: String,
         request_id: String,
+        questions: Option<NativeQuestions>,
+        payload_fingerprint: [u8; 32],
+    },
+    OfficialMcpAuthHeaders {
+        id: RequestId,
+        workspace_path: String,
+        workspace_key: String,
     },
 }
+/// Bounded AskUserQuestion content. Only the exact turn can make it answerable.
+pub struct NativeQuestions {
+    pub(crate) turn_id: String,
+    pub(crate) tool_call_id: String,
+    pub(crate) questions: Vec<NativeQuestion>,
+}
+pub(crate) struct NativeQuestion {
+    pub text: String,
+    pub header: String,
+    pub multi_select: bool,
+    pub options: Vec<NativeQuestionOption>,
+}
+pub(crate) struct NativeQuestionOption {
+    pub label: String,
+    pub description: Option<String>,
+}
+
 /// Strictly validated but UNTRUSTED native data. Neither state authorizes a reply.
 /// Secret-bearing payloads deliberately implement no Clone, Debug or serde traits.
 /// ```compile_fail
@@ -813,14 +1005,22 @@ fn raw_span(parent: &RawValue, field: &RawValue) -> Result<Range<usize>> {
     }
     Ok(start..end)
 }
+// Installed ZCode reannounces an interaction under fresh RPC IDs. Hash
+// the entire validated params bytes without retaining another private payload.
+fn payload_fingerprint(params: &RawValue) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(params.get()).into()
+}
+
 fn permission_payload(
     body: &[u8],
     id: &RequestId,
     session_id: &str,
     request_id: &str,
-) -> Result<NativePermissionPayload> {
+) -> Result<(NativePermissionPayload, [u8; 32])> {
     let raw: RawParams<'_> =
         serde_json::from_slice(body).map_err(|_| ProtocolError::InvalidJson)?;
+    let fingerprint = payload_fingerprint(raw.params);
     // Count the one raw backing, fixed fields/enum metadata and correlation strings
     // already retained by ReverseRequest. There are no retained input/options copies.
     let id_bytes = match id {
@@ -836,8 +1036,9 @@ fn permission_payload(
         .saturating_add(session_id.len())
         .saturating_add(request_id.len());
     if retained > MAX_PERMISSION_RETENTION_BYTES {
-        return Ok(NativePermissionPayload::ConservativeOnly(
-            PermissionPayloadLimit::RetentionBudget,
+        return Ok((
+            NativePermissionPayload::ConservativeOnly(PermissionPayloadLimit::RetentionBudget),
+            fingerprint,
         ));
     }
     let p: RawPermissionFields<'_> =
@@ -861,12 +1062,15 @@ fn permission_payload(
         .origin
         .map(|field| raw_span(raw.params, field))
         .transpose()?;
-    Ok(NativePermissionPayload::Retained(NativePermissionData {
-        params: raw.params.to_owned(),
-        fields,
-        turn_id,
-        origin,
-    }))
+    Ok((
+        NativePermissionPayload::Retained(NativePermissionData {
+            params: raw.params.to_owned(),
+            fields,
+            turn_id,
+            origin,
+        }),
+        fingerprint,
+    ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -875,11 +1079,51 @@ pub enum RuntimePreferencesScope {
     UserExecution,
 }
 impl ReverseRequest {
+    pub(crate) fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::RuntimePreferences { session_id, .. }
+            | Self::Permission { session_id, .. }
+            | Self::UserInput { session_id, .. } => Some(session_id),
+            Self::OfficialMcpAuthHeaders { .. } => None,
+        }
+    }
+
+    pub(crate) fn interaction_announcement(&self) -> Option<(&str, &[u8; 32])> {
+        match self {
+            Self::Permission {
+                request_id,
+                payload_fingerprint,
+                ..
+            }
+            | Self::UserInput {
+                request_id,
+                payload_fingerprint,
+                ..
+            } => Some((request_id, payload_fingerprint)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn interaction_turn(&self) -> Option<String> {
+        match self {
+            Self::Permission {
+                payload: NativePermissionPayload::Retained(data),
+                ..
+            } if data.untrusted_origin().is_none() => data.untrusted_turn_id(),
+            Self::UserInput {
+                questions: Some(data),
+                ..
+            } => Some(data.turn_id.clone()),
+            _ => None,
+        }
+    }
+
     pub fn id(&self) -> &RequestId {
         match self {
             Self::RuntimePreferences { id, .. }
             | Self::Permission { id, .. }
-            | Self::UserInput { id, .. } => id,
+            | Self::UserInput { id, .. }
+            | Self::OfficialMcpAuthHeaders { id, .. } => id,
         }
     }
     /// Static conservative reply. Never reflect JSON-provided options into authority.
@@ -894,6 +1138,9 @@ impl ReverseRequest {
             }
             Self::UserInput { .. } => {
                 json!({"action":"cancel","reason":"Host input is unavailable"})
+            }
+            Self::OfficialMcpAuthHeaders { .. } => {
+                json!({"ok":false,"reason":"official_auth_unavailable"})
             }
         };
         encode(json!({"id":self.id().value(),"result":result}))
@@ -992,6 +1239,17 @@ pub fn decode_frame_with_limits(frame: &[u8], limits: DecodeLimits) -> Result<In
     let method = string_field(o, "method", 128, true)?;
     if !o.contains_key("id") {
         return match method {
+            "v4/conversation/contextCompositionChanged" => {
+                let params = object(&o["params"])?;
+                fields(params, &["sessionId", "revision"], &[])?;
+                id_field(params, "sessionId")?;
+                uint(&params["revision"])?;
+                Ok(Incoming::Notification(BoundedNotification {
+                    method: "v4/conversation/contextCompositionChanged",
+                    params: o["params"].clone(),
+                }))
+            }
+            "v4/conversation/frame" => plan_projection(&o["params"]).map(Incoming::PlanProjection),
             "session/event" => {
                 session_event_envelope(&o["params"])?;
                 if o["params"]["type"] == "turn.started" {
@@ -1010,6 +1268,14 @@ pub fn decode_frame_with_limits(frame: &[u8], limits: DecodeLimits) -> Result<In
                     params: o["params"].clone(),
                 }))
             }
+            "startup/storageState" => {
+                storage_startup(&o["params"])?;
+                Ok(Incoming::Advisory)
+            }
+            "session/lifecycle/changed" => {
+                session_lifecycle(&o["params"])?;
+                Ok(Incoming::Advisory)
+            }
             "startup/pluginsDegraded" => {
                 let p = object(&o["params"])?;
                 fields(p, &["reason"], &[])?;
@@ -1027,6 +1293,169 @@ pub fn decode_frame_with_limits(frame: &[u8], limits: DecodeLimits) -> Result<In
     let id = RequestId::parse(o.get("id").ok_or(ProtocolError::Unsupported)?)?;
     reverse(id, method, &o["params"], body).map(Incoming::Reverse)
 }
+fn conversation_topic(session_id: &str) -> Result<String> {
+    identifier(session_id)?;
+    if session_id.contains('/') {
+        return Err(ProtocolError::InvalidShape);
+    }
+    Ok(format!("conversation/{session_id}"))
+}
+fn plan_projection(value: &Value) -> Result<PlanProjection> {
+    let outer = object(value)?;
+    fields(
+        outer,
+        &[
+            "wireVersion",
+            "kind",
+            "deliveryKind",
+            "logicalFrameId",
+            "logicalFrameOrdinal",
+            "topic",
+            "subscriptionId",
+            "frame",
+        ],
+        &[],
+    )?;
+    if outer["wireVersion"] != 3
+        || outer["kind"] != "complete"
+        || outer["deliveryKind"] != "initial"
+        || outer["logicalFrameOrdinal"] != 1
+    {
+        return Err(ProtocolError::Unsupported);
+    }
+    let subscription_id = id_field(outer, "subscriptionId")?;
+    if id_field(outer, "logicalFrameId")? != format!("{subscription_id}-lf-1") {
+        return Err(ProtocolError::CorrelationMismatch);
+    }
+    let frame = object(&outer["frame"])?;
+    fields(
+        frame,
+        &[
+            "topic",
+            "subscriptionId",
+            "sentAt",
+            "fromSeq",
+            "toSeq",
+            "payload",
+        ],
+        &[],
+    )?;
+    let seq = uint(&frame["toSeq"])?;
+    uint(&frame["sentAt"])?;
+    let payload = object(&frame["payload"])?;
+    fields(payload, &["kind", "snapshot"], &[])?;
+    if payload["kind"] != "snapshot" {
+        return Err(ProtocolError::Unsupported);
+    }
+    let snapshot = object(&payload["snapshot"])?;
+    let session_id = id_field(snapshot, "sessionId")?;
+    let topic = conversation_topic(session_id)?;
+    if outer["topic"] != topic
+        || frame["topic"] != topic
+        || id_field(frame, "subscriptionId")? != subscription_id
+        || uint(&frame["fromSeq"])? != seq
+        || uint(&snapshot["seq"])? != seq
+    {
+        return Err(ProtocolError::CorrelationMismatch);
+    }
+    if snapshot["protocolVersion"] != 1 {
+        return Err(ProtocolError::Unsupported);
+    }
+    let config = object(&snapshot["config"])?;
+    Ok(PlanProjection {
+        session_id: session_id.into(),
+        subscription_id: subscription_id.into(),
+        epoch: id_field(snapshot, "logEpoch")?.into(),
+        mode: SessionMode::parse(&config["mode"])?,
+        plan_enabled: config["planEnabled"]
+            .as_bool()
+            .ok_or(ProtocolError::InvalidShape)?,
+        seq,
+        revision: uint(&snapshot["revision"])?,
+    })
+}
+// Observed v1 notifications are discarded after bounded validation. Even a
+// ready/unloaded state carries no creation, routing or process-cleanup proof.
+fn storage_startup(value: &Value) -> Result<()> {
+    let o = object(value)?;
+    fields(
+        o,
+        &[
+            "schemaVersion",
+            "attemptId",
+            "sequence",
+            "databaseId",
+            "databaseKind",
+            "phase",
+            "elapsedMs",
+        ],
+        &[
+            "migration",
+            "completed",
+            "total",
+            "migrationId",
+            "errorCode",
+        ],
+    )?;
+    string_field(o, "attemptId", 128, true)?;
+    string_field(o, "databaseId", 128, true)?;
+    enum_string(&o["databaseKind"], &["session", "tasks-index"])?;
+    enum_string(
+        &o["phase"],
+        &[
+            "checking",
+            "waiting_for_lock",
+            "migrating",
+            "committing",
+            "ready",
+            "failed",
+        ],
+    )?;
+    if o["schemaVersion"] != 1
+        || uint(&o["sequence"])? == 0
+        || !o["elapsedMs"]
+            .as_f64()
+            .is_some_and(|ms| ms.is_finite() && ms >= 0.0)
+    {
+        return Err(ProtocolError::InvalidShape);
+    }
+    for key in ["completed", "total"] {
+        if let Some(count) = o.get(key) {
+            uint(count)?;
+        }
+    }
+    for key in ["migrationId", "errorCode"] {
+        optional_text(o, key, 256)?;
+    }
+    if let Some(migration) = o.get("migration") {
+        object(migration)?;
+    }
+    if o["phase"] == "failed" && !o.contains_key("errorCode") {
+        return Err(ProtocolError::InvalidShape);
+    }
+    Ok(())
+}
+
+fn session_lifecycle(value: &Value) -> Result<()> {
+    let o = object(value)?;
+    fields(
+        o,
+        &["sessionId", "state", "generation", "revision", "lastError"],
+        &[],
+    )?;
+    id_field(o, "sessionId")?;
+    enum_string(
+        &o["state"],
+        &["unloaded", "starting", "ready", "stopping", "failed"],
+    )?;
+    uint(&o["generation"])?;
+    uint(&o["revision"])?;
+    if !o["lastError"].is_null() {
+        string_field(o, "lastError", 4096, false)?;
+    }
+    Ok(())
+}
+
 const SESSION_EVENT_TYPES: &[&str] = &[
     "session.created",
     "session.resumed",
@@ -1233,6 +1662,33 @@ fn reverse(id: RequestId, method: &str, v: &Value, body: &[u8]) -> Result<Revers
                 scope,
             })
         }
+        "interaction/requestOfficialMcpAuthHeaders" => {
+            fields(
+                o,
+                &["requestId", "workspace", "pluginId", "targetOrigin"],
+                &["consumer", "mcpKey"],
+            )?;
+            id_field(o, "requestId")?;
+            id_field(o, "pluginId")?;
+            string_field(o, "targetOrigin", 4096, true)?;
+            match (o.get("consumer"), o.get("mcpKey")) {
+                (Some(consumer), None) if consumer == "plugin-command" => {}
+                (None, Some(_)) => {
+                    id_field(o, "mcpKey")?;
+                }
+                (Some(consumer), Some(_)) if consumer == "mcp-server" => {
+                    id_field(o, "mcpKey")?;
+                }
+                _ => return Err(ProtocolError::InvalidShape),
+            }
+            workspace(&o["workspace"])?;
+            let workspace = object(&o["workspace"])?;
+            Ok(ReverseRequest::OfficialMcpAuthHeaders {
+                id,
+                workspace_path: string_field(workspace, "workspacePath", 4096, true)?.into(),
+                workspace_key: id_field(workspace, "workspaceKey")?.into(),
+            })
+        }
         "interaction/requestPermission" => {
             fields(
                 o,
@@ -1276,12 +1732,14 @@ fn reverse(id: RequestId, method: &str, v: &Value, body: &[u8]) -> Result<Revers
             }
             let session_id = id_field(o, "sessionId")?;
             let request_id = id_field(o, "requestId")?;
-            let payload = permission_payload(body, &id, session_id, request_id)?;
+            let (payload, payload_fingerprint) =
+                permission_payload(body, &id, session_id, request_id)?;
             Ok(ReverseRequest::Permission {
                 id,
                 session_id: session_id.into(),
                 request_id: request_id.into(),
                 payload,
+                payload_fingerprint,
             })
         }
         "interaction/requestUserInput" => {
@@ -1330,15 +1788,103 @@ fn reverse(id: RequestId, method: &str, v: &Value, body: &[u8]) -> Result<Revers
                     }
                 }
             }
+            let raw: RawParams<'_> =
+                serde_json::from_slice(body).map_err(|_| ProtocolError::InvalidJson)?;
             Ok(ReverseRequest::UserInput {
                 id,
                 session_id: id_field(o, "sessionId")?.into(),
                 request_id: id_field(o, "requestId")?.into(),
+                questions: native_questions(o),
+                payload_fingerprint: payload_fingerprint(raw.params),
             })
         }
         _ => Err(ProtocolError::Unsupported),
     }
 }
+fn native_questions(params: &Map<String, Value>) -> Option<NativeQuestions> {
+    // V0.18.3's local AskUserQuestion maps option label to value. Other
+    // requestUserInput profiles include plan approval and MCP elicitation.
+    if params.get("toolName")?.as_str()? != "AskUserQuestion"
+        || params.get("schema")? != &json!({"toolName":"AskUserQuestion"})
+        || params.contains_key("origin")
+    {
+        return None;
+    }
+    let display = params.get("questions")?;
+    let original = params.get("input")?.get("questions")?.as_array()?;
+    let shown = display.as_array()?;
+    if shown.len() != original.len()
+        || !(1..=8).contains(&shown.len())
+        || serde_json::to_vec(display).ok()?.len() > 48 * 1024
+    {
+        return None;
+    }
+    let mut titles = std::collections::HashSet::new();
+    let mut questions = Vec::with_capacity(shown.len());
+    for (question, source) in shown.iter().zip(original) {
+        let title = question.get("question")?.as_str()?;
+        let header = question.get("header")?.as_str()?;
+        let multi_select = question
+            .get("multiSelect")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if matches!(title, "__proto__" | "constructor" | "prototype")
+            || title != title.trim()
+            || !titles.insert(title)
+            || source.get("question")?.as_str()? != title
+            || source.get("header")?.as_str()? != header
+            || source
+                .get("multiSelect")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                != multi_select
+        {
+            return None;
+        }
+        let options = question.get("options")?.as_array()?;
+        let original_options = source.get("options")?.as_array()?;
+        if options.len() != original_options.len() {
+            return None;
+        }
+        let mut labels = std::collections::HashSet::new();
+        let parsed = options
+            .iter()
+            .zip(original_options)
+            .map(|(option, source)| {
+                let label = option.get("label")?.as_str()?;
+                if !labels.insert(label)
+                    || label != label.trim()
+                    || option.get("value")?.as_str()? != label
+                    || source.get("label")?.as_str()? != label
+                    || option.get("description") != source.get("description")
+                    || option.get("preview").is_some()
+                    || source.get("preview").is_some()
+                {
+                    return None;
+                }
+                Some(NativeQuestionOption {
+                    label: label.to_owned(),
+                    description: option
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        questions.push(NativeQuestion {
+            text: title.to_owned(),
+            header: header.to_owned(),
+            multi_select,
+            options: parsed,
+        });
+    }
+    Some(NativeQuestions {
+        turn_id: params.get("turnId")?.as_str()?.into(),
+        tool_call_id: params.get("toolCallId")?.as_str()?.into(),
+        questions,
+    })
+}
+
 fn permission_response(v: &Value) -> Result<()> {
     let o = object(v)?;
     fields(

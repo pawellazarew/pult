@@ -43,6 +43,7 @@ struct Entry {
     changed: Notify,
     files: Mutex<Option<Files>>,
     memory: Mutex<Option<MemoryPrepared>>,
+    warm_servers: Mutex<Option<Value>>,
     cleanup: tokio::sync::Mutex<()>,
 }
 struct MemoryPrepared {
@@ -271,6 +272,12 @@ impl Factory {
         {
             return Err(failure());
         }
+        if config["mcpServers"]
+            .as_object()
+            .is_some_and(|servers| servers.len() == 1 && servers.contains_key("pult"))
+        {
+            *entry.warm_servers.lock().map_err(|_| failure())? = Some(config["mcpServers"].clone());
+        }
         Ok(self
             .home
             .join("run")
@@ -345,6 +352,7 @@ impl ScopedMcp for Factory {
             changed: Notify::new(),
             files: Mutex::new(None),
             memory: Mutex::new(None),
+            warm_servers: Mutex::new(None),
             cleanup: tokio::sync::Mutex::new(()),
         });
         {
@@ -441,11 +449,11 @@ impl ScopedMcp for Factory {
             } else {
                 result
             };
+            entry.done.store(true, Ordering::Release);
+            entry.changed.notify_waiters();
             if send.send(result).is_err() {
                 factory.cancel(&entry);
             }
-            entry.done.store(true, Ordering::Release);
-            entry.changed.notify_waiters();
         });
         Box::pin(async move {
             let mut wait = wait;
@@ -484,6 +492,21 @@ impl ScopedMcp for Factory {
             Ok(memory.as_ref().map(|memory| memory.catalog.clone()))
         })();
         Box::pin(async move { result })
+    }
+    fn warm_servers(&self, ticket: &Ticket, generation: u64) -> Option<Value> {
+        let entry = self
+            .entries
+            .lock()
+            .ok()?
+            .get(&(ticket.clone(), generation))
+            .cloned()?;
+        if !entry.done.load(Ordering::Acquire) || entry.cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        let servers = entry.warm_servers.lock().ok()?.clone();
+        (!entry.cancelled.load(Ordering::Acquire))
+            .then_some(servers)
+            .flatten()
     }
     fn check(&self, ticket: &Ticket, generation: u64) -> bool {
         let entry = self

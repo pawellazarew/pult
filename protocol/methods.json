@@ -95,32 +95,86 @@
     {
       "name": "agent.commands",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.commands.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Owner command suggestions from local provider listing probes. Cache refresh follows TTL and explicit force; warm runtime invalidation is separate.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "provider": { "type": "string", "enum": ["claude", "codex", "zcode"] },
+          "scope": { "type": "string", "enum": ["general", "project"] },
+          "cwd": { "type": "string" },
+          "force": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "provider": { "type": "string" },
+          "cwd": { "type": "string" },
+          "commands": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+          "at": { "type": "integer" },
+          "error": { "type": "string" }
+        },
+        "required": ["provider", "cwd", "commands", "at"],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.configure",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.configure.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Owner changes to model, effort, service tier and explicitly selected access take effect on the next turn. The Rust preview checks Claude inherited access and stores explicit folder preferences. Browser suspension and live provider catalog checks remain separate.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "model": { "type": "string" },
+          "effort": { "type": "string" },
+          "serviceTier": { "type": "string", "enum": ["default", "fast"] },
+          "approval": { "type": "string", "enum": ["read-only", "ask", "workspace", "full"] },
+          "confirm": { "type": "boolean" },
+          "consentRev": { "type": "integer" },
+          "grant": { "type": "string", "enum": ["cli-once"] }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "changes": { "type": "object", "additionalProperties": true },
+          "when": { "type": "string", "enum": ["next_turn"] }
+        },
+        "required": ["name", "changes", "when"],
+        "additionalProperties": true
+      }
     },
     {
       "name": "agent.export",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.export.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Write the complete current session history as a private Markdown file.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {"path": {"type": "string"}, "bytes": {"type": "integer"}},
+        "required": ["path", "bytes"],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.import",
@@ -231,12 +285,52 @@
     {
       "name": "agent.preflight",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.preflight.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Inspect the working folder, remembered access and effective Claude default mode without starting a provider.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "cwd": { "type": "string" },
+          "worktree": { "type": "boolean" }
+        },
+        "required": ["cwd"],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "cwd": { "type": "string" },
+          "ok": { "type": "boolean" },
+          "refusal": { "type": "string", "enum": ["missing", "covers_pult_home"] },
+          "home": { "type": "string" },
+          "folder": {
+            "oneOf": [
+              { "type": "null" },
+              {
+                "type": "object",
+                "properties": {
+                  "key": { "type": "string" },
+                  "display": { "type": "string" },
+                  "dev": { "type": "string" },
+                  "ino": { "type": "string" },
+                  "mapped": { "type": "boolean" },
+                  "changed": { "type": "boolean" },
+                  "access": { "type": "string", "enum": ["read-only", "ask", "workspace", "full", "inherit"] },
+                  "accessSetAt": { "type": "string" },
+                  "lastUsedAt": { "type": "string" }
+                },
+                "required": ["key", "display", "dev", "ino"],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "inheritMode": { "type": "string" }
+        },
+        "required": ["cwd", "ok"],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.prompt",
@@ -1199,7 +1293,7 @@
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation with explicit settings, optional request receipts and memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation or first prompt with a request receipt, optional draft claim and folder identity. Reserve a session name before importing first-prompt attachments. Claude project chats can inherit access after the same effective-mode and consent checks. Explicit approval selection is required for inherited access from links. A shell start can remember its explicit folder access after the first prompt is accepted. Worktree setup and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -1219,6 +1313,46 @@
           },
           "cwd": {
             "type": "string"
+          },
+          "prompt": { "type": "string" },
+          "reserveOnly": { "type": "boolean" },
+          "rememberAccess": { "type": "boolean" },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string" },
+                "name": { "type": "string" },
+                "bytes": { "type": "integer" },
+                "mime": { "type": "string" },
+                "kind": { "type": "string", "enum": ["file", "directory", "file-reference"] }
+              },
+              "required": ["path", "name", "bytes", "mime", "kind"],
+              "additionalProperties": false
+            }
+          },
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "rev": { "type": "integer" },
+              "owner": { "type": "string" }
+            },
+            "required": ["id", "rev", "owner"],
+            "additionalProperties": false
+          },
+          "origin": { "type": "string", "enum": ["user", "link"] },
+          "approvalOrigin": { "type": "string", "enum": ["explicit"] },
+          "folder": {
+            "type": "object",
+            "properties": {
+              "key": { "type": "string" },
+              "dev": { "type": "string" },
+              "ino": { "type": "string" }
+            },
+            "required": ["key", "dev", "ino"],
+            "additionalProperties": false
           },
           "scope": {
             "type": "string",
@@ -1249,7 +1383,8 @@
               "read-only",
               "ask",
               "workspace",
-              "full"
+              "full",
+              "inherit"
             ]
           },
           "confirm": {
@@ -1303,70 +1438,92 @@
         "additionalProperties": false
       },
       "resultSchema": {
-        "type": "object",
-        "properties": {
-          "requestId": {
-            "type": "string"
-          },
-          "phase": {
-            "type": "string",
-            "enum": ["registered", "prompt-accepted", "running"]
-          },
-          "promptSent": {
-            "type": "boolean"
-          },
-          "name": {
-            "type": "string"
-          },
-          "provider": {
-            "type": "string"
-          },
-          "cwd": {
-            "type": "string"
-          },
-          "mode": {
-            "type": "string"
-          },
-          "createdAt": {
-            "type": "string"
-          },
-          "lastStatus": {
-            "type": "string"
-          },
-          "lastEventId": {
-            "type": "integer"
-          },
-          "memory": {
+        "oneOf": [
+          {
             "type": "object",
             "properties": {
-              "read": {
+              "requestId": { "type": "string" },
+              "name": { "type": "string" },
+              "phase": { "type": "string", "enum": ["name-reserved", "registered", "prompt-accepted", "running"] }
+            },
+            "required": ["requestId", "name", "phase"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "requestId": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["registered", "prompt-accepted", "running"]
+              },
+              "promptSent": {
                 "type": "boolean"
               },
-              "write": {
-                "type": "string",
-                "enum": [
-                  "off",
-                  "ask"
-                ]
+              "duplicate": { "type": "boolean" },
+              "promptDiffers": { "type": "boolean" },
+              "promptError": {
+                "type": "object",
+                "properties": { "code": { "type": "string" }, "message": { "type": "string" } },
+                "required": ["code", "message"],
+                "additionalProperties": false
+              },
+              "name": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "lastStatus": {
+                "type": "string"
+              },
+              "lastEventId": {
+                "type": "integer"
+              },
+              "memory": {
+                "type": "object",
+                "properties": {
+                  "read": {
+                    "type": "boolean"
+                  },
+                  "write": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "ask"
+                    ]
+                  }
+                },
+                "required": [
+                  "read",
+                  "write"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
-              "read",
-              "write"
+              "name",
+              "provider",
+              "cwd",
+              "mode",
+              "createdAt",
+              "lastStatus",
+              "lastEventId"
             ],
-            "additionalProperties": false
+            "additionalProperties": true
           }
-        },
-        "required": [
-          "name",
-          "provider",
-          "cwd",
-          "mode",
-          "createdAt",
-          "lastStatus",
-          "lastEventId"
-        ],
-        "additionalProperties": true
+        ]
       }
     },
     {
@@ -1694,62 +1851,367 @@
     {
       "name": "draft.claim",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.claim.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Take ownership of a saved draft and advance its revision.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "owner"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "integer"
+              },
+              "owner": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "ownerAlive": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "id",
+              "rev",
+              "owner",
+              "updatedAt",
+              "ownerAlive",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.get",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.get.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Read the current draft body, revision and window owner.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "integer"
+              },
+              "owner": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "ownerAlive": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "id",
+              "rev",
+              "owner",
+              "updatedAt",
+              "ownerAlive",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.list",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.list.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "List saved draft metadata without loading its body into the reply.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "drafts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "rev": {
+                  "type": "integer"
+                },
+                "owner": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "updatedAt": {
+                  "type": "string"
+                },
+                "ownerAlive": {
+                  "type": "boolean"
+                },
+                "bytes": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "rev",
+                "owner",
+                "updatedAt",
+                "ownerAlive",
+                "bytes"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "staleMs": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "drafts",
+          "total",
+          "staleMs"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.put",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.put.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Compare and save a draft revision for its window.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "baseRev": {
+            "type": "integer"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "force": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "owner",
+          "baseRev",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "integer"
+              },
+              "owner": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "ownerAlive": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "id",
+              "rev",
+              "owner",
+              "updatedAt",
+              "ownerAlive",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.remove",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.remove.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Remove a saved draft and release its unused start reservation after checking its owner and active start.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.touch",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.touch.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Renew the window heartbeat of its saved drafts.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string"
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ids",
+          "owner"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "touched": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "touched"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "events.emit",
@@ -2244,42 +2706,191 @@
     {
       "name": "folders.clearHistory",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for folders.clearHistory.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Clear stored folder usage history while preserving remembered access.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "cleared": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cleared"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "folders.forget",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for folders.forget.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Forget stored usage and access for an exact folder or its saved display path.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "forgotten": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "forgotten"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "folders.list",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for folders.list.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "List saved folder identities, usage history and remembered access.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "display": {
+                  "type": "string"
+                },
+                "dev": {
+                  "type": "string"
+                },
+                "ino": {
+                  "type": "string"
+                },
+                "access": {
+                  "type": "string",
+                  "enum": [
+                    "read-only",
+                    "ask",
+                    "workspace",
+                    "full",
+                    "inherit"
+                  ]
+                },
+                "accessSetAt": {
+                  "type": "string"
+                },
+                "lastUsedAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "display",
+                "dev",
+                "ino"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "folders"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "folders.recent",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for folders.recent.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "List recent folders from Pult history, registered chats and bounded local Claude and Codex transcripts. The Rust daemon does not query the Codex thread index.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "pult",
+                    "claude",
+                    "codex"
+                  ]
+                },
+                "access": {
+                  "type": "string",
+                  "enum": [
+                    "read-only",
+                    "ask",
+                    "workspace",
+                    "full",
+                    "inherit"
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "at",
+                "source"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "folders"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "mcp.list",

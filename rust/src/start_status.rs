@@ -83,6 +83,9 @@ pub(crate) fn read(home: &Path, id: &str) -> Result<Value, ApiError> {
     ) {
         reply["error"] = json!({"code": code, "message": message});
     }
+    if let Some(plan) = value.get("worktreePlan").filter(|plan| plan.is_object()) {
+        reply["worktreePlan"] = plan.clone();
+    }
     for key in ["shape", "promptHash"] {
         if let Some(hash) = value[key]
             .as_str()
@@ -101,6 +104,81 @@ pub(crate) fn read(home: &Path, id: &str) -> Result<Value, ApiError> {
     Ok(reply)
 }
 
+const RESERVED_PREFIX: &str = "chat-r-";
+const NAME_DIGITS: usize = 25; // base 36 holds a 128-bit UUID in 25 digits.
+
+pub(crate) fn reserved_name(id: &str) -> String {
+    let mut number = u128::from_str_radix(&id.replace('-', ""), 16).expect("validated UUID");
+    let digits = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut encoded = [b'0'; NAME_DIGITS];
+    for digit in encoded.iter_mut().rev() {
+        *digit = digits[(number % 36) as usize];
+        number /= 36;
+    }
+    format!(
+        "{RESERVED_PREFIX}{}",
+        std::str::from_utf8(&encoded).expect("ASCII")
+    )
+}
+
+pub(crate) fn reserved_for_another(
+    home: &Path,
+    name: &str,
+    request: Option<&str>,
+) -> Result<bool, ApiError> {
+    let Some(encoded) = name
+        .strip_prefix(RESERVED_PREFIX)
+        .filter(|s| s.len() == NAME_DIGITS)
+    else {
+        return Ok(false);
+    };
+    let Ok(number) = u128::from_str_radix(encoded, 36) else {
+        return Ok(false);
+    };
+    let hex = format!("{number:032x}");
+    let id = format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    );
+    if request == Some(id.as_str()) {
+        return Ok(false);
+    }
+    match read(home, &id) {
+        Ok(receipt) => Ok(matches!(
+            receipt["phase"].as_str(),
+            Some("name-reserved" | "worktree")
+        ) && receipt["name"] == name),
+        Err(error) if error.code == "not_found" => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn remove_reservation(home: &Path, id: &str) -> Result<(), ApiError> {
+    // Once Git can mutate a checkout, dropping a draft must leave its pinned
+    // intent available for reconciliation. No Git state is removed here.
+    match read(home, id) {
+        Ok(receipt)
+            if matches!(
+                receipt["phase"].as_str(),
+                Some("accepted" | "name-reserved")
+            ) =>
+        {
+            let dir = home.join("start");
+            fs::remove_file(dir.join(format!("{id}.json"))).map_err(|_| storage())?;
+            File::open(dir)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|_| storage())
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.code == "not_found" => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn shape(params: &Value) -> String {
     use sha2::{Digest, Sha256};
     let mut fields = vec![
@@ -109,7 +187,7 @@ pub(crate) fn shape(params: &Value) -> String {
         params["model"].clone(),
         params["effort"].clone(),
         json!(params["approval"].as_str().unwrap_or("ask")),
-        Value::Null, // worktree is not supported by this start path
+        params["worktree"].clone(),
         params["browser"].clone(),
         params["mode"].clone(),
     ];
@@ -135,7 +213,22 @@ pub(crate) fn save(
     at: &str,
     shape: &str,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(valid_request(id), "invalid start receipt id");
+    write(
+        home,
+        json!({
+            "requestId": id, "phase": phase, "name": name, "at": at, "shape": shape,
+        }),
+    )
+}
+
+pub(crate) fn write(home: &Path, mut receipt: Value) -> anyhow::Result<()> {
+    let id = receipt["requestId"]
+        .as_str()
+        .filter(|id| valid_request(id))
+        .ok_or_else(|| anyhow::anyhow!("invalid start receipt id"))?
+        .to_owned();
+    receipt["updatedAt"] =
+        json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     let dir = home.join("start");
     match fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => File::open(home)?.sync_all()?,
@@ -148,17 +241,7 @@ pub(crate) fn save(
         "start journal is not a private directory"
     );
     let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
-    serde_json::to_writer(
-        &mut temporary,
-        &json!({
-            "requestId": id,
-            "phase": phase,
-            "name": name,
-            "at": at,
-            "updatedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            "shape": shape,
-        }),
-    )?;
+    serde_json::to_writer(&mut temporary, &receipt)?;
     temporary.write_all(b"\n")?;
     temporary.as_file().sync_all()?;
     temporary.persist(dir.join(format!("{id}.json")))?;
@@ -175,7 +258,12 @@ pub(crate) async fn execute(state: Arc<State>, params: &Value) -> Result<Value, 
     let job = state.host_jobs.track();
     tokio::task::spawn_blocking(move || {
         let _job = job;
-        read(&state.home, &id)
+        let mut reply = read(&state.home, &id)?;
+        reply
+            .as_object_mut()
+            .expect("receipt object")
+            .remove("worktreePlan");
+        Ok(reply)
     })
     .await
     .map_err(|_| storage())?

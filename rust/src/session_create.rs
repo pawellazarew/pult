@@ -1,8 +1,8 @@
 //! Trusted synchronous metadata creation. Run via an owned blocking job. Registry
 //! and ConsentStore must be the shared sole-writer stores for this same home.
 //! Consent -> Registry is the lock order; no provider or callbacks run here.
-//! Unsupported prompt/draft/folder/browser flows fail before mutations. Existing
-//! general roots must already be private (no implicit chmod). A failed general
+//! The compose path owns prompt and draft admission before invoking this parser.
+//! Existing general roots must already be private (no implicit chmod). A failed general
 //! creation/commit may leave a private orphan: never remove an uncertain commit's
 //! folder or recursively clean a path which another process could replace.
 //! This creates metadata only; fresh dispatch policy and folder identity checks
@@ -11,6 +11,7 @@ use crate::consent_store::ConsentStore;
 pub use crate::host_policy::ClientKind;
 use crate::host_policy::{self, AccessFacts, SelectionConfirmation, SessionGrant};
 use crate::registry::{Record, Registry};
+use crate::session_folder::{Folder, Stamp};
 use crate::turn_snapshot::{
     Approval, Provider, ServiceTier, SessionKey, TurnSettings, TurnSnapshot,
 };
@@ -30,6 +31,9 @@ pub enum CreateError {
     Unsupported,
     Duplicate,
     StartChanged,
+    FolderChanged,
+    LinkFullRefused,
+    AccessChanged,
     NotFound,
     Storage,
     Forbidden,
@@ -44,6 +48,9 @@ impl CreateError {
             Self::Unsupported => "not_implemented",
             Self::Duplicate => "already_exists",
             Self::StartChanged => "start_changed",
+            Self::FolderChanged => "folder_changed",
+            Self::LinkFullRefused => "link_full_refused",
+            Self::AccessChanged => "access_changed",
             Self::NotFound => "not_found",
             Self::Storage => "storage_unavailable",
             Self::Forbidden => "forbidden",
@@ -119,7 +126,7 @@ fn private(path: &Path) -> Result<(), CreateError> {
     }
     Ok(())
 }
-fn general(home: &Path, name: &str) -> Result<PathBuf, CreateError> {
+pub(crate) fn general_root(home: &Path) -> Result<PathBuf, CreateError> {
     let root = home.join("conversations");
     match fs::DirBuilder::new().mode(0o700).create(&root) {
         Ok(()) => {}
@@ -130,6 +137,10 @@ fn general(home: &Path, name: &str) -> Result<PathBuf, CreateError> {
     if root.canonicalize().map_err(|_| CreateError::Invalid)? != root {
         return Err(CreateError::Invalid);
     }
+    Ok(root)
+}
+fn general(home: &Path, name: &str) -> Result<PathBuf, CreateError> {
+    let root = general_root(home)?;
     for _ in 0..32 {
         let child = root.join(format!("{name}-{}", random_suffix(6)?));
         match fs::DirBuilder::new().mode(0o700).create(&child) {
@@ -152,6 +163,62 @@ pub fn create(
     client: ClientKind,
     last_journal_id: u64,
 ) -> Result<Record, CreateError> {
+    if params.get("worktree").is_some() {
+        return Err(CreateError::Unsupported);
+    }
+    match prepare(
+        home,
+        registry,
+        consent,
+        params,
+        StartContext {
+            client,
+            last_journal_id,
+            claude_settings: None,
+        },
+        Operation::Create(None),
+    )? {
+        Prepared::Registered(record) => Ok(record),
+        Prepared::Reserved(_) | Prepared::Worktree(_) => Err(CreateError::Unsupported),
+    }
+}
+
+pub(crate) enum Operation<'a> {
+    Reserve,
+    Create(Option<&'a Value>),
+    FinishWorktree(Option<&'a Value>, &'a crate::session_worktree::Prepared),
+}
+
+pub(crate) enum Prepared {
+    Registered(Record),
+    Reserved(Value),
+    Worktree(crate::session_worktree::Request),
+}
+
+pub(crate) struct StartContext<'a> {
+    pub client: ClientKind,
+    pub last_journal_id: u64,
+    pub claude_settings: Option<&'a crate::claude_settings::Settings>,
+}
+
+pub(crate) fn prepare(
+    home: &Path,
+    registry: &Arc<Mutex<Registry>>,
+    consent: &Arc<Mutex<ConsentStore>>,
+    params: &Value,
+    context: StartContext<'_>,
+    operation: Operation<'_>,
+) -> Result<Prepared, CreateError> {
+    let StartContext {
+        client,
+        last_journal_id,
+        claude_settings,
+    } = context;
+    let (reserve, attachments, finished_worktree) = match operation {
+        Operation::Reserve => (true, None, None),
+        Operation::Create(attachments) => (false, attachments, None),
+        Operation::FinishWorktree(attachments, worktree) => (false, attachments, Some(worktree)),
+    };
     let fields = params.as_object().ok_or(CreateError::Invalid)?;
     if fields.keys().any(|k| {
         !matches!(
@@ -160,13 +227,18 @@ pub fn create(
                 | "requestId"
                 | "name"
                 | "cwd"
+                | "folder"
                 | "scope"
+                | "worktree"
+                | "base"
                 | "title"
                 | "model"
                 | "effort"
                 | "serviceTier"
                 | "mode"
                 | "approval"
+                | "origin"
+                | "approvalOrigin"
                 | "confirm"
                 | "consentRev"
                 | "grant"
@@ -183,8 +255,23 @@ pub fn create(
         return Err(CreateError::Unsupported);
     }
     let request_id = optional(params, "requestId")?;
-    if request_id.is_some_and(|id| !crate::start_status::valid_request(id)) {
+    if (reserve || attachments.is_some()) && request_id.is_none()
+        || request_id.is_some_and(|id| !crate::start_status::valid_request(id))
+    {
         return Err(CreateError::Invalid);
+    }
+    let worktree = match params.get("worktree") {
+        None => None,
+        Some(Value::Bool(true)) => Some(None),
+        Some(Value::String(branch)) if !branch.is_empty() => Some(Some(branch.as_str())),
+        _ => return Err(CreateError::Invalid),
+    };
+    let base = optional(params, "base")?;
+    if base.is_some() && worktree.is_none() {
+        return Err(CreateError::Invalid);
+    }
+    if worktree.is_some() && request_id.is_none() {
+        return Err(CreateError::Unsupported);
     }
     let memory_policy = crate::memory_policy::Policy::parse(params.get("memory"))
         .map_err(|_| CreateError::Invalid)?;
@@ -199,9 +286,24 @@ pub fn create(
         Some("read-only") => Approval::ReadOnly,
         Some("workspace") => Approval::Workspace,
         Some("full") => Approval::Full,
+        Some("inherit") if provider != Provider::Claude => return Err(CreateError::Invalid),
+        Some("inherit") if claude_settings.is_some() => Approval::Inherit,
         Some("inherit") => return Err(CreateError::Unsupported),
         _ => return Err(CreateError::Invalid),
     };
+    if worktree.is_some() && approval == Approval::Inherit {
+        return Err(CreateError::Unsupported);
+    }
+    let origin = optional(params, "origin")?;
+    let approval_origin = optional(params, "approvalOrigin")?;
+    if !matches!(origin, None | Some("user" | "link"))
+        || !matches!(approval_origin, None | Some("explicit"))
+    {
+        return Err(CreateError::Invalid);
+    }
+    if approval == Approval::Full && origin == Some("link") && approval_origin != Some("explicit") {
+        return Err(CreateError::LinkFullRefused);
+    }
     let requested_grant = match optional(params, "grant")? {
         None => None,
         Some("cli-once") => Some(SessionGrant::CliOnce),
@@ -246,7 +348,11 @@ pub fn create(
         _ => return Err(CreateError::Invalid),
     };
     let cwd = optional(params, "cwd")?;
-    if scope == "general" && cwd.is_some() {
+    let stamp = params
+        .get("folder")
+        .map(|value| Stamp::parse(value).ok_or(CreateError::Invalid))
+        .transpose()?;
+    if scope == "general" && (cwd.is_some() || stamp.is_some() || worktree.is_some()) {
         return Err(CreateError::Invalid);
     }
     let settings = TurnSettings {
@@ -277,31 +383,64 @@ pub fn create(
     }
     let home = home.canonicalize().map_err(|_| CreateError::Invalid)?;
     private(&home)?;
-    let project = if scope == "project" {
-        let cwd = Path::new(cwd.ok_or(CreateError::Invalid)?);
-        if !cwd.is_absolute() {
-            return Err(CreateError::Invalid);
-        }
-        let cwd = cwd.canonicalize().map_err(|_| CreateError::Invalid)?;
-        if !cwd.is_dir() {
-            return Err(CreateError::Invalid);
-        }
-        if approval != Approval::ReadOnly
-            && crate::host_paths::covers_pult_home(&cwd, &home).map_err(|_| CreateError::Invalid)?
-        {
-            return Err(CreateError::Invalid);
-        }
-        Some(cwd)
+    let project_path = if scope == "project" {
+        Some(Path::new(cwd.ok_or(CreateError::Invalid)?))
     } else {
         None
     };
+    let inspect = |path: &Path| -> Result<Folder, CreateError> {
+        if !path.is_absolute() {
+            return Err(CreateError::Invalid);
+        }
+        let folder = Folder::inspect(path, stamp.is_some()).ok_or(if stamp.is_some() {
+            CreateError::FolderChanged
+        } else {
+            CreateError::Invalid
+        })?;
+        if stamp.as_ref().is_some_and(|stamp| !folder.matches(stamp)) {
+            return Err(CreateError::FolderChanged);
+        }
+        if worktree.is_none()
+            && approval != Approval::ReadOnly
+            && crate::host_paths::covers_pult_home(&folder.cwd, &home)
+                .map_err(|_| CreateError::Invalid)?
+        {
+            return Err(CreateError::Invalid);
+        }
+        Ok(folder)
+    };
+    let project = project_path.map(inspect).transpose()?;
+    let inherited_mode = |folder: Option<&Folder>| -> Result<Option<String>, CreateError> {
+        if approval != Approval::Inherit {
+            return Ok(None);
+        }
+        let cwd = &folder.ok_or(CreateError::Unsupported)?.cwd;
+        claude_settings
+            .ok_or(CreateError::Unsupported)?
+            .effective_mode(cwd, None)
+            .map(Some)
+            .map_err(|_| CreateError::Unavailable)
+    };
+    let inherited = inherited_mode(project.as_ref())?;
+    if approval == Approval::Inherit
+        && origin == Some("link")
+        && approval_origin != Some("explicit")
+    {
+        return Err(if inherited.as_deref() == Some("bypassPermissions") {
+            CreateError::LinkFullRefused
+        } else {
+            // An unconfirmed link cannot authorize the wider mode if the
+            // provider's settings change during its first-turn preparation.
+            CreateError::Unsupported
+        });
+    }
     let mut consent = consent.lock().map_err(|_| CreateError::Storage)?;
     let facts = consent.read().map_err(|_| CreateError::Storage)?.facts();
     let grant = host_policy::validate_full_selection(
         &AccessFacts {
             provider,
             desired: approval,
-            effective_inherit_mode: None,
+            effective_inherit_mode: inherited.clone(),
             inherit_seen: None,
             session_grant: None,
             consent: facts,
@@ -325,24 +464,29 @@ pub fn create(
             .find(|row| row.scalar("startRequest").as_deref() == Some(id));
         if let Some(row) = ours {
             let receipt = receipt.as_ref().ok_or(CreateError::StartChanged)?;
-            if receipt["shape"].as_str() != shape.as_deref() {
+            if receipt["shape"].as_str() != shape.as_deref()
+                || worktree.is_some() && !crate::session_worktree::saved_base(receipt, base)
+            {
                 return Err(CreateError::StartChanged);
             }
             if matches!(
                 receipt["phase"].as_str(),
                 Some("accepted" | "name-reserved" | "worktree")
             ) {
-                crate::start_status::save(
-                    &home,
-                    id,
-                    "registered",
-                    row.name(),
-                    receipt["at"].as_str().ok_or(CreateError::Storage)?,
-                    shape.as_deref().ok_or(CreateError::Storage)?,
-                )
-                .map_err(|_| CreateError::Storage)?;
+                let mut promoted = receipt.clone();
+                promoted["phase"] = serde_json::json!("registered");
+                promoted["name"] = serde_json::json!(row.name());
+                crate::start_status::write(&home, promoted).map_err(|_| CreateError::Storage)?;
             }
-            return Ok(row.clone());
+            if reserve {
+                return Ok(Prepared::Reserved(
+                    crate::start_status::read(&home, id).map_err(|_| CreateError::Storage)?,
+                ));
+            }
+            if receipt["phase"] == "registered" {
+                check_attachments(&home, row.name(), attachments)?;
+            }
+            return Ok(Prepared::Registered(row.clone()));
         }
         if receipt.as_ref().is_some_and(|receipt| {
             matches!(
@@ -354,10 +498,11 @@ pub fn create(
         }
     }
     if receipt.as_ref().is_some_and(|receipt| {
-        receipt["phase"] == "worktree"
-            || receipt["shape"]
-                .as_str()
-                .is_some_and(|current| Some(current) != shape.as_deref())
+        receipt["phase"] == "worktree" && worktree.is_none()
+            || !reserve
+                && receipt["shape"]
+                    .as_str()
+                    .is_some_and(|current| Some(current) != shape.as_deref())
     }) {
         return Err(CreateError::StartChanged);
     }
@@ -365,8 +510,32 @@ pub fn create(
     let reserved_name = existing
         .and_then(|receipt| receipt["name"].as_str())
         .filter(|name| crate::session_model::is_name(name) && registry.find(name).is_none());
-    let name = if let Some(name) = reserved_name.or(explicit_name) {
-        if registry.find(name).is_some() {
+    if attachments.is_some()
+        && (reserved_name.is_none()
+            || existing.is_none_or(|receipt| {
+                !matches!(
+                    receipt["phase"].as_str(),
+                    Some("name-reserved" | "worktree")
+                )
+            }))
+    {
+        return Err(CreateError::StartChanged);
+    }
+    // Reserve-only names encode the request ID, so another explicit start
+    // can check a single receipt before claiming this attachment namespace.
+    let generated = if reserve || worktree.is_some() {
+        if explicit_name.is_some() && explicit_name != reserved_name {
+            return Err(CreateError::Invalid);
+        }
+        request_id.map(crate::start_status::reserved_name)
+    } else {
+        None
+    };
+    let name = if let Some(name) = reserved_name.or(generated.as_deref()).or(explicit_name) {
+        if registry.find(name).is_some()
+            || crate::start_status::reserved_for_another(&home, name, request_id)
+                .map_err(|_| CreateError::Storage)?
+        {
             return Err(CreateError::Duplicate);
         }
         name.to_owned()
@@ -385,13 +554,86 @@ pub fn create(
         .and_then(|receipt| receipt["at"].as_str())
         .map(str::to_owned)
         .unwrap_or_else(|| Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
-    if let (Some(id), Some(shape)) = (request_id, shape.as_deref()) {
-        crate::start_status::save(&home, id, "name-reserved", &name, &at, shape)
-            .map_err(|_| CreateError::Storage)?;
+    // Validate the originally selected path again after the Registry wait,
+    // before leaving any receipt for the operation.
+    if let (Some(path), Some(previous), Some(_)) = (project_path, &project, &stamp)
+        && inspect(path)? != *previous
+    {
+        return Err(CreateError::FolderChanged);
     }
-    let cwd = match project {
-        Some(cwd) => cwd,
-        None => general(&home, &name)?,
+    if inherited
+        .as_deref()
+        .is_some_and(|mode| mode != "bypassPermissions")
+        && inherited_mode(project.as_ref())?.as_deref() == Some("bypassPermissions")
+    {
+        return Err(CreateError::AccessChanged);
+    }
+    check_attachments(&home, &name, attachments)?;
+    if let (Some(id), Some(shape)) = (request_id, shape.as_deref()) {
+        let started_worktree = existing.is_some_and(|receipt| receipt["phase"] == "worktree");
+        if !started_worktree {
+            crate::start_status::save(&home, id, "name-reserved", &name, &at, shape)
+                .map_err(|_| CreateError::Storage)?;
+        }
+        if reserve {
+            return Ok(Prepared::Reserved(
+                crate::start_status::read(&home, id).map_err(|_| CreateError::Storage)?,
+            ));
+        }
+    }
+    let cwd = match (project, worktree) {
+        (Some(folder), Some(branch)) => {
+            let request = request_id.ok_or(CreateError::Invalid)?;
+            let branch = branch
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("pult/{name}"));
+            let Some(prepared) = finished_worktree else {
+                let receipt =
+                    crate::start_status::read(&home, request).map_err(|_| CreateError::Storage)?;
+                return Ok(Prepared::Worktree(crate::session_worktree::Request {
+                    id: request.to_owned(),
+                    name,
+                    source_identity: crate::session_worktree::identity(&folder.cwd)
+                        .map_err(|_| CreateError::FolderChanged)?,
+                    source: folder.cwd,
+                    branch,
+                    base: base.map(str::to_owned),
+                    receipt,
+                }));
+            };
+            let existing = existing.ok_or(CreateError::StartChanged)?;
+            if prepared.request != request
+                || prepared.name != name
+                || existing["phase"] != "worktree"
+                || !prepared.matches(&folder.cwd, &branch, base)
+                || !crate::session_worktree::saved_base(existing, base)
+            {
+                return Err(CreateError::StartChanged);
+            }
+            let info = prepared.info();
+            let root = Path::new(info["path"].as_str().ok_or(CreateError::Invalid)?);
+            if registry.records().iter().any(|row| {
+                row.scalar("cwd")
+                    .is_some_and(|cwd| Path::new(&cwd).starts_with(root))
+            }) {
+                return Err(CreateError::Duplicate);
+            }
+            if prepared
+                .cwd
+                .canonicalize()
+                .map_err(|_| CreateError::FolderChanged)?
+                != prepared.cwd
+                || !prepared.cwd.starts_with(root)
+                || crate::host_paths::covers_pult_home(&prepared.cwd, &home)
+                    .map_err(|_| CreateError::Invalid)?
+            {
+                return Err(CreateError::FolderChanged);
+            }
+            prepared.cwd.clone()
+        }
+        (Some(folder), None) => folder.cwd,
+        (None, None) => general(&home, &name)?,
+        (None, Some(_)) => return Err(CreateError::Invalid),
     };
     let created = created_at()?;
     let snapshot = TurnSnapshot {
@@ -447,10 +689,34 @@ pub fn create(
     if let Some(id) = request_id {
         record.set_string("startRequest", id);
     }
+    if let Some(worktree) = finished_worktree {
+        record.set_raw(
+            "worktree",
+            serde_json::value::to_raw_value(&worktree.info()).map_err(|_| CreateError::Invalid)?,
+        );
+    }
     let record = registry.insert(record).map_err(|_| CreateError::Storage)?;
     if let (Some(id), Some(shape)) = (request_id, shape.as_deref()) {
-        crate::start_status::save(&home, id, "registered", &name, &at, shape)
-            .map_err(|_| CreateError::Storage)?;
+        if let Some(receipt) = existing.filter(|receipt| receipt["phase"] == "worktree") {
+            let mut receipt = receipt.clone();
+            receipt["phase"] = serde_json::json!("registered");
+            crate::start_status::write(&home, receipt).map_err(|_| CreateError::Storage)?;
+        } else {
+            crate::start_status::save(&home, id, "registered", &name, &at, shape)
+                .map_err(|_| CreateError::Storage)?;
+        }
     }
-    Ok(record)
+    Ok(Prepared::Registered(record))
+}
+
+fn check_attachments(
+    home: &Path,
+    name: &str,
+    attachments: Option<&Value>,
+) -> Result<(), CreateError> {
+    if attachments.is_some() {
+        crate::prompt_attachments::validate_owned_prompt_attachments(home, name, attachments)
+            .map_err(|_| CreateError::Invalid)?;
+    }
+    Ok(())
 }

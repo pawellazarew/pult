@@ -13,7 +13,11 @@ use std::sync::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-pub(crate) const METHODS: [&str; 14] = [
+pub(crate) const METHODS: [&str; 18] = [
+    "agent.commands",
+    "agent.configure",
+    "agent.preflight",
+    "agent.export",
     "agent.start",
     "agent.list",
     "agent.prompt",
@@ -35,6 +39,9 @@ pub(crate) struct Gate {
     entries: Mutex<HashMap<String, Arc<Token>>>,
     slots: Arc<Semaphore>,
     pub(crate) queue: Arc<crate::session_queue::Queue>,
+    pub(crate) drafts: Arc<crate::drafts::Gate>,
+    pub(crate) folder_access: Mutex<()>,
+    pub(crate) catalog: crate::session_catalog::Catalog,
     advanced: Mutex<Vec<(String, Weak<tokio::sync::watch::Sender<bool>>)>>,
 }
 const MAX_COMMANDS: usize = 128;
@@ -44,6 +51,9 @@ impl Default for Gate {
             entries: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(MAX_COMMANDS)),
             queue: Arc::default(),
+            drafts: Arc::default(),
+            folder_access: Mutex::new(()),
+            catalog: Default::default(),
             advanced: Mutex::new(Vec::new()),
         }
     }
@@ -376,7 +386,11 @@ pub(crate) fn diagnostic_available(state: &State) -> Result<()> {
     Ok(())
 }
 fn method_available(state: &State, method: &str) -> Result<()> {
-    if method == "agent.recovery.get" {
+    if matches!(
+        method,
+        "agent.recovery.get" | "agent.preflight" | "agent.export"
+    ) || crate::drafts::METHODS.contains(&method)
+    {
         diagnostic_available(state)
     } else {
         available(state)
@@ -384,16 +398,83 @@ fn method_available(state: &State, method: &str) -> Result<()> {
 }
 
 async fn create(state: Arc<State>, params: Value, client: ClientKind) -> Result<Box<RawValue>> {
+    prepare_start(state, params, client, false, None).await
+}
+
+pub(crate) async fn prepare_start(
+    state: Arc<State>,
+    params: Value,
+    client: ClientKind,
+    reserve: bool,
+    attachments: Option<Value>,
+) -> Result<Box<RawValue>> {
+    if params.get("worktree").is_some() && !reserve {
+        let tracked = state.host_jobs.track();
+        return tokio::spawn(async move {
+            let _tracked = tracked;
+            let _lane = crate::session_worktree::lock().await;
+            let first = metadata(
+                state.clone(),
+                params.clone(),
+                client,
+                false,
+                attachments.clone(),
+                None,
+            )
+            .await?;
+            match first {
+                Metadata::Reply(reply) => Ok(reply),
+                Metadata::Worktree(request) => {
+                    available(&state)?;
+                    let prepared = crate::session_worktree::apply(&state.home, request).await?;
+                    match metadata(state, params, client, false, attachments, Some(prepared))
+                        .await?
+                    {
+                        Metadata::Reply(reply) => Ok(reply),
+                        Metadata::Worktree(_) => Err(storage()),
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|_| storage())?;
+    }
+    match metadata(state, params, client, reserve, attachments, None).await? {
+        Metadata::Reply(reply) => Ok(reply),
+        Metadata::Worktree(_) => Err(storage()),
+    }
+}
+
+enum Metadata {
+    Reply(Box<RawValue>),
+    Worktree(crate::session_worktree::Request),
+}
+async fn metadata(
+    state: Arc<State>,
+    params: Value,
+    client: ClientKind,
+    reserve: bool,
+    attachments: Option<Value>,
+    worktree: Option<crate::session_worktree::Prepared>,
+) -> Result<Metadata> {
+    use crate::session_create::{Operation, Prepared, StartContext};
     let failed = state.clone();
     let job = state.host_jobs.track();
     let result = tokio::task::spawn_blocking(move || {
         let _job = job;
         available(&state)?;
         let consent = runtime_state::consent(&state).map_err(|_| storage())?;
+        let claude_settings = if params["approval"] == "inherit"
+            && matches!(params["kind"].as_str(), None | Some("claude"))
+        {
+            Some(crate::session_folder::settings(&state.home, state.test_mode)?)
+        } else {
+            None
+        };
         // Serialize registration with all event projections. No native dispatch
         // is performed by metadata creation, including after a lost response.
         let store = state.store.lock().map_err(|_| storage())?;
-        if !state
+        if !reserve && !state
             .live_sessions
             .lock()
             .map_err(|_| storage())?
@@ -401,16 +482,26 @@ async fn create(state: Arc<State>, params: Value, client: ClientKind) -> Result<
         {
             return Err(error("capacity", "session status cache is full"));
         }
-        let record = crate::session_create::create(
+        let record = crate::session_create::prepare(
             &state.home,
             &state.registry,
             &consent,
             &params,
-            client,
-            store.last_id(),
+            StartContext { client, last_journal_id: store.last_id(), claude_settings: claude_settings.as_ref() },
+            if let Some(worktree) = worktree.as_ref() {
+                Operation::FinishWorktree(attachments.as_ref(), worktree)
+            } else if reserve {
+                Operation::Reserve
+            } else {
+                Operation::Create(attachments.as_ref())
+            },
         );
         let mut record = match record {
-            Ok(record) => record,
+            Ok(Prepared::Registered(record)) => record,
+            Ok(Prepared::Reserved(receipt)) => return raw(json!({
+                "requestId": receipt["requestId"], "name": receipt["name"], "phase": receipt["phase"]
+            })).map(Metadata::Reply),
+            Ok(Prepared::Worktree(request)) => return Ok(Metadata::Worktree(request)),
             Err(e) => {
                 drop(store);
                 if e == crate::session_create::CreateError::Storage {
@@ -444,12 +535,20 @@ async fn create(state: Arc<State>, params: Value, client: ClientKind) -> Result<
             record.set_string("phase", phase);
             record.set_bool("promptSent", phase == "running");
         }
+        if let Some(worktree) = worktree {
+            record.set_string("worktreeAction", worktree.action());
+            if worktree.base_ignored() {
+                record.set_bool("baseIgnored", true);
+            }
+        }
         record.set_number("pendingPermissions", 0.0);
         record.set_raw(
             "liveApproval",
             to_raw_value(&Value::Null).map_err(|_| storage())?,
         );
-        session_model::public_record(&record).map_err(|_| storage())
+        session_model::public_record(&record)
+            .map(Metadata::Reply)
+            .map_err(|_| storage())
     })
     .await;
     match result {
@@ -717,7 +816,27 @@ async fn execute_owned(
 ) -> Result<Box<RawValue>> {
     method_available(&state, method)?;
     match method {
+        "agent.commands" => crate::session_catalog::execute(state, params).await,
+        "agent.configure" => crate::session_configuration::execute(state, params, client).await,
+        "agent.preflight" => crate::session_folder::execute(state, params).await,
+        "agent.export" => crate::session_export::execute(state, params).await,
+        "agent.start"
+            if [
+                "prompt",
+                "draft",
+                "reserveOnly",
+                "attachments",
+                "rememberAccess",
+            ]
+            .iter()
+            .any(|key| params.get(*key).is_some()) =>
+        {
+            crate::session_compose::start(state, params, client, revoked).await
+        }
         "agent.start" => create(state, params, client).await,
+        method if crate::drafts::METHODS.contains(&method) => {
+            crate::drafts::execute(state, method, params).await
+        }
         "agent.list" => list(state, params).await,
         "agent.prompt" => crate::session_queue::prompt(state, params, command, revoked).await,
         "agent.question.answer" => {

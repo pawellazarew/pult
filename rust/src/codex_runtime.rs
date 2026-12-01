@@ -839,7 +839,14 @@ async fn execute(
                     },
                     fingerprint: "codex-memory-dedicated".into(),
                     limits,
-                    timeouts: building.limits.timeouts,
+                    timeouts: codex_worker::Timeouts {
+                        background: building.limits.timeouts.background.min(
+                            Duration::from_secs_f64(
+                                building.config.background_max_ms.clamp(0.0, 3_600_000.0) / 1000.0,
+                            ),
+                        ),
+                        ..building.limits.timeouts
+                    },
                 },
                 services,
                 building.memory.clone().ok_or(RuntimeError::Invalid)?,
@@ -902,7 +909,16 @@ async fn execute(
                 },
                 fingerprint: "codex-runtime-exact-route".into(),
                 limits: inner.limits.host,
-                timeouts: inner.limits.timeouts,
+                timeouts: codex_worker::Timeouts {
+                    background: inner
+                        .limits
+                        .timeouts
+                        .background
+                        .min(Duration::from_secs_f64(
+                            inner.config.background_max_ms.clamp(0.0, 3_600_000.0) / 1000.0,
+                        )),
+                    ..inner.limits.timeouts
+                },
             };
             let host = match &inner.memory {
                 Some(memory) if persistent => {

@@ -125,6 +125,12 @@ async fn scenario(mode: &str, panic_final_gate: bool) {
             add_dirs: vec![],
             add_dir_roots: vec![],
             start_timeout: Duration::from_secs(5),
+            background_grace: Duration::from_secs(2),
+            background_timeout: if mode == "background-timeout" {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(5)
+            },
             attachments: vec![],
         },
         Services {
@@ -164,15 +170,80 @@ async fn scenario(mode: &str, panic_final_gate: bool) {
             if mode == "hold" {
                 assert!(driver.cancel(handle.ticket()));
             }
+            if matches!(
+                mode,
+                "background-done" | "background-unmatched" | "background-cancel"
+            ) {
+                wait_row(&sink, |row| row["kind"] == "usage.updated").await;
+                assert_eq!(driver.active_count(), 1);
+                if mode == "background-cancel" {
+                    assert!(driver.cancel(handle.ticket()));
+                } else {
+                    std::fs::write(home.join("allow-background-finish"), "").unwrap();
+                    wait_row(&sink, |row| {
+                        row["kind"] == "background.changed" && row["data"]["count"] == 0
+                    })
+                    .await;
+                    assert_eq!(driver.active_count(), 1);
+                    assert!(
+                        !sink
+                            .0
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|row| row["kind"] == "agent.finished")
+                    );
+                    std::fs::write(home.join("allow-background-notice"), "").unwrap();
+                }
+            }
         }
         handle.wait().await.unwrap()
     };
     match mode {
-        "normal" | "drop-handle" if !panic_final_gate => {
+        "normal" | "drop-handle" | "background-done" if !panic_final_gate => {
             assert_eq!(terminal.turn.outcome, Outcome::Success)
         }
-        "hold" => assert_eq!(terminal.turn.outcome, Outcome::Interrupted),
+        "hold" | "background-cancel" => assert_eq!(terminal.turn.outcome, Outcome::Interrupted),
+        "background-timeout" => assert!(
+            matches!(terminal.turn.outcome, Outcome::Failure{ref code,..} if code == "background_timeout")
+        ),
+        "background-autonomous" => assert!(
+            matches!(terminal.turn.outcome, Outcome::Failure{ref code,..} if code == "not_implemented")
+        ),
         _ => assert!(matches!(terminal.turn.outcome, Outcome::Failure { .. })),
+    }
+    if mode.starts_with("background-") {
+        let rows = sink.0.lock().unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row["kind"] == "agent.spawned")
+                .count(),
+            1
+        );
+        let finished = rows
+            .iter()
+            .filter(|row| row["kind"] == "agent.finished")
+            .count();
+        assert_eq!(finished, usize::from(mode == "background-done"));
+        let last = rows
+            .iter()
+            .rfind(|row| row["kind"] == "background.changed")
+            .unwrap();
+        assert_eq!(last["data"]["count"], 0);
+        if matches!(
+            mode,
+            "background-timeout" | "background-cancel" | "background-autonomous"
+        ) {
+            assert_eq!(last["data"]["reason"], "process_exit");
+        }
+        if mode == "background-done" {
+            let child = rows
+                .iter()
+                .find(|row| row["kind"] == "message.done")
+                .unwrap();
+            assert_eq!(child["parentId"], "agent-tool");
+            assert_eq!(child["data"]["text"], "child result");
+        }
     }
     if mode == "assistant-block" || mode == "result-block" {
         let rows = sink.0.lock().unwrap();
@@ -237,6 +308,15 @@ async fn scenario(mode: &str, panic_final_gate: bool) {
         );
     }
 }
+async fn wait_row(sink: &Sink, predicate: impl Fn(&Value) -> bool) {
+    loop {
+        if sink.0.lock().unwrap().iter().any(&predicate) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 macro_rules! case {
     ($name:ident,$mode:literal,$panic:literal) => {
         #[tokio::test]
@@ -256,6 +336,31 @@ case!(
     final_gate_panic_keeps_process_for_cleanup_and_sends_no_input,
     "normal",
     true
+);
+case!(
+    retains_owned_background_until_the_exact_completion_notice,
+    "background-done",
+    false
+);
+case!(
+    mismatched_background_notification_cannot_confirm_cleanup,
+    "background-unmatched",
+    false
+);
+case!(
+    background_cap_forces_owned_cleanup,
+    "background-timeout",
+    false
+);
+case!(
+    cancellation_releases_the_background_scope_after_native_cleanup,
+    "background-cancel",
+    false
+);
+case!(
+    autonomous_background_init_cannot_rebind_the_root_ticket,
+    "background-autonomous",
+    false
 );
 case!(wider_init_mode_is_rejected, "wide-mode", false);
 case!(
@@ -433,6 +538,8 @@ impl OwnerRig {
             add_dirs: vec![],
             add_dir_roots: vec![],
             start_timeout: Duration::from_secs(5),
+            background_grace: Duration::from_secs(2),
+            background_timeout: Duration::from_secs(5),
             attachments: vec![],
         }
     }

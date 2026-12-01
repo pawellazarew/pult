@@ -183,6 +183,9 @@ struct Rig {
 }
 impl Rig {
     fn new(resume: bool) -> Self {
+        Self::with_approval(resume, "ask")
+    }
+    fn with_approval(resume: bool, approval: &str) -> Self {
         pult_core::panic_guard::install();
         static HOOK: std::sync::Once = std::sync::Once::new();
         HOOK.call_once(|| {
@@ -209,7 +212,7 @@ impl Rig {
             ("createdAt", key.created_at.as_str()),
             ("provider", "zcode"),
             ("cwd", cwd.to_str().unwrap()),
-            ("approval", "ask"),
+            ("approval", approval),
         ] {
             r.set_string(k, v);
         }
@@ -328,7 +331,18 @@ impl Rig {
             fatal_storage: Arc::new(|| {}),
         };
         configure(&mut config, &mut services);
-        ZcodeAppServerWorker::new(config, services).unwrap()
+        if mode.starts_with("plan-v4-") && mode != "plan-v4-unqualified" {
+            use sha2::{Digest, Sha256};
+            let fixture = std::fs::read(&config.launch.program).unwrap();
+            ZcodeAppServerWorker::new_with_plan_bundle(
+                config,
+                services,
+                Sha256::digest(fixture).into(),
+            )
+            .unwrap()
+        } else {
+            ZcodeAppServerWorker::new(config, services).unwrap()
+        }
     }
     fn start(&self, worker: Arc<ZcodeAppServerWorker>) -> Handle {
         let owner = self.owner.clone();
@@ -364,6 +378,269 @@ async fn bounded<T>(f: impl std::future::Future<Output = T>) -> T {
         .await
         .expect("worker watchdog")
 }
+#[tokio::test]
+async fn official_mcp_auth_is_denied_in_owned_workspace_before_app_server_bootstrap_completes() {
+    let owned = Rig::new(false);
+    let mut accepted = owned.start(owned.worker("official-auth"));
+    bounded(accepted.accepted()).await.unwrap();
+    assert_eq!(
+        bounded(accepted.wait()).await.unwrap().turn.outcome,
+        Outcome::Success
+    );
+    let proofs = owned.proof();
+    let denied = proofs
+        .iter()
+        .position(|v| v["official_auth_unavailable"] == true)
+        .unwrap();
+    let sent = proofs
+        .iter()
+        .position(|v| v["method"] == "session/send")
+        .unwrap();
+    assert!(denied < sent);
+
+    let foreign = Rig::new(false);
+    let mut rejected = foreign.start(foreign.worker("foreign-official-auth"));
+    assert!(bounded(rejected.accepted()).await.is_err());
+    let _ = bounded(rejected.wait()).await;
+    assert!(
+        !foreign
+            .proof()
+            .iter()
+            .any(|v| { v["method"] == "session/send" || v["official_auth_unavailable"] == true })
+    );
+    // Owned bootstrap reserved the conservative recovery marker even though
+    // the rejected workspace never reached a native send.
+    assert!(foreign.record().get("zcodePendingInput").is_some());
+}
+
+#[tokio::test]
+async fn native_create_waits_for_exact_projection_before_first_input() {
+    for mode in ["native-018-create", "native-018-stale-projection"] {
+        let rig = Rig::new(false);
+        let mut handle = rig.start(rig.worker(mode));
+        if mode == "native-018-create" {
+            bounded(handle.accepted()).await.unwrap();
+            assert_eq!(
+                bounded(handle.wait()).await.unwrap().turn.outcome,
+                Outcome::Success
+            );
+        } else {
+            assert!(bounded(handle.accepted()).await.is_err());
+            let _ = bounded(handle.wait()).await;
+            assert!(rig.record().scalar("providerSessionId").is_none());
+        }
+        let proof = rig.proof();
+        let create = proof
+            .iter()
+            .position(|v| v["method"] == "session/create")
+            .unwrap();
+        let set_mode = proof
+            .iter()
+            .position(|v| v["method"] == "session/setMode")
+            .unwrap();
+        assert!(create < set_mode);
+        let send = proof.iter().position(|v| v["method"] == "session/send");
+        let modes = proof
+            .iter()
+            .filter_map(|value| value["set_mode"].as_str())
+            .collect::<Vec<_>>();
+        if mode == "native-018-create" {
+            assert_eq!(modes, ["plan", "guarded"]);
+            assert!(set_mode < send.unwrap());
+        } else {
+            assert_eq!(modes, ["plan"]);
+            assert!(send.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn modern_plan_proof_covers_fresh_create_and_revision_checked_resume() {
+    for (mode, resume, revision) in [("plan-v4-fresh", false, 0), ("plan-v4-resume", true, 1)] {
+        let rig = Rig::with_approval(resume, "read-only");
+        let mut handle = rig.start(rig.worker_with(mode, |config, _| {
+            config.native_mode = SessionMode::Plan;
+            config.captured_approval = Approval::ReadOnly;
+        }));
+        bounded(handle.accepted()).await.unwrap();
+        assert_eq!(
+            bounded(handle.wait()).await.unwrap().turn.outcome,
+            Outcome::Success
+        );
+        let proof = rig.proof();
+        let mut expected = vec![if resume {
+            "session/resume"
+        } else {
+            "session/create"
+        }];
+        if resume {
+            expected.extend(["session/setMode", "session/subscribe", "session/read"]);
+        } else {
+            expected.extend([
+                "v4/conversation/subscribe",
+                "v4/conversation/unsubscribe",
+                "session/read",
+                "session/subscribe",
+            ]);
+        }
+        expected.extend(["session/send", "session/close"]);
+        assert_eq!(
+            proof
+                .iter()
+                .filter_map(|row| row["method"].as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(proof.iter().any(|row| row["send_revision"] == revision));
+    }
+}
+
+#[tokio::test]
+async fn modern_plan_resume_requires_the_exact_cas_event_or_same_snapshot() {
+    for (mode, proof_method) in [
+        ("plan-v4-missing-replay-resume", "session/subscribe"),
+        ("plan-v4-foreign-replay-resume", "session/subscribe"),
+        ("plan-v4-stale-replay-resume", "session/subscribe"),
+        ("plan-v4-disabled-replay-resume", "session/subscribe"),
+        ("plan-v4-foreign-composition-resume", "session/resume"),
+        ("plan-v4-cold-noop-resume", "v4/conversation/subscribe"),
+    ] {
+        let rig = Rig::with_approval(true, "read-only");
+        let mut handle = rig.start(rig.worker_with(mode, |config, _| {
+            config.native_mode = SessionMode::Plan;
+            config.captured_approval = Approval::ReadOnly;
+        }));
+        assert!(bounded(handle.accepted()).await.is_err(), "{mode}");
+        let _ = bounded(handle.wait()).await;
+        let proof = rig.proof();
+        assert!(
+            proof.iter().any(|row| row["method"] == proof_method),
+            "{mode}"
+        );
+        assert!(
+            !proof.iter().any(|row| row["method"] == "session/send"),
+            "{mode}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn guarded_plan_overlay_does_not_authorize_read_only_input() {
+    let rig = Rig::with_approval(true, "read-only");
+    let mut handle = rig.start(rig.worker_with("plan-v4-guarded-resume", |config, _| {
+        config.native_mode = SessionMode::Plan;
+        config.captured_approval = Approval::ReadOnly;
+    }));
+    assert!(bounded(handle.accepted()).await.is_err());
+    let _ = bounded(handle.wait()).await;
+    let proof = rig.proof();
+    assert!(proof.iter().any(|row| row["method"] == "session/resume"));
+    assert!(!proof.iter().any(|row| row["method"] == "session/send"));
+}
+
+#[tokio::test]
+async fn modern_plan_requires_the_audited_executable_digest() {
+    let rig = Rig::with_approval(false, "read-only");
+    let mut handle = rig.start(rig.worker_with("plan-v4-unqualified", |config, _| {
+        config.native_mode = SessionMode::Plan;
+        config.captured_approval = Approval::ReadOnly;
+    }));
+    assert!(bounded(handle.accepted()).await.is_err());
+    let _ = bounded(handle.wait()).await;
+    let proof = rig.proof();
+    assert!(proof.iter().any(|row| row["method"] == "session/create"));
+    assert!(
+        !proof
+            .iter()
+            .any(|row| row["method"] == "v4/conversation/subscribe"
+                || row["method"] == "session/send")
+    );
+    assert!(rig.record().scalar("providerSessionId").is_none());
+}
+
+#[tokio::test]
+async fn modern_plan_rejects_replaced_executable_before_first_input() {
+    let mode = "plan-v4-replaced-bundle";
+    let rig = Rig::with_approval(false, "read-only");
+    let mut handle = rig.start(rig.worker_with(mode, |config, _| {
+        config.native_mode = SessionMode::Plan;
+        config.captured_approval = Approval::ReadOnly;
+    }));
+    wait_file(&rig.home, "plan-proof.entered").await;
+    let current = rig.home.join(format!("native-{mode}"));
+    let replacement = rig.home.join("replacement");
+    std::fs::copy(&current, &replacement).unwrap();
+    std::fs::rename(replacement, current).unwrap();
+    std::fs::write(rig.home.join("plan-proof.release"), "").unwrap();
+    assert!(bounded(handle.accepted()).await.is_err());
+    let _ = bounded(handle.wait()).await;
+    let proof = rig.proof();
+    assert!(proof.iter().any(|row| row["method"] == "session/read"));
+    assert!(!proof.iter().any(|row| row["method"] == "session/send"));
+    assert!(rig.record().scalar("providerSessionId").is_none());
+}
+
+#[tokio::test]
+async fn legacy_exact_plan_remains_available_without_modern_bundle_pin() {
+    let rig = Rig::with_approval(false, "read-only");
+    let mut handle = rig.start(rig.worker_with("ack-first", |config, _| {
+        config.native_mode = SessionMode::Plan;
+        config.captured_approval = Approval::ReadOnly;
+    }));
+    bounded(handle.accepted()).await.unwrap();
+    assert_eq!(
+        bounded(handle.wait()).await.unwrap().turn.outcome,
+        Outcome::Success
+    );
+    assert!(
+        !rig.proof()
+            .iter()
+            .any(|row| row["method"] == "v4/conversation/subscribe")
+    );
+}
+
+#[tokio::test]
+async fn modern_plan_refuses_incomplete_or_uncorrelated_proof_before_first_input() {
+    for mode in [
+        "plan-v4-disabled",
+        "plan-v4-foreign-session",
+        "plan-v4-foreign-epoch",
+        "plan-v4-foreign-sub",
+        "plan-v4-stale-frame",
+        "plan-v4-changed-revision",
+        "plan-v4-pending-read",
+        "plan-v4-new-legacy-event",
+        "plan-v4-missing",
+    ] {
+        let rig = Rig::with_approval(false, "read-only");
+        let mut handle = rig.start(rig.worker_with(mode, |config, _| {
+            config.native_mode = SessionMode::Plan;
+            config.captured_approval = Approval::ReadOnly;
+            if mode == "plan-v4-missing" {
+                config.start_deadline = Instant::now() + Duration::from_secs(2);
+            }
+        }));
+        assert!(bounded(handle.accepted()).await.is_err(), "{mode}");
+        let _ = bounded(handle.wait()).await;
+        let proof = rig.proof();
+        assert!(
+            proof
+                .iter()
+                .any(|row| row["method"] == "v4/conversation/subscribe"),
+            "{mode}"
+        );
+        assert!(
+            !proof
+                .iter()
+                .any(|row| row["method"] == "session/send" || row["method"] == "session/setMode"),
+            "{mode}"
+        );
+        if mode != "plan-v4-new-legacy-event" {
+            assert!(rig.record().scalar("providerSessionId").is_none(), "{mode}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn real_holder_ack_in_both_orders_uses_actual_driver_receipt_and_durable_identity() {
     for mode in ["ack-first", "event-first"] {

@@ -177,26 +177,17 @@ impl Rig {
             .unwrap()
             .join("pult-worker-holder");
         assert!(holder.is_file(), "build holder before --lib tests");
-        let python = [
-            "/usr/bin/python3",
-            "/opt/homebrew/bin/python3",
-            "/usr/local/bin/python3",
-        ]
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
-        .unwrap();
         let worker = ClaudeWorker::new(
             Config {
                 session: snapshot.key.clone(),
                 home: home.clone(),
                 launch: Launch {
                     holder,
-                    program: python,
+                    program: "/bin/sh".into(),
                     args: vec![
-                        "-B".into(),
+                        "-e".into(),
                         Path::new(env!("CARGO_MANIFEST_DIR"))
-                            .join("tests/fixtures/claude_worker.py")
+                            .join("tests/fixtures/claude_memory_worker.sh")
                             .into_os_string(),
                         home.clone().into_os_string(),
                         if observe { "memory-observe" } else { "normal" }.into(),
@@ -216,6 +207,8 @@ impl Rig {
                 add_dirs: vec![],
                 add_dir_roots: vec![],
                 start_timeout: Duration::from_secs(5),
+                background_grace: Duration::from_secs(2),
+                background_timeout: Duration::from_secs(5),
                 attachments: attachments.clone(),
             },
             Services {

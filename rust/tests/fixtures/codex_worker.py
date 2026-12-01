@@ -126,6 +126,16 @@ for line in sys.stdin:
         assert server['args'][0] == '--home' and server['args'][-1] == '--codex-bridge'
         assert list(server['env']) == ['PULT_CODEX_MEMORY_KEY']
         send({'id':frame['id'],'result':{'data':[{'name':'pult_memory','runtimeStatus':'connected','serverInfo':{'name':'pult-memory'},'toolsError':None,'tools':{name:{} for name in ('memory_catalog','memory_list','memory_search','memory_get','memory_propose')}}],'nextCursor':None}})
+    elif method == 'skills/list':
+        target = params['cwds'][0]
+        send({'id': frame['id'], 'result': {'data': [
+            {'cwd': target, 'skills': [
+                {'name':'fixture-skill','enabled':True,'description':'(fixture) Local skill (project)','pluginId':'fixture'},
+                {'name':'unlisted','enabled':False},
+                {'name':'fixture-skill','enabled':True,'description':'Duplicate'},
+            ]},
+            {'cwd': '/different-project', 'skills': [{'name':'wrong-project','enabled':True}]},
+        ]}})
     elif method == 'config/read':
         send({'id': frame['id'], 'result': {'config': {'sandbox_workspace_write': {'network_access': True, 'writable_roots': [str(home / 'owner-root')], 'exclude_slash_tmp': True}}}})
     elif method == 'turn/start':
@@ -178,7 +188,7 @@ for line in sys.stdin:
             ident = 'permit-' + turn
             permissions[ident] = thread
             send({'id': ident, 'method': 'item/commandExecution/requestApproval', 'params': {'threadId': thread, 'turnId': turn, 'itemId': 'tool-' + turn, 'command': 'true'}})
-        elif behavior in ('subagent', 'subagent-open', 'subagent-unmatched', 'subagent-nested', 'subagent-open-wait'):
+        elif behavior in ('subagent', 'subagent-open', 'subagent-unmatched', 'subagent-nested', 'subagent-open-wait', 'subagent-nested-complete'):
             child = 'child-' + turn
             child_turn = 'turn-' + child
             activity = {'type': 'subAgentActivity', 'id': 'spawn-' + turn,
@@ -186,9 +196,26 @@ for line in sys.stdin:
             notification('item/started', thread, turn, item=activity)
             notification('item/completed', thread, turn, item=activity)
             notification('turn/started', child, child_turn, turn={'id': child_turn, 'status': 'inProgress'})
-            if behavior == 'subagent-nested':
-                notification('item/started', child, child_turn, item={
-                    **activity, 'id': 'spawn-nested-' + turn, 'agentThreadId': 'nested-' + turn})
+            if behavior in ('subagent-nested', 'subagent-nested-complete'):
+                grandchild = 'nested-' + turn
+                grandchild_turn = 'native-' + grandchild
+                nested = {**activity, 'id': 'spawn-' + grandchild,
+                          'agentThreadId': grandchild, 'agentPath': '/root/checker/leaf'}
+                notification('item/started', child, child_turn, item=nested)
+                notification('turn/started', grandchild, grandchild_turn,
+                    turn={'id':grandchild_turn,'status':'inProgress'})
+                if behavior == 'subagent-nested-complete':
+                    wait_child = {'type':'collabAgentToolCall','id':'wait-'+child,'tool':'wait',
+                                  'status':'inProgress','senderThreadId':child,'receiverThreadIds':[grandchild]}
+                    notification('item/started', child, child_turn, item=wait_child)
+                    notification('item/completed', grandchild, grandchild_turn,
+                        item={'type':'agentMessage','id':'answer-'+grandchild,'text':'grandchild result'})
+                    notification('turn/completed', grandchild, grandchild_turn,
+                        turn={'id':grandchild_turn,'status':'completed'})
+                    notification('item/completed', child, child_turn,
+                        item={**nested,'id':'finish-'+grandchild,'kind':'completed'})
+                    notification('item/completed', child, child_turn,
+                        item={**wait_child,'status':'completed'})
             wait_item = {'type': 'collabAgentToolCall', 'id': 'wait-' + turn, 'tool': 'wait',
                          'status': 'inProgress', 'senderThreadId': thread, 'receiverThreadIds': []}
             notification('item/started', thread, turn, item=wait_item)
@@ -213,6 +240,29 @@ for line in sys.stdin:
                 if behavior != 'subagent-open-wait':
                     notification('item/completed', thread, turn, item={**wait_item, 'status': 'completed'})
             finish(thread, text='parent final')
+        elif behavior == 'background-drain':
+            child = 'late-child-' + turn
+            child_turn = 'late-turn-' + turn
+            node = {'type': 'subAgentActivity', 'id': 'spawn-' + turn,
+                    'kind': 'started', 'agentThreadId': child, 'agentPath': '/root/checker'}
+            command = {'type': 'commandExecution', 'id': 'late-command-' + turn,
+                       'command': 'fixture command', 'cwd': str(home), 'status': 'inProgress'}
+            notification('item/started', thread, turn, item=node)
+            notification('turn/started', child, child_turn, turn={'id': child_turn, 'status': 'inProgress'})
+            notification('item/started', thread, turn, item=command)
+            finish(thread, text='parent final')
+            def drain_background(parent, outer_turn, child, native, node, command):
+                wait = threading.Event()
+                while not (home / 'finish-background').exists():
+                    wait.wait(0.01)
+                notification('item/completed', child, native,
+                    item={'type': 'agentMessage', 'id': 'late-answer-' + outer_turn, 'text': 'background child text'})
+                notification('turn/completed', child, native, turn={'id': native, 'status': 'completed'})
+                notification('item/completed', parent, outer_turn,
+                    item={**node, 'id': 'end-' + outer_turn, 'kind': 'completed'})
+                notification('item/completed', parent, outer_turn,
+                    item={**command, 'status': 'completed', 'exitCode': 0})
+            threading.Thread(target=drain_background, args=(thread, turn, child, child_turn, node, command), daemon=True).start()
         elif behavior == 'background':
             notification('item/started', thread, turn, item={'type': 'commandExecution', 'id': 'background-' + turn, 'command': 'background', 'cwd': str(home)})
             finish(thread, text='unsupported background')

@@ -15,7 +15,8 @@ use crate::{
     },
     zcode_appserver_protocol::{
         self as codec, Incoming, OutboundRequest, RequestId, Response, ReverseRequest, SessionMode,
-        SnapshotMethod, StdioMcpServer, Workspace,
+        SnapshotAcknowledgement, SnapshotMethod, StdioMcpServer, SubscribeAcknowledgement,
+        Workspace,
     },
     zcode_events::{self, HostBinding, Normalizer, TrustedCallback},
     zcode_host_services::{
@@ -26,10 +27,14 @@ use crate::{
     zcode_worker::SpawnGateFactory,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    fs::{self, Metadata, OpenOptions},
     future::Future,
-    path::PathBuf,
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
@@ -40,6 +45,61 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 const QUEUE: usize = 16;
 const EARLY_BYTES: usize = 2 * 1024 * 1024;
+// Installed ZCode 0.18.3 vendor CLI whose Build+Plan behavior was audited.
+const ZCODE_PLAN_BUNDLE_SHA256: [u8; 32] = [
+    0x4d, 0x21, 0xa0, 0xe0, 0xfc, 0xe9, 0xd9, 0x61, 0xc8, 0x0d, 0xe5, 0xf1, 0x10, 0x45, 0xcf, 0x56,
+    0xd7, 0xcc, 0xc8, 0x90, 0xaa, 0xe7, 0x6f, 0x51, 0x3f, 0x34, 0x37, 0x90, 0x1e, 0x28, 0x4b, 0x1d,
+];
+const MAX_ZCODE_PLAN_BUNDLE_BYTES: u64 = 20 * 1024 * 1024;
+
+#[derive(PartialEq, Eq)]
+struct PlanProgramIdentity {
+    device: u64,
+    inode: u64,
+    len: u64,
+    mode: u32,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+impl PlanProgramIdentity {
+    fn of(file: &Metadata) -> Option<Self> {
+        (file.is_file() && file.mode() & 0o111 != 0 && file.len() <= MAX_ZCODE_PLAN_BUNDLE_BYTES)
+            .then(|| Self {
+                device: file.dev(),
+                inode: file.ino(),
+                len: file.len(),
+                mode: file.mode(),
+                modified: (file.mtime(), file.mtime_nsec()),
+                changed: (file.ctime(), file.ctime_nsec()),
+            })
+    }
+    fn matches_path(&self, path: &Path) -> bool {
+        fs::symlink_metadata(path)
+            .ok()
+            .and_then(|m| Self::of(&m))
+            .as_ref()
+            == Some(self)
+    }
+    fn audit(path: &Path, expected: &[u8; 32]) -> Option<Self> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        let identity = Self::of(&file.metadata().ok()?)?;
+        if !identity.matches_path(path) {
+            return None;
+        }
+        let mut digest = Sha256::new();
+        let bytes = io::copy(&mut (&mut file).take(identity.len + 1), &mut digest).ok()?;
+        let actual: [u8; 32] = digest.finalize().into();
+        (bytes == identity.len
+            && actual == *expected
+            && Self::of(&file.metadata().ok()?).as_ref() == Some(&identity)
+            && identity.matches_path(path))
+        .then_some(identity)
+    }
+}
 fn error(code: &str) -> WorkerError {
     WorkerError {
         code: code.into(),
@@ -216,16 +276,9 @@ impl NativePending {
         {
             return Err(interrupted());
         }
-        let ReverseRequest::Permission {
-            session_id,
-            payload: codec::NativePermissionPayload::Retained(data),
-            ..
-        } = &*self.request
-        else {
-            return Err(protocol());
-        };
-        if session_id != source.native_session_id()
-            || data.untrusted_turn_id().as_deref() != Some(source.native_turn_id())
+        let turn = self.request.interaction_turn().ok_or_else(protocol)?;
+        if self.request.session_id() != Some(source.native_session_id())
+            || turn != source.native_turn_id()
         {
             return Err(protocol());
         }
@@ -333,6 +386,7 @@ struct State {
 struct Inner {
     config: Config,
     services: Services,
+    plan_bundle_digest: [u8; 32],
     state: Mutex<State>,
 }
 struct Vault {
@@ -350,9 +404,10 @@ enum Pending {
 struct Wire {
     pending: HashMap<String, Pending>,
     observer: AppServerNativeObserver,
+    plan_projection: Option<oneshot::Sender<codec::PlanProjection>>,
     sid: String,
     reverse_ids: Vec<RequestId>,
-    permission_ids: Vec<String>,
+    interaction_announcements: HashMap<String, [u8; 32]>,
 }
 enum Event {
     Accepted(AppServerStartedEvidence),
@@ -589,6 +644,16 @@ impl Job {
 pub struct ZcodeAppServerWorker(Arc<Inner>);
 impl ZcodeAppServerWorker {
     pub fn new(config: Config, services: Services) -> Result<Arc<Self>, WorkerError> {
+        Self::new_with_plan_bundle(config, services, ZCODE_PLAN_BUNDLE_SHA256)
+    }
+    /// A trusted embedding test can supply the digest of its controlled native
+    /// peer. The daemon always uses the built-in pin through `new`.
+    #[doc(hidden)]
+    pub fn new_with_plan_bundle(
+        config: Config,
+        services: Services,
+        plan_bundle_digest: [u8; 32],
+    ) -> Result<Arc<Self>, WorkerError> {
         if !config.home.is_absolute()
             || config.session.validate().is_err()
             || !config.launch.args.is_empty()
@@ -611,6 +676,7 @@ impl ZcodeAppServerWorker {
         Ok(Arc::new(Self(Arc::new(Inner {
             config,
             services,
+            plan_bundle_digest,
             state: Mutex::new(State {
                 used: false,
                 closed: false,
@@ -1135,6 +1201,135 @@ async fn rpc(
     }
     tokio::select! {r=recv=>r.map_err(|_|protocol()),_=cancel.changed()=>Err(interrupted()),_=failure_rx.changed()=>Err(failure_rx.borrow().clone().unwrap_or_else(protocol)),_=tokio::time::sleep_until(inner.config.start_deadline.into())=>Err(error("start_unknown"))}
 }
+async fn set_mode(
+    inner: &Inner,
+    job: &Job,
+    wire: &Mutex<Wire>,
+    writes: &mpsc::Sender<Write>,
+    prior: &SnapshotAcknowledgement,
+    mode: SessionMode,
+    request_id: &str,
+) -> Result<SnapshotAcknowledgement, WorkerError> {
+    let id = RequestId::string(request_id).map_err(|_| protocol())?;
+    let request = OutboundRequest::set_mode(
+        id.clone(),
+        &prior.session_id,
+        mode,
+        Some(prior.state_revision),
+    )
+    .map_err(|_| protocol())?;
+    let reply = rpc(inner, job, wire, writes, request, request_id)
+        .await?
+        .snapshot_ack(&id, &prior.session_id, SnapshotMethod::SetMode)
+        .map_err(|_| protocol())?;
+    if reply.workspace_path != prior.workspace_path
+        || reply.workspace_key != prior.workspace_key
+        || reply.active_turn_id.is_some()
+        || reply.state_revision < prior.state_revision
+        || reply.event_seq < prior.event_seq
+    {
+        return Err(protocol());
+    }
+    Ok(reply)
+}
+
+/// The legacy mode is only the base permission profile. A fresh worker
+/// proves the separate Plan flag through its initial V4 snapshot.
+async fn verify_plan_projection(
+    inner: &Inner,
+    job: &Job,
+    wire: &Mutex<Wire>,
+    writes: &mpsc::Sender<Write>,
+    prior: &SnapshotAcknowledgement,
+) -> Result<(), WorkerError> {
+    if !prior.projection_ready && (prior.state_revision != 0 || prior.event_seq != 0) {
+        return Err(protocol());
+    }
+    let (send, receive) = oneshot::channel();
+    wire.lock().map_err(|_| protocol())?.plan_projection = Some(send);
+    let sid = &prior.session_id;
+    let connection = random("pult-plan-")?;
+    let id = RequestId::string("plan-proof-subscribe").map_err(|_| protocol())?;
+    let request =
+        OutboundRequest::plan_subscribe(id.clone(), sid, &connection).map_err(|_| protocol())?;
+    let sub = rpc(inner, job, wire, writes, request, "plan-proof-subscribe")
+        .await?
+        .plan_subscribe_ack(&id)
+        .map_err(|_| protocol())?;
+    let mut cancel = job.cancel.subscribe();
+    let mut failure = job.failure.subscribe();
+    live(inner, job)?;
+    let projection = tokio::select! {
+        result = receive => result.map_err(|_| protocol()),
+        _ = cancel.changed() => Err(interrupted()),
+        _ = failure.changed() => Err(failure.borrow().clone().unwrap_or_else(protocol)),
+        _ = tokio::time::sleep_until(inner.config.start_deadline.into()) => Err(error("start_unknown")),
+    }?;
+    if !projection.verifies(&sub, prior) {
+        return Err(protocol());
+    }
+    let id = RequestId::string("plan-proof-unsubscribe").map_err(|_| protocol())?;
+    let request = OutboundRequest::plan_unsubscribe(id.clone(), sid, &connection, &sub)
+        .map_err(|_| protocol())?;
+    rpc(inner, job, wire, writes, request, "plan-proof-unsubscribe")
+        .await?
+        .plan_unsubscribe_ack(&id)
+        .map_err(|_| protocol())?;
+    Ok(())
+}
+
+/// Pin the proof to the legacy revision enforced by `session/send`.
+async fn verify_plan_read(
+    inner: &Inner,
+    job: &Job,
+    wire: &Mutex<Wire>,
+    writes: &mpsc::Sender<Write>,
+    prior: &SnapshotAcknowledgement,
+) -> Result<(), WorkerError> {
+    let sid = &prior.session_id;
+    let id = RequestId::string("plan-proof-read").map_err(|_| protocol())?;
+    let request = OutboundRequest::plan_read(id.clone(), sid).map_err(|_| protocol())?;
+    let ready = rpc(inner, job, wire, writes, request, "plan-proof-read")
+        .await?
+        .snapshot_ack(&id, sid, SnapshotMethod::VerifyPlan)
+        .map_err(|_| protocol())?;
+    if ready.workspace_path != prior.workspace_path
+        || ready.workspace_key != prior.workspace_key
+        || ready.active_turn_id.is_some()
+        || ready.has_pending_requests
+        || ready.session_mode != prior.session_mode
+        || ready.projection_ready != prior.projection_ready
+        || ready.state_revision != prior.state_revision
+        || ready.event_seq != prior.event_seq
+    {
+        return Err(protocol());
+    }
+    Ok(())
+}
+
+async fn subscribe_legacy(
+    inner: &Inner,
+    job: &Job,
+    wire: &Mutex<Wire>,
+    writes: &mpsc::Sender<Write>,
+    sid: &str,
+    after_seq: u64,
+    request_id: &str,
+) -> Result<SubscribeAcknowledgement, WorkerError> {
+    let id = RequestId::string(request_id).map_err(|_| protocol())?;
+    let request = OutboundRequest::subscribe(
+        id.clone(),
+        sid,
+        codec::DeliveryKind::DesktopContinuous,
+        Some(after_seq),
+    )
+    .map_err(|_| protocol())?;
+    rpc(inner, job, wire, writes, request, request_id)
+        .await?
+        .subscribe_ack(&id, sid)
+        .map_err(|_| protocol())
+}
+
 async fn owned_blocking<T: Send + 'static>(
     inner: &Arc<Inner>,
     job: &Arc<Job>,
@@ -1255,13 +1450,7 @@ fn approve_handoff(
     }
     let call = receipt.pending();
     let source = call.source.get().ok_or_else(unavailable)?;
-    let id = match call.request.id() {
-        RequestId::String(s) => serde_json::json!(s),
-        RequestId::Integer(n) => serde_json::json!(n),
-    };
-    let mut bytes = serde_json::to_vec(&json!({"id":id,"result":{"decision":"allow"}}))
-        .map_err(|_| protocol())?;
-    bytes.push(b'\n');
+    let bytes = receipt.encode_reply()?;
     let frame = framing()?.prepare_raw(bytes).map_err(|_| protocol())?;
     // Build and keep the ephemeral Runtime gate only in this blocking closure.
     let frontier = inner
@@ -1302,50 +1491,56 @@ fn reverse(
     wire: Arc<Mutex<Wire>>,
     tx: mpsc::Sender<Write>,
 ) -> Result<(), WorkerError> {
-    if job.closing.load(Ordering::Acquire) {
+    let static_auth_denial = matches!(&request, ReverseRequest::OfficialMcpAuthHeaders { .. });
+    let interaction = request.interaction_announcement();
+    if job.closing.load(Ordering::Acquire) && !static_auth_denial && interaction.is_none() {
         return queue_deny(&request, &tx);
     }
     let id = request.id().clone();
-    let bridge = inner.services.reply_gate.is_some()
-        && matches!(&request, ReverseRequest::Permission { .. });
+    let bridge = inner.services.reply_gate.is_some() && interaction.is_some();
     let eligible = {
         let mut w = wire.lock().map_err(|_| protocol())?;
         if w.reverse_ids.len() >= 128 || w.reverse_ids.contains(&id) {
             return Err(protocol());
         }
-        let sid = match &request {
+        let exact_scope = match &request {
             ReverseRequest::RuntimePreferences { session_id, .. }
             | ReverseRequest::Permission { session_id, .. }
-            | ReverseRequest::UserInput { session_id, .. } => session_id,
+            | ReverseRequest::UserInput { session_id, .. } => session_id == &w.sid,
+            ReverseRequest::OfficialMcpAuthHeaders {
+                workspace_path,
+                workspace_key,
+                ..
+            } => {
+                inner.config.launch.cwd.to_str() == Some(workspace_path.as_str())
+                    && &inner.config.workspace_key == workspace_key
+            }
         };
-        if sid != &w.sid {
+        if !exact_scope {
             return Err(protocol());
         }
         w.reverse_ids.push(id.clone());
-        if bridge {
-            if let ReverseRequest::Permission {
-                request_id,
-                payload: codec::NativePermissionPayload::Retained(data),
-                ..
-            } = &request
-            {
-                if w.permission_ids.len() >= 128 || w.permission_ids.contains(request_id) {
-                    return Err(protocol());
-                }
-                w.permission_ids.push(request_id.clone());
-                data.untrusted_origin().is_none()
-                    && data
-                        .untrusted_turn_id()
-                        .as_deref()
-                        .is_some_and(|tid| w.observer.matching_started_turn() == Some(tid))
-            } else {
-                false
+        if let Some((request_id, fingerprint)) = interaction {
+            if let Some(first) = w.interaction_announcements.get(request_id) {
+                // A fresh RPC ID represents the same pending interaction,
+                // with one card/deadline. Reply only to the original ID.
+                return if first == fingerprint {
+                    Ok(())
+                } else {
+                    Err(protocol())
+                };
             }
-        } else {
-            true
+            w.interaction_announcements
+                .insert(request_id.to_owned(), *fingerprint);
         }
+        !bridge
+            || request
+                .interaction_turn()
+                .is_some_and(|turn| w.observer.matching_started_turn() == Some(turn.as_str()))
     };
-    if !eligible {
+    // Official MCP auth is a same-workspace compatibility reply only.
+    // It never invokes an interaction handler, account store or network client.
+    if static_auth_denial || !eligible || job.closing.load(Ordering::Acquire) {
         return queue_deny(&request, &tx);
     }
     // This short clock snapshot defines admission: publication cannot change
@@ -1457,6 +1652,16 @@ fn reader(
                 let frame = frame.map_err(|_| protocol())?;
                 let incoming = codec::decode_frame(frame.as_bytes()).map_err(|_| protocol())?;
                 match incoming {
+                    Incoming::Advisory => {}
+                    Incoming::PlanProjection(projection) => {
+                        wire.lock()
+                            .map_err(|_| protocol())?
+                            .plan_projection
+                            .take()
+                            .ok_or_else(protocol)?
+                            .send(projection)
+                            .map_err(|_| protocol())?;
+                    }
                     Incoming::Response(response) => {
                         let key = match response.id() {
                             RequestId::String(s) => s.clone(),
@@ -1523,6 +1728,13 @@ fn reader(
                         tx.clone(),
                     )?,
                     Incoming::Notification(notification) => {
+                        if notification.method() == "v4/conversation/contextCompositionChanged" {
+                            let scope = wire.lock().map_err(|_| protocol())?;
+                            if notification.untrusted_params()["sessionId"] != scope.sid {
+                                return Err(protocol());
+                            }
+                            continue;
+                        }
                         if let Some(event) = event_profile::parse(notification)? {
                             events
                                 .try_send(Event::Native(BufferedEvent::new(
@@ -1668,6 +1880,16 @@ async fn turn(
     launch
         .args
         .extend(codec::APP_SERVER_ARGV.into_iter().map(Into::into));
+    let plan_program = if inner.config.native_mode == SessionMode::Plan {
+        let program = launch.program.clone();
+        let expected = inner.plan_bundle_digest;
+        owned_blocking(&inner, &job, move || {
+            Ok(PlanProgramIdentity::audit(&program, &expected))
+        })
+        .await?
+    } else {
+        None
+    };
     let prepared_launch = Process::prepare_launch(launch, framing()?, StderrPolicy::CountOnly)
         .await
         .map_err(|_| unavailable())?;
@@ -1730,9 +1952,10 @@ async fn turn(
     let wire = Arc::new(Mutex::new(Wire {
         pending: HashMap::new(),
         observer,
+        plan_projection: None,
         sid: native_sid.clone(),
         reverse_ids: Vec::new(),
-        permission_ids: Vec::new(),
+        interaction_announcements: HashMap::new(),
     }));
     *job.wire.lock().expect("wire") = Some(wire.clone());
     let (writes, write_rx) = mpsc::channel(QUEUE);
@@ -1794,6 +2017,125 @@ async fn turn(
     {
         return Err(protocol());
     }
+    let mut ready = ack;
+    let desired_mode = inner.config.native_mode;
+    let mut plan_revision = None;
+    let mut plan_subscription = None;
+    if desired_mode == SessionMode::Plan {
+        let mut plan_changed_after = None;
+        if method == SnapshotMethod::Resume && ready.session_mode != desired_mode {
+            let revision = ready.state_revision;
+            let before_seq = ready.event_seq;
+            let before_mode = ready.session_mode;
+            let had_pending = ready.has_pending_requests;
+            ready = set_mode(
+                &inner,
+                &job,
+                &wire,
+                &writes,
+                &ready,
+                desired_mode,
+                "set-mode",
+            )
+            .await?;
+            if ready.session_mode != desired_mode {
+                if revision.checked_add(1) != Some(ready.state_revision)
+                    || before_mode != SessionMode::Build
+                    || had_pending
+                {
+                    return Err(protocol());
+                }
+                match ready.event_seq.checked_sub(before_seq) {
+                    Some(0) => {}
+                    Some(1) => plan_changed_after = Some(before_seq),
+                    _ => return Err(protocol()),
+                }
+            }
+        }
+        if !ready.projection_ready || ready.session_mode != desired_mode {
+            let identity = plan_program.ok_or_else(unavailable)?;
+            // Guarded and Yolo still auto-approve some non-read-only MCP calls
+            // under the native Plan overlay. Only Build+Plan qualifies.
+            if ready.session_mode != SessionMode::Build || ready.has_pending_requests {
+                return Err(protocol());
+            }
+            if let Some(after_seq) = plan_changed_after {
+                // A cold V4 snapshot uses durable counters different from the
+                // legacy runtime. Replay the exact CAS transition instead.
+                let subscribed = subscribe_legacy(
+                    &inner,
+                    &job,
+                    &wire,
+                    &writes,
+                    &native_sid,
+                    after_seq,
+                    "plan-proof-replay",
+                )
+                .await?;
+                subscribed
+                    .verify_plan_change(after_seq, &ready)
+                    .map_err(|_| protocol())?;
+                plan_subscription = Some(subscribed);
+            } else {
+                verify_plan_projection(&inner, &job, &wire, &writes, &ready).await?;
+            }
+            verify_plan_read(&inner, &job, &wire, &writes, &ready).await?;
+            let program = inner.config.launch.program.clone();
+            if !owned_blocking(&inner, &job, move || Ok(identity.matches_path(&program))).await? {
+                return Err(unavailable());
+            }
+            plan_revision = Some(ready.state_revision);
+        }
+    } else if !ready.projection_ready {
+        // With the installed CLI, repeating the initial mode does not produce
+        // a projection. Ask for a narrower mode to materialize it without
+        // raising authority. Some versions report the pre-transition mode.
+        let narrower = match desired_mode {
+            SessionMode::Guarded => Some(SessionMode::Plan),
+            SessionMode::Edit | SessionMode::Yolo => Some(SessionMode::Guarded),
+            _ => None,
+        };
+        if let Some(narrower) = narrower {
+            ready = set_mode(
+                &inner,
+                &job,
+                &wire,
+                &writes,
+                &ready,
+                narrower,
+                "prepare-mode",
+            )
+            .await?;
+            if ready.session_mode != narrower && ready.session_mode != desired_mode {
+                return Err(protocol());
+            }
+        }
+        // Always request the original mode once and require its exact projection.
+        ready = set_mode(
+            &inner,
+            &job,
+            &wire,
+            &writes,
+            &ready,
+            desired_mode,
+            "set-mode",
+        )
+        .await?;
+    } else if ready.session_mode != desired_mode {
+        ready = set_mode(
+            &inner,
+            &job,
+            &wire,
+            &writes,
+            &ready,
+            desired_mode,
+            "set-mode",
+        )
+        .await?;
+    }
+    if ready.session_mode != desired_mode && plan_revision.is_none() {
+        return Err(protocol());
+    }
     let service = inner.services.store.clone();
     let a = attempt.clone();
     let sid = native_sid.clone();
@@ -1803,38 +2145,24 @@ async fn turn(
         Box::pin(async move { service.record_session(a, sid).await }),
     )
     .await?;
-    if ack.session_mode != inner.config.native_mode {
-        let id = RequestId::string("set-mode").map_err(|_| protocol())?;
-        let request = OutboundRequest::set_mode(
-            id.clone(),
-            &native_sid,
-            inner.config.native_mode,
-            Some(ack.state_revision),
-        )
-        .map_err(|_| protocol())?;
-        let mode = rpc(&inner, &job, &wire, &writes, request, "set-mode")
+    let subscribed = match plan_subscription {
+        Some(subscribed) => subscribed,
+        None => {
+            subscribe_legacy(
+                &inner,
+                &job,
+                &wire,
+                &writes,
+                &native_sid,
+                ready.event_seq,
+                "subscribe",
+            )
             .await?
-            .snapshot_ack(&id, &native_sid, SnapshotMethod::SetMode)
-            .map_err(|_| protocol())?;
-        if mode.session_mode != inner.config.native_mode
-            || mode.workspace_path != ack.workspace_path
-            || mode.workspace_key != ack.workspace_key
-        {
-            return Err(protocol());
         }
+    };
+    if plan_revision.is_some() && subscribed.event_seq != ready.event_seq {
+        return Err(protocol());
     }
-    let id = RequestId::string("subscribe").map_err(|_| protocol())?;
-    let request = OutboundRequest::subscribe(
-        id.clone(),
-        &native_sid,
-        codec::DeliveryKind::DesktopContinuous,
-        Some(ack.event_seq),
-    )
-    .map_err(|_| protocol())?;
-    let subscribed = rpc(&inner, &job, &wire, &writes, request, "subscribe")
-        .await?
-        .subscribe_ack(&id, &native_sid)
-        .map_err(|_| protocol())?;
     // Replay cannot acknowledge this not-yet-enqueued host input. Validate it
     // strictly nevertheless; unsupported replay data fails closed.
     for event in subscribed.untrusted_events() {
@@ -1871,16 +2199,18 @@ async fn turn(
     .await
     .map_err(|_| unavailable())??;
     let send_id = RequestId::string("first-send").map_err(|_| protocol())?;
-    let frame = prepared(
-        OutboundRequest::send(
-            send_id.clone(),
-            &native_sid,
-            attempt.host_input_id(),
-            attempt.host_query_id(),
-            &content,
-        )
-        .map_err(|_| protocol())?,
-    )?;
+    let mut request = OutboundRequest::send(
+        send_id.clone(),
+        &native_sid,
+        attempt.host_input_id(),
+        attempt.host_query_id(),
+        &content,
+    )
+    .map_err(|_| protocol())?;
+    if let Some(revision) = plan_revision {
+        request = request.at_revision(revision).map_err(|_| protocol())?;
+    }
+    let frame = prepared(request)?;
     let factory = inner.services.input_gate.clone();
     let a = attempt.clone();
     let initial = snapshot.clone();

@@ -1,0 +1,85 @@
+{
+  "id": "native-question-rpc",
+  "method": "interaction/requestUserInput",
+  "params": {
+    "input": {
+      "questions": [
+        {
+          "question": "Which output format?",
+          "header": "Format",
+          "options": [
+            {
+              "label": "JSON",
+              "description": "Machine-readable"
+            },
+            {
+              "label": "Text",
+              "description": "Plain text"
+            }
+          ],
+          "multiSelect": false
+        },
+        {
+          "question": "Which environments?",
+          "header": "Targets",
+          "options": [
+            {
+              "label": "Mac",
+              "description": "Desktop"
+            },
+            {
+              "label": "Linux",
+              "description": "Server"
+            }
+          ],
+          "multiSelect": true
+        }
+      ]
+    },
+    "prompt": "Choose output details",
+    "questions": [
+      {
+        "header": "Format",
+        "multiSelect": false,
+        "options": [
+          {
+            "description": "Machine-readable",
+            "label": "JSON",
+            "value": "JSON"
+          },
+          {
+            "description": "Plain text",
+            "label": "Text",
+            "value": "Text"
+          }
+        ],
+        "question": "Which output format?"
+      },
+      {
+        "header": "Targets",
+        "multiSelect": true,
+        "options": [
+          {
+            "description": "Desktop",
+            "label": "Mac",
+            "value": "Mac"
+          },
+          {
+            "description": "Server",
+            "label": "Linux",
+            "value": "Linux"
+          }
+        ],
+        "question": "Which environments?"
+      }
+    ],
+    "requestId": "native-question-request",
+    "schema": {
+      "toolName": "AskUserQuestion"
+    },
+    "sessionId": "SYNTHETIC_SESSION",
+    "toolCallId": "question-tool-call",
+    "toolName": "AskUserQuestion",
+    "turnId": "SYNTHETIC_TURN"
+  }
+}

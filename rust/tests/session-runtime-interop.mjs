@@ -115,6 +115,26 @@ try {
     await assert.rejects(client.request('agent.prompt', { name: 'one', text: 'hello', queue: true, steer: true }), e => e.code === 'invalid_params')
     assert.equal(journal().length, 0); assert.equal(existsSync(join(native, 'messages.jsonl')), false)
   })
+  await check('Rust slash suggestions from exact command listing stay metadata-only', async () => {
+    const neutral = join(realpathSync(home), 'conversations')
+    assert.equal(existsSync(neutral), false)
+    const general = await client.request('agent.commands', { provider: 'zcode', scope: 'general' })
+    assert.equal(general.cwd, neutral)
+    assert.deepEqual(general.commands, [])
+    assert.equal(statSync(neutral).mode & 0o777, 0o700)
+    const params = { provider: 'codex', cwd: project }
+    const result = await client.request('agent.commands', params)
+    assert.equal(result.error, undefined)
+    assert.deepEqual(result.commands, [{ name: 'fixture-skill', description: 'Local skill', source: 'plugin', provider: 'codex', insert: '$fixture-skill ' }])
+    const nativeCalls = () => readCompleteJsonl(join(native, 'messages.jsonl'))
+    assert.equal(nativeCalls().filter(frame => frame.method === 'skills/list').length, 1)
+    assert.deepEqual(await client.request('agent.commands', params), result)
+    assert.equal(nativeCalls().filter(frame => frame.method === 'skills/list').length, 1)
+    assert.equal((await client.request('agent.commands', { ...params, force: true })).error, undefined)
+    assert.equal(nativeCalls().filter(frame => frame.method === 'skills/list').length, 2)
+    assert.ok(nativeCalls().every(frame => frame.method !== 'turn/start'))
+    assert.equal(journal().length, 0)
+  })
   await check('ordinary Codex turn uses the real daemon journal and durable thread metadata', async () => {
     const copied = await client.request('agent.prompt', { name: 'copy-writer', text: 'continue in copy' })
     assert.match(copied.turnId, /^pult-/)
@@ -174,6 +194,58 @@ try {
     const final = events.filter(row => row.kind === 'message.done' && !row.parentId).at(-1)
     assert.equal(final.data.text, 'parent final')
     assert.equal((await client.request('daemon.status')).nativeRuntime.hosts, 1)
+  })
+  await check('Codex reconstructs nested subagents and their own wait', async () => {
+    const before = journal().length
+    await client.request('agent.prompt', { name: 'one', text: 'subagent-nested-complete' })
+    await until(async () => (await client.request('agent.list')).sessions.find(row => row.name === 'one').status === 'idle', 'nested turn did not finish')
+    const events = journal().slice(before).filter(row => row.sessionId === 'one')
+    const child = events.find(row => row.kind === 'agent.spawned' && !row.parentId)
+    const grandchild = events.find(row => row.kind === 'agent.spawned' && row.parentId === child.data.toolUseId)
+    assert.ok(grandchild?.data.toolUseId)
+    assert.ok(events.some(row => row.kind === 'message.done' && row.parentId === grandchild.data.toolUseId && row.data.text === 'grandchild result'))
+    const tree = await client.request('agent.tree', { name: 'one' })
+    const branch = tree.roots.find(node => node.id === child.data.toolUseId)
+    const leaf = branch.children.find(node => node.id === grandchild.data.toolUseId)
+    assert.equal(leaf.status, 'done')
+    assert.ok(branch.children.some(node => node.name === 'wait' && node.status === 'done'))
+  })
+  await check('Codex publishes owned background tasks until their exact completion', async () => {
+    await client.request('agent.prompt', { name: 'one', text: 'background-drain' })
+    const background = () => journal().filter(row => row.sessionId === 'one' && row.kind === 'background.changed')
+    await until(() => background().at(-1)?.data.count === 2, 'missing background tasks')
+    assert.deepEqual(background().at(-1).data.tasks.map(task => task.type).sort(), ['command', 'subagent'])
+    writeFileSync(join(native, 'finish-background'), '')
+    await until(async () => (await client.request('agent.list')).sessions.find(row => row.name === 'one').status === 'idle', 'background tasks did not finish')
+    assert.equal(background().at(-1).data.count, 0)
+    assert.ok(journal().some(row => row.sessionId === 'one' && row.parentId && row.data?.text === 'background child text'))
+  })
+  await check('Rust configuration applies settings on the next native dispatch', async () => {
+    await client.request('agent.start', { kind: 'codex', name: 'configured', cwd: project })
+    await assert.rejects(client.request('agent.configure', { name: 'configured', approval: 'full', confirm: true }), error => error.code === 'consent_required')
+    const shell = await connectClient(paths, { client: 'shell', timeoutMs: 3000 })
+    let result
+    try {
+      result = await shell.request('agent.configure', { name: 'configured', model: 'next-model', effort: 'high', serviceTier: 'fast', approval: 'read-only', rememberAccess: true })
+      const folder = await shell.request('agent.preflight', { cwd: project })
+      assert.equal(folder.folder.access, 'read-only')
+    } finally {
+      shell.close()
+    }
+    assert.deepEqual(result.changes, {
+      approval: { from: 'ask', to: 'read-only' }, effort: { from: null, to: 'high' },
+      model: { from: null, to: 'next-model' }, serviceTier: { from: 'default', to: 'fast' },
+    })
+    assert.equal(result.when, 'next_turn')
+    assert.deepEqual((await client.request('agent.configure', { name: 'configured', effort: 'high' })).changes, {})
+    await client.request('agent.prompt', { name: 'configured', text: 'configured prompt' })
+    await until(async () => (await client.request('agent.list')).sessions.find(row => row.name === 'configured').status === 'idle', 'configured turn did not finish')
+    const nativeTurns = readCompleteJsonl(join(native, 'messages.jsonl'))
+    const turn = nativeTurns.find(frame => frame.method === 'turn/start' && frame.params.input.some(item => item.text === 'configured prompt'))
+    assert.equal(turn.params.model, 'next-model')
+    assert.equal(turn.params.effort, 'high')
+    assert.equal(turn.params.serviceTier, 'fast')
+    assert.equal(turn.params.sandboxPolicy.type, 'readOnly')
   })
   await check('permission resolution is durable and rejects input rewriting', async () => {
     await client.request('agent.prompt', { name: 'ask', text: 'permit' })

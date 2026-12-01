@@ -159,6 +159,31 @@ def work(thread, turn, instruction):
                 outcome['echoedKey'] = True
                 outcome['unknownStructuralId'] = unknown
                 outcome['ordinaryStructuralId'] = ordinary
+        delegation = instruction.get('delegate')
+        if delegation:
+            assert mcp and mcp.bridge
+            child = 'isolated-child-' + turn
+            child_turn = 'isolated-child-turn-' + turn
+            node = {'type':'subAgentActivity','id':'delegation-start-'+turn,'kind':'started',
+                    'agentPath':'/root/checker','agentThreadId':child}
+            notice('item/started', thread, turn, item=node)
+            notice('turn/started', child, child_turn, turn={'id': child_turn, 'status': 'inProgress'})
+            if delegation == 'background':
+                finish(thread, turn)
+            call = 'isolated-child-tool-' + turn
+            notice('item/started', child, child_turn, item={'type':'mcpToolCall','id':call,
+                    'server':'pult_memory','tool':'memory_list','arguments':{},'status':'inProgress'})
+            result = mcp.rpc('tools/call', {'name':'memory_list','arguments':{},
+                '_meta':{'threadId':child,'callId':call,'x-codex-turn-metadata':{'thread_id':child,'turn_id':child_turn}}})
+            outcome['childDenied'] = 'error' in result or result.get('result', {}).get('isError') is True
+            notice('item/completed', child, child_turn, item={'type':'agentMessage',
+                    'id':'isolated-child-answer-'+turn,'text':'child result with separate memory scope'})
+            notice('turn/completed', child, child_turn, turn={'id':child_turn,'status':'completed'})
+            notice('item/completed', thread, turn, item={**node,'id':'delegation-finish-'+turn,'kind':'completed'})
+            record('result', **outcome)
+            if delegation != 'background':
+                finish(thread, turn)
+            return
         record('result', **outcome)
         finish(thread, turn, text='fixture key echo ' + mcp.key if instruction.get('echoKey') and mcp else 'local fixture completed', status=instruction.get('status', 'completed'))
     except Exception as error:

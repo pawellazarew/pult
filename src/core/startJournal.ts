@@ -40,6 +40,11 @@ export interface StartEntry {
 
 export const phaseAtLeast = (have: StartPhase, want: StartPhase): boolean => START_PHASES.indexOf(have) >= START_PHASES.indexOf(want)
 
+/** A Rust start intent with no durable native acknowledgement. */
+export function unknownPromptError(entry: StartEntry): StartEntry['error'] {
+  return entry.phase === 'prompt-accepted' && entry.error?.code === 'send_unknown' ? entry.error : undefined
+}
+
 export interface StartJournal {
   get(requestId: string): StartEntry | null
   put(entry: StartEntry): void
@@ -102,7 +107,12 @@ export function createStartJournal(dir: string, now: () => number = Date.now): S
       let n = 0
       for (const id of all()) {
         try {
-          if (now() - statSync(file(id)).mtimeMs > maxAgeMs) { unlinkSync(file(id)); n++ }
+          if (now() - statSync(file(id)).mtimeMs <= maxAgeMs) continue
+          const entry = read(id)
+          // Expiring an uncertain Rust send would permit replay on rollback.
+          if (entry && unknownPromptError(entry)) continue
+          unlinkSync(file(id))
+          n++
         } catch { /* уже нет */ }
       }
       return n

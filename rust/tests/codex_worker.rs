@@ -239,6 +239,7 @@ fn config(home: &Path) -> HostConfig {
         timeouts: Timeouts {
             control: Duration::from_secs(2),
             interrupt: Duration::from_millis(300),
+            background: Duration::from_secs(2),
             ..Timeouts::default()
         },
     }
@@ -1411,25 +1412,83 @@ case!(
     }
 );
 case!(
-    background_outliving_turn_is_explicitly_unsupported_and_retires_host,
+    unconfirmed_background_times_out_and_clears_after_owned_host_cleanup,
     {
         let home = tempfile::tempdir().unwrap();
         let sink = Arc::new(MemorySink::default());
-        let host = host(home.path(), sink);
+        let host = host(home.path(), sink.clone());
         let s = snapshot(home.path(), "one", Approval::Ask);
         let w = worker(&host, home.path(), &s, None, true);
         let key = ticket(&s);
-        let start = w.start(key.clone(), s, "background".into()).await;
-        if let Ok(started) = start {
-            assert!(
-                matches!(started.done.await.outcome().clone(),Outcome::Failure{code,..} if code=="unsupported_background")
-            );
-        }
+        let started = w.start(key.clone(), s, "background".into()).await.unwrap();
+        assert!(
+            matches!(started.done.await.outcome(),Outcome::Failure{code,..} if code=="unsupported_background")
+        );
         w.close(key).await.unwrap();
         until(|| host.status() == HostStatus::Stopped).await;
         assert_gone(home.path());
+        let background: Vec<_> = sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "background.changed")
+            .map(|e| e["data"]["count"].as_u64().unwrap())
+            .collect();
+        assert_eq!(background, [1, 0]);
     }
 );
+case!(
+    confirmed_background_drains_before_parent_result_and_keeps_shared_host,
+    {
+        let home = tempfile::tempdir().unwrap();
+        let sink = Arc::new(MemorySink::default());
+        let host = host(home.path(), sink.clone());
+        let parent = snapshot(home.path(), "parent", Approval::Ask);
+        let worker = worker(&host, home.path(), &parent, None, true);
+        let key = ticket(&parent);
+        let started = worker
+            .start(key.clone(), parent, "background-drain".into())
+            .await
+            .unwrap();
+        let mut done = tokio::spawn(started.done);
+        until(|| {
+            sink.events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "background.changed" && e["data"]["count"] == 2)
+        })
+        .await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), &mut done)
+                .await
+                .is_err()
+        );
+        std::fs::write(home.path().join("finish-background"), "").unwrap();
+        assert_eq!(done.await.unwrap().outcome(), &Outcome::Success);
+        worker.close(key).await.unwrap();
+        {
+            let events = sink.events.lock().unwrap();
+            let child = events
+                .iter()
+                .find(|e| e["data"]["text"] == "background child text")
+                .unwrap();
+            assert!(child["parentId"].as_str().is_some());
+            assert_eq!(
+                events
+                    .iter()
+                    .rfind(|e| e["kind"] == "background.changed")
+                    .unwrap()["data"]["count"],
+                0
+            );
+            assert!(events.iter().any(|e| e["kind"] == "agent.finished"));
+        }
+        assert_eq!(host.status(), HostStatus::Ready);
+        host.shutdown().await.unwrap();
+    }
+);
+
 case!(incomplete_or_nested_subagent_work_waits_for_host_cleanup, {
     for prompt in [
         "subagent-open",
@@ -1474,7 +1533,7 @@ case!(incomplete_or_nested_subagent_work_waits_for_host_cleanup, {
                 .unwrap()
                 .iter()
                 .any(|e| e["kind"] == "agent.finished"),
-            prompt == "subagent-open-wait"
+            matches!(prompt, "subagent-open-wait" | "subagent-nested")
         );
 
         std::fs::write(home.path().join("release"), "yes").unwrap();
