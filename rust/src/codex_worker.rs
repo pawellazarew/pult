@@ -441,12 +441,11 @@ impl Info {
     }
 
     fn rejects_activity(&self, shared: &Shared, job: &Job, turn: Option<&str>) -> bool {
-        // The shared host can serve both memory modes. Require proof that
-        // this turn has no lease before accepting delegation.
+        // The persistent bridge authenticates the parent thread, native turn
+        // and item ledger. Child notifications never enter that ledger.
         self.unsupported
             || self.native.as_deref() != turn
-            || (shared.memory.is_some()
-                && job.memory_turn.get().is_none_or(|memory| memory.enabled()))
+            || (shared.memory.is_some() && job.memory_turn.get().is_none())
     }
 
     fn can_drain_background(&self, shared: &Shared, job: &Job) -> bool {
