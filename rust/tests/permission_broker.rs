@@ -615,7 +615,7 @@ async fn request_user_input_answers_validate_options_ids_blanks_and_custom_answe
         &mut rig,
         request(
             "requestUserInput",
-            json!({"questions":[{"id":"q","options":[{"label":"A"}],"isOther":false}]}),
+            json!({"questions":[{"id":"q","options":[{"label":"A"},{"label":"B"}],"isOther":false,"multiSelect":false}]}),
         ),
     )
     .await;
@@ -624,7 +624,8 @@ async fn request_user_input_answers_validate_options_ids_blanks_and_custom_answe
         Some(json!({})),
         Some(json!({"q":{"answers":[]}})),
         Some(json!({"q":{"answers":[" \u{feff}"]}})),
-        Some(json!({"q":{"answers":["B"]}})),
+        Some(json!({"q":{"answers":["C"]}})),
+        Some(json!({"q":{"answers":["A","B"]}})),
         Some(json!({"q":{"answers":["A"]},"extra":{"answers":["A"]}})),
     ] {
         let result = rig

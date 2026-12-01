@@ -216,16 +216,9 @@ impl NativePending {
         {
             return Err(interrupted());
         }
-        let ReverseRequest::Permission {
-            session_id,
-            payload: codec::NativePermissionPayload::Retained(data),
-            ..
-        } = &*self.request
-        else {
-            return Err(protocol());
-        };
-        if session_id != source.native_session_id()
-            || data.untrusted_turn_id().as_deref() != Some(source.native_turn_id())
+        let turn = self.request.interaction_turn().ok_or_else(protocol)?;
+        if self.request.session_id() != Some(source.native_session_id())
+            || turn != source.native_turn_id()
         {
             return Err(protocol());
         }
@@ -353,6 +346,7 @@ struct Wire {
     sid: String,
     reverse_ids: Vec<RequestId>,
     permission_ids: Vec<String>,
+    question_announcements: HashMap<String, [u8; 32]>,
 }
 enum Event {
     Accepted(AppServerStartedEvidence),
@@ -1287,13 +1281,7 @@ fn approve_handoff(
     }
     let call = receipt.pending();
     let source = call.source.get().ok_or_else(unavailable)?;
-    let id = match call.request.id() {
-        RequestId::String(s) => serde_json::json!(s),
-        RequestId::Integer(n) => serde_json::json!(n),
-    };
-    let mut bytes = serde_json::to_vec(&json!({"id":id,"result":{"decision":"allow"}}))
-        .map_err(|_| protocol())?;
-    bytes.push(b'\n');
+    let bytes = receipt.encode_reply()?;
     let frame = framing()?.prepare_raw(bytes).map_err(|_| protocol())?;
     // Build and keep the ephemeral Runtime gate only in this blocking closure.
     let frontier = inner
@@ -1340,7 +1328,10 @@ fn reverse(
     }
     let id = request.id().clone();
     let bridge = inner.services.reply_gate.is_some()
-        && matches!(&request, ReverseRequest::Permission { .. });
+        && matches!(
+            &request,
+            ReverseRequest::Permission { .. } | ReverseRequest::UserInput { .. }
+        );
     let eligible = {
         let mut w = wire.lock().map_err(|_| protocol())?;
         if w.reverse_ids.len() >= 128 || w.reverse_ids.contains(&id) {
@@ -1363,22 +1354,35 @@ fn reverse(
             return Err(protocol());
         }
         w.reverse_ids.push(id.clone());
+        if let ReverseRequest::UserInput {
+            request_id,
+            payload_fingerprint,
+            ..
+        } = &request
+        {
+            if let Some(first) = w.question_announcements.get(request_id) {
+                // A fresh RPC ID represents the same pending question, with
+                // the same card and deadline. Reply only to the original ID.
+                return if first == payload_fingerprint {
+                    Ok(())
+                } else {
+                    Err(protocol())
+                };
+            }
+            w.question_announcements
+                .insert(request_id.clone(), *payload_fingerprint);
+        }
         if bridge {
-            if let ReverseRequest::Permission {
-                request_id,
-                payload: codec::NativePermissionPayload::Retained(data),
-                ..
-            } = &request
-            {
-                if w.permission_ids.len() >= 128 || w.permission_ids.contains(request_id) {
+            if let Some(request_id) = request.interaction_id() {
+                if w.permission_ids.len() >= 128
+                    || w.permission_ids.iter().any(|id| id == request_id)
+                {
                     return Err(protocol());
                 }
-                w.permission_ids.push(request_id.clone());
-                data.untrusted_origin().is_none()
-                    && data
-                        .untrusted_turn_id()
-                        .as_deref()
-                        .is_some_and(|tid| w.observer.matching_started_turn() == Some(tid))
+                w.permission_ids.push(request_id.to_owned());
+                request
+                    .interaction_turn()
+                    .is_some_and(|turn| w.observer.matching_started_turn() == Some(turn.as_str()))
             } else {
                 false
             }
@@ -1777,6 +1781,7 @@ async fn turn(
         sid: native_sid.clone(),
         reverse_ids: Vec::new(),
         permission_ids: Vec::new(),
+        question_announcements: HashMap::new(),
     }));
     *job.wire.lock().expect("wire") = Some(wire.clone());
     let (writes, write_rx) = mpsc::channel(QUEUE);
