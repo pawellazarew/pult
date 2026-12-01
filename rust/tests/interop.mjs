@@ -105,8 +105,8 @@ try {
     const status = await client.request('daemon.status')
     assert.deepEqual(catalog.methods.filter((m) => m.rust === 'implemented').map((m) => m.name).sort(), [...status.capabilities.supportedMethods].sort())
     assert.deepEqual(catalog.methods.filter((m) => m.rust === 'partial').map((m) => m.name).sort(), partialMethods)
-    assert.ok(catalog.methods.some((m) => m.name === 'agent.configure' && m.rust === 'unported'))
-    await assert.rejects(client.request('agent.configure', { name: 'must-not-start' }), (e) => e.code === 'not_implemented')
+    assert.ok(catalog.methods.some((m) => m.name === 'agent.rm' && m.rust === 'unported'))
+    await assert.rejects(client.request('agent.rm', { name: 'must-not-start' }), (e) => e.code === 'not_implemented')
     // Malformed name fails before metadata creation, runtime initialization or provider IO.
     await assert.rejects(client.request('agent.start', { name: '../must-not-start' }), (e) => e.code === 'invalid_params')
     assert.equal((await client.request('daemon.status')).lastEventId, 0)
