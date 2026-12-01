@@ -15,6 +15,8 @@ import type { ConsentView } from './access.js'
 import type { ProviderCatalog } from './types.js'
 import { compareVersions } from '../../../src/core/semver.js'
 import type { GuardRule } from '../../../src/core/guard.js'
+import type { ModelGuards } from '../../../src/core/modelGuard.js'
+import type { ModelGuardChange } from './netGuard.js'
 
 export { modelWindows }
 
@@ -195,13 +197,18 @@ export function draftError(d: NewSessionSettings): string | null {
  * Параметры `settings.set`; `updatesCheck` — флаг автопроверки обновлений, `guard` — правило стража сети (0.3.6):
  * каждое только когда сменилось (старый демон незнакомые разделы не принимает, и зря трогать файл незачем).
  */
-export function settingsParams(d: NewSessionSettings, updatesCheck?: boolean, guard?: GuardRule, expect?: GuardRule): { newSession: NewSessionSettings; updates?: { check: boolean }; network?: { guard: GuardRule; expect?: GuardRule } } {
+export function settingsParams(d: NewSessionSettings, updatesCheck?: boolean, guard?: GuardRule, expect?: GuardRule, modelGuards?: ModelGuardChange): {
+  newSession: NewSessionSettings; updates?: { check: boolean }
+  network?: { guard?: GuardRule; expect?: GuardRule; modelGuards?: ModelGuards; expectModelGuards?: ModelGuards }
+} {
   const copy = (r: GuardRule): GuardRule => ({ mode: r.mode, countries: [...r.countries] })
   return {
     newSession: d,
     ...(updatesCheck !== undefined ? { updates: { check: updatesCheck } } : {}),
-    // `expect` — правило, которое видело окно: правку из терминала, сделанную тем временем, демон не даст затереть.
-    ...(guard !== undefined ? { network: { guard: copy(guard), ...(expect ? { expect: copy(expect) } : {}) } } : {}),
+    ...(guard !== undefined || modelGuards !== undefined ? { network: {
+      ...(guard ? { guard: copy(guard), ...(expect ? { expect: copy(expect) } : {}) } : {}),
+      ...(modelGuards ? { modelGuards: modelGuards.rules, expectModelGuards: modelGuards.expect } : {}),
+    } } : {}),
   }
 }
 
@@ -217,7 +224,8 @@ export function shellHasSettings(windowVersion: string | null): boolean {
 
 /** Отказ словами: старая оболочка отвечает `method_not_allowed` — подсказка про терминал. */
 export function settingsErrorText(code: string | null, message: string): string {
-  if (code === 'guard_changed') return `${message.replace(/^settings\.set: /, '')}`
+  if (code === 'guard_changed' && message.includes('model country rules changed')) return tr('Правила для моделей изменились снаружи. Открой настройки заново.')
+  if (code === 'guard_changed') return message.replace(/^settings\.set: /, '')
   if (code === 'method_not_allowed' && /access\./.test(message)) return tr('Это окно не умеет давать согласие на полный доступ — обнови Пульт (окно новее нужно); из терминала разово: pult agent set <имя> --approval full --yes')
   if (code === 'method_not_allowed') return tr`Это окно не умеет менять настройки (оболочка старше ${SETTINGS_SHELL_VERSION}) — в терминале: pult agent set <имя> --model … / config.json → newSession`
   if (code === 'not_found' && /неизвестный метод/.test(message)) return tr('Демон старше 0.3.0 не умеет менять настройки — перезапусти его новой версией')

@@ -57,6 +57,20 @@ describe('страж', () => {
     assert.equal(c.path, 'none')
   })
 
+  it('checks an alternate allowed route only for an explicit model override in auto', async () => {
+    const probe = fakeProbe({ proxy: 'US', direct: 'DE' })
+    const profile = { mode: 'auto' as const, proxy: 'http://127.0.0.1:3128' }
+    const rule = { mode: 'allow' as const, countries: ['DE'] }
+    const inherited = await checkNetwork('codex', profile, rule, { probe: probe.fn })
+    assert.equal(inherited.reason, 'not_allowed_country')
+    const exact = await checkNetwork('codex', profile, rule, { probe: probe.fn, matchRoute: true })
+    assert.deepEqual([exact.ok, exact.path, exact.loc, exact.fellBack], [true, 'direct', 'DE', true])
+    assert.deepEqual(exact.attempts.map(({ path }) => path), ['proxy', 'direct'])
+    const required = await checkNetwork('codex', { ...profile, mode: 'required' }, rule, { probe: probe.fn, matchRoute: true })
+    assert.equal(required.reason, 'not_allowed_country')
+    assert.deepEqual(required.attempts.map(({ path }) => path), ['proxy'])
+  })
+
   it('неизвестная страна считается блоком', async () => {
     const probe = fakeProbe({ proxy: null, direct: null })
     const c = await checkNetwork('claude', { mode: 'off', proxy: 'http://127.0.0.1:3128' }, DEFAULT_GUARD_COUNTRIES, { probe: probe.fn })

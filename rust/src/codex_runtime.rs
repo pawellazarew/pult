@@ -795,9 +795,11 @@ async fn execute(
     } else {
         None
     };
-    let rule = inner.config.guard.as_network_rule();
+    let (rule, match_route) = inner
+        .config
+        .network_rule_for_model(Provider::Codex.as_str(), snapshot.settings.model.as_deref());
     let check = tokio::select! {
-        check=inner.shared.guard.check(Provider::Codex,&inner.config.network.codex,&rule,false)=>check.map_err(|_|RuntimeError::NetworkDenied)?,
+        check=inner.shared.guard.check_for_route(Provider::Codex,&inner.config.network.codex,&rule,false,match_route)=>check.map_err(|_|RuntimeError::NetworkDenied)?,
         _=closed.changed()=>return Err(RuntimeError::Closed),
         _=cancelled.changed()=>return Err(RuntimeError::Cancelled),
     };

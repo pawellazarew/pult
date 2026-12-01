@@ -138,6 +138,8 @@ export interface SettingsReply {
   /** Страж сети (с 0.3.6): правило и последние известные выходы провайдеров; нет — старый демон. */
   network?: {
     guard: GuardRule
+    modelGuards?: import('../../../src/core/modelGuard.js').ModelGuards
+    modelGuardsClosed?: true
     exits?: Record<string, { loc?: string | null; path?: string; reason?: string; checkedAt?: string } | undefined>
   }
   /** Правила «Всегда» Codex с меткой Пульта (план 16, № 11); нет — старый демон, раздела нет. */

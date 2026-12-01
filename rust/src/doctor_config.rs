@@ -77,7 +77,22 @@ fn warnings(
             out.extend(guard_warning(raw, original, w, t));
             continue;
         }
-        let message = if f.starts_with("network.") {
+        let message = if f == "network.modelGuards" {
+            if t.0 {
+                "config.json: network.modelGuards is invalid; all routes are blocked until repaired"
+                    .into()
+            } else {
+                "config.json: network.modelGuards не разбирается — сетевые маршруты закрыты до исправления".into()
+            }
+        } else if f == "network.modelGuards.rule" {
+            if t.0 {
+                "config.json: invalid network.modelGuards rule; the affected model route is blocked"
+                    .into()
+            } else {
+                "config.json: неверное правило network.modelGuards — маршрут для этой модели закрыт"
+                    .into()
+            }
+        } else if f.starts_with("network.") {
             let parts = f.split('.').collect::<Vec<_>>();
             let p = parts[1];
             let profile = match p {
@@ -169,7 +184,14 @@ fn projection(raw: &serde_json::value::RawValue, at: &str) -> Result<Value> {
             "subagentGraceMs",
             "backgroundMaxMs",
         ],
-        "network" => &["claude", "codex", "opencode", "zcode", "guard"],
+        "network" => &[
+            "claude",
+            "codex",
+            "opencode",
+            "zcode",
+            "guard",
+            "modelGuards",
+        ],
         "network.claude" | "network.codex" | "network.opencode" | "network.zcode" => {
             &["mode", "proxy", "noProxy"]
         }

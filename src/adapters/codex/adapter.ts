@@ -48,7 +48,7 @@ import { redact, redactString } from '../../core/log.js'
 import type { PultPaths } from '../../core/paths.js'
 import { VERSION } from '../../core/version.js'
 import { buildChildEnv } from '../../env/allowlist.js'
-import { checkNetwork, netGeneration, netRefusal, noProxyValue } from '../../env/net.js'
+import { checkNetworkForModel, netGeneration, netRefusal, noProxyValue } from '../../env/net.js'
 import type { NetCheck } from '../../env/net.js'
 import { readSavedNode, resolveChildNode } from '../../env/nodeBin.js'
 import { BROWSER_SERVER_NAME, DENIED_BROWSER_TOOLS } from '../../mcp/browser.js'
@@ -319,7 +319,7 @@ export interface CodexAdapterOptions extends AdapterDeps {
   /** Путь к бинарю `codex`. Тест подсовывает сюда фальшивый app-server. */
   bin: string
   /** Инъекция стража сети: тест не ходит в сеть вообще. */
-  netCheck?: (provider: 'codex') => Promise<NetCheck>
+  netCheck?: (provider: 'codex', model?: string) => Promise<NetCheck>
   /** Инъекция сверки схемы: тест не спавнит настоящий `codex`. Может быть и асинхронной. */
   schemaCheck?: () => CodexSchemaCheck | Promise<CodexSchemaCheck>
   /**
@@ -651,10 +651,9 @@ export function createCodexAdapter(opts: CodexAdapterOptions): ProviderAdapter {
   })
 
   const netProbe = opts.netCheck
-    ?? ((provider: 'codex'): Promise<NetCheck> =>
-      checkNetwork(provider, config.network[provider], config.guard, {}))
+    ?? ((provider: 'codex', model?: string): Promise<NetCheck> => checkNetworkForModel(provider, config, model))
   /** Поколение правил сети (`netGeneration`), при котором сессия последний раз проходила стража. */
-  const netSeen = new WeakMap<Live, number>()
+  const netSeen = new WeakMap<Live, { generation: number; model?: string }>()
 
   const once = (what: string, log: () => void): void => {
     if (unknownSeen.has(what)) return
@@ -1950,11 +1949,13 @@ export function createCodexAdapter(opts: CodexAdapterOptions): ProviderAdapter {
 
     // --- страж страны выхода (инвариант 2) ------------------------------------
     const idleMs = now() - l.lastTurnAt
-    if (!l.confirmed || idleMs > IDLE_RECHECK_MS || client === null || !client.alive() || netSeen.get(l) !== netGeneration()) {
+    const seen = netSeen.get(l)
+    if (!l.confirmed || idleMs > IDLE_RECHECK_MS || client === null || !client.alive() || seen?.generation !== netGeneration() || seen.model !== flags.model) {
       // Правило стража сменилось (`settings.set`) — проверка перед этим ходом, даже без простоя. Поколение
       // запоминается только у ПРОЙДЕННОЙ проверки: после отказа следующий ход проверяется снова.
       const gen = netGeneration()
-      const check = await netProbe('codex')
+      const check = await netProbe('codex', flags.model)
+      if (gen !== netGeneration()) return fail('blocked_network', 'network guard changed during the check')
       if (!check.ok) {
         emitL({
           sessionId: name, provider: 'codex', kind: 'net.blocked',
@@ -1963,7 +1964,7 @@ export function createCodexAdapter(opts: CodexAdapterOptions): ProviderAdapter {
         statusL('failed', { reason: 'net_blocked' })
         return fail('blocked_network', netRefusal(check))
       }
-      netSeen.set(l, gen)
+      netSeen.set(l, { generation: gen, ...(flags.model === undefined ? {} : { model: flags.model }) })
       l.netEnv = networkEnv(check)
     }
     if (abandoned()) return giveUp('агент остановлен или снят до запуска хода')

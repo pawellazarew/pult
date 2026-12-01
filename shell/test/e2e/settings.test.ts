@@ -5,7 +5,8 @@
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { launch, waitFor } from './harness.js'
@@ -133,7 +134,7 @@ describe('окно: настройки сессии M8f', () => {
     await h.win.getByTestId('guard-search').fill('герм')
     await h.win.getByTestId('guard-add-DE').click()
     await h.win.locator('[data-testid="guard-chip"][data-code="DE"]').waitFor({ timeout: 5000 })
-    assert.match((await h.win.getByTestId('guard-warning').textContent()) ?? '', /С этими правилами сейчас ходы не пойдут: claude \(выход XX\)/)
+    assert.match((await h.win.getByTestId('guard-warning').textContent()) ?? '', /Общее правило блокирует эти выходы: claude \(выход XX\)/)
     assert.match((await exit.textContent()) ?? '', /не проходит/)
     await h.screen('net-guard-settings')
     await h.win.getByTestId('settings-save').click()
@@ -178,6 +179,91 @@ describe('окно: настройки сессии M8f', () => {
     assert.ok(await waitFor(async () => (await dlg.count()) === 0, 5000))
   })
 
+  it('Страж сети: сохраняет страны точного ID и возвращает общее правило при удалении', async () => {
+    const guard = { mode: 'deny', countries: ['IR'] }
+    const savedCodex = { mode: 'deny', countries: ['RU'] }
+    const base = { codex: { opus: savedCodex } }
+    const dlg = h.win.getByTestId('settings-dialog')
+    const open = async (): Promise<void> => {
+      await h.win.keyboard.press('Meta+,')
+      await dlg.getByTestId('settings-nav-network').click()
+      await dlg.getByTestId('settings-model-guards').waitFor({ timeout: 5000 })
+    }
+    await c.request('settings.set', { network: { guard, modelGuards: base } })
+    await open()
+    const editor = dlg.getByTestId('settings-model-guards')
+    const add = editor.getByTestId('guard-model-add')
+    const id = editor.getByTestId('guard-model-id')
+    const search = editor.getByTestId('guard-model-search')
+    const save = dlg.getByTestId('settings-save')
+    const row = (provider: string) => editor.locator(`[data-testid="guard-model-row"][data-provider="${provider}"][data-model="opus"]`)
+    assert.match(await row('codex').textContent() ?? '', / opus.*Запрещены: RU/)
+    await editor.getByTestId('guard-model-provider').selectOption('codex')
+    await id.fill('opus')
+    assert.equal(await add.isDisabled(), true)
+    await editor.getByTestId('guard-model-provider').selectOption('claude')
+    await id.fill('opus')
+    await add.press('Enter')
+    assert.ok(await waitFor(async () => await search.evaluate(el => document.activeElement === el)))
+    assert.equal(await save.isDisabled(), true)
+    await search.fill('фин')
+    await search.press('Escape')
+    assert.equal(await search.inputValue(), '')
+    await search.fill('фин')
+    await search.press('Enter')
+    assert.equal(await editor.getByTestId('guard-model-chip-remove-FI').isVisible(), true)
+    await editor.getByTestId('guard-model-provider').selectOption('zcode')
+    assert.equal(await id.count(), 0)
+    assert.match(await editor.getByTestId('guard-model-provider-wide').textContent() ?? '', /Все модели ZCode/)
+    await add.click()
+    await search.fill('DE')
+    await editor.getByTestId('guard-model-add-DE').click()
+    for (const [width, height] of [[1280, 800], [900, 560]]) {
+      await h.app.evaluate(({ BrowserWindow }, [w, hh]) => BrowserWindow.getAllWindows()[0]?.setContentSize(w!, hh!), [width, height])
+      for (const theme of ['light', 'dark'] as const) {
+        await h.scheme(theme)
+        await editor.getByTestId('guard-model-editor').scrollIntoViewIfNeeded()
+        assert.ok(await editor.evaluate(el => el.scrollWidth <= el.clientWidth))
+        await h.screen(`net-guard-model-${theme}-${width}`)
+      }
+    }
+    await h.scheme('light')
+    await h.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800))
+    await save.click()
+    await dlg.waitFor({ state: 'detached' })
+    const readNetwork = async () => (await c.request('settings.get') as { network: { guard: unknown; modelGuards: unknown } }).network
+    const zcode = { zcode: { '*': { mode: 'allow', countries: ['DE'] } } }
+    assert.deepEqual((await readNetwork()).modelGuards, { claude: { opus: { mode: 'allow', countries: ['FI'] } }, ...base, ...zcode })
+    await open()
+    await row('claude').getByTestId('guard-model-edit').click()
+    await editor.getByTestId('guard-model-remove').click()
+    assert.equal(await row('claude').count(), 0)
+    await save.click()
+    await dlg.waitFor({ state: 'detached' })
+    assert.deepEqual((await readNetwork()).modelGuards, { ...base, ...zcode })
+    assert.deepEqual((await readNetwork()).guard, guard)
+  })
+
+  it('Страж сети: защищает изменения правил моделей, внесённые параллельно', async () => {
+    const initial = { codex: { opus: { mode: 'deny', countries: ['RU'] } } }
+    const concurrent = { codex: { opus: { mode: 'deny', countries: ['DE'] } } }
+    await c.request('settings.set', { network: { modelGuards: initial } })
+    await h.win.keyboard.press('Meta+,')
+    const dlg = h.win.getByTestId('settings-dialog')
+    await dlg.getByTestId('settings-nav-network').click()
+    await dlg.getByRole('button', { name: 'Настроить правило для Codex opus' }).click()
+    await dlg.getByTestId('guard-model-chip-remove-RU').waitFor()
+    await c.request('settings.set', { network: { modelGuards: concurrent } })
+    await dlg.getByTestId('guard-model-remove').click()
+    await dlg.getByTestId('settings-save').click()
+    assert.match(await dlg.getByTestId('settings-error').textContent() ?? '', /Правила для моделей изменились снаружи/)
+    assert.equal(await dlg.getByTestId('guard-model-row').count(), 0, 'локальный черновик сохранён после отказа')
+    assert.deepEqual((await c.request('settings.get') as { network: { modelGuards: unknown } }).network.modelGuards, concurrent)
+    await h.win.keyboard.press('Escape')
+    await dlg.getByRole('button', { name: 'Выйти без сохранения' }).click()
+    await dlg.waitFor({ state: 'detached' })
+  })
+
   it('«Правила „Всегда“»: правило Пульта с датой и сессией; «Отозвать» убирает метку и строку, чужое — как было', async () => {
     // Тестовый демон держит файл правил Codex в PULT_HOME/codex-rules (настоящий ~/.codex не трогается).
     const dir = join(h.paths.home, 'codex-rules')
@@ -212,5 +298,33 @@ describe('окно: настройки сессии M8f', () => {
     assert.equal(events.find((e) => e.kind === 'rule.revoked')?.data['id'], 'r-e2e00001', 'отзыва нет в журнале')
     await h.win.keyboard.press('Escape')
     assert.ok(await waitFor(async () => (await dlg.count()) === 0, 5000))
+  })
+})
+
+
+describe('Страж сети: повреждённые правила моделей', () => {
+  it('показывает блокировку и сбрасывает правила только по Сохранить', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pe-'))
+    const guard = { mode: 'deny', countries: ['IR'] }
+    const path = join(home, 'config.json')
+    writeFileSync(path, JSON.stringify({ version: 1, network: { guard, modelGuards: 'invalid' } }))
+    const h = await launch({ name: 'settings-model-repair', home })
+    try {
+      assert.ok(await waitFor(async () => await h.win.getAttribute('.app', 'data-conn') === 'up'))
+      await h.win.getByTestId('open-settings').click()
+      const dlg = h.win.getByTestId('settings-dialog')
+      await dlg.getByTestId('settings-nav-network').click()
+      const repair = dlg.getByTestId('guard-model-repair')
+      assert.match(await repair.textContent() ?? '', /Страж блокирует ходы/)
+      await repair.getByRole('button', { name: 'Очистить правила моделей' }).click()
+      assert.equal(JSON.parse(readFileSync(path, 'utf8')).network.modelGuards, 'invalid')
+      await dlg.getByTestId('settings-save').click()
+      await dlg.waitFor({ state: 'detached' })
+      const c = await h.client()
+      const result = await c.request('settings.get') as { network: { modelGuards: unknown; modelGuardsClosed?: true; guard: unknown } }
+      assert.deepEqual(result.network.modelGuards, {})
+      assert.equal(result.network.modelGuardsClosed, undefined)
+      assert.deepEqual(result.network.guard, guard)
+    } finally { await h.close() }
   })
 })

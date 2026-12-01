@@ -561,8 +561,8 @@ After editing `~/.pult/config.json`, run `pult daemon stop`; the next command st
 
 ### Network guard
 
-One rule for all providers decides which exit countries may run turns. Change it in Settings (⌘,) → Network guard,
-with `pult net guard`, or in `config.json`:
+The common rule decides which exit countries may run turns when there is no model or provider override.
+Change it in Settings (⌘,) → Network guard, with `pult net guard`, or in `config.json`:
 
 - **Deny** (default) — refuse a turn when the exit country is in the list: **Block listed countries**.
 - **Allow** — refuse unless the exit country is in the list: **Allow only listed countries**. An empty list is not
@@ -586,6 +586,27 @@ the next turn of every session, without restarting the daemon; a running turn is
 window or `pult net guard` removes the old key. `pult doctor` shows the rule. If `config.json` has allow mode with no
 valid country, or a `network.guard` Pult cannot read, every turn is refused until you fix it. Deny mode with an empty
 list turns the guard off (doctor warns).
+
+In Settings → Network guard, a model can use its own country rule. In `config.json`,
+put the rule under `network.modelGuards` using the provider and exact, case-sensitive
+model ID. A `"*"` entry applies to the whole provider when no exact rule matches.
+Sessions without either rule inherit the common guard. ZCode chooses its model
+inside the provider, so its provider-wide rule applies when the model ID is unknown.
+
+```json
+{
+  "network": {
+    "modelGuards": {
+      "codex": { "gpt-5.4": { "mode": "allow", "countries": ["DE", "FI"] } },
+      "zcode": { "*": { "mode": "allow", "countries": ["FI"] } }
+    }
+  }
+}
+```
+
+With a model or provider-wide override, `auto` checks the configured proxy first
+and tries the direct route if the proxy exit fails the rule. `required` keeps the
+proxy mandatory. The daemon checks the actual exit country on either route.
 
 **Proxy.** By default there is none: agents and the country check go out directly. To send a provider through a local
 proxy, set `network.<provider>.proxy` (the address below is only an example):

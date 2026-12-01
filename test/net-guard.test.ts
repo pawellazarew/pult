@@ -15,6 +15,7 @@ import { beforeEach, describe, it } from 'node:test'
 import { connectClient } from '../dist/cli/client.js'
 import { configToFile, defaultConfig, loadConfig, validateConfig, writeConfig } from '../dist/core/config.js'
 import { COUNTRY_CODES, DEFAULT_GUARD_COUNTRIES, GuardError, guardLine, guardVerdict, parseGuardLenient, parseGuardStrict } from '../dist/core/guard.js'
+import { effectiveNetworkGuard, isGuardModelId, parseModelGuards } from '../dist/core/modelGuard.js'
 import { ensureLayout, layout } from '../dist/core/paths.js'
 import type { PultPaths } from '../dist/core/paths.js'
 import { checkNetwork, clearNetCache, lastNetExits, netGeneration, resetNetState } from '../dist/env/net.js'
@@ -130,6 +131,35 @@ describe('config.json: перенос guardCountries → network.guard', () => {
   })
 })
 
+it('model country rules are exact, scoped, bounded, and fail closed for bad persisted data', () => {
+  const rules = { claude: { 'provider/opus': { mode: 'allow' as const, countries: ['FI'] } }, codex: { 'provider/opus': { mode: 'deny' as const, countries: ['US'] } } }
+  const { config, warnings } = validateConfig({ network: { modelGuards: rules } })
+  assert.deepEqual(warnings, [])
+  assert.deepEqual(configToFile(config)['network'] && (configToFile(config)['network'] as Record<string, unknown>)['modelGuards'], rules)
+  assert.deepEqual(effectiveNetworkGuard(config, 'claude', 'provider/opus'), { rule: rules.claude['provider/opus'], matchRoute: true })
+  assert.deepEqual(effectiveNetworkGuard(config, 'codex', 'provider/opus'), { rule: rules.codex['provider/opus'], matchRoute: true })
+  for (const model of [undefined, 'provider/Opus', 'opus']) {
+    assert.deepEqual(effectiveNetworkGuard(config, 'claude', model), { rule: config.guard, matchRoute: false })
+  }
+  for (const value of ['*', 'constructor', '__proto__', 'prototype', 'opus ', 'foo\u202e', 'foo\ud800', '🐿'.repeat(65)]) {
+    assert.equal(isGuardModelId(value), false)
+  }
+  assert.throws(() => parseModelGuards({ claude: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`id-${i}`, rules.claude['provider/opus']])) }), GuardError)
+  const wide = validateConfig({ network: { modelGuards: {
+    zcode: { '*': { mode: 'allow', countries: ['FI'] } },
+    claude: { '*': { mode: 'allow', countries: ['DE'] }, opus: { mode: 'allow', countries: ['US'] } },
+  } } }).config
+  assert.deepEqual(effectiveNetworkGuard(wide, 'zcode').rule.countries, ['FI'])
+  assert.deepEqual(effectiveNetworkGuard(wide, 'claude', 'opus').rule.countries, ['US'])
+  assert.deepEqual(effectiveNetworkGuard(wide, 'claude', 'OPUS').rule.countries, ['DE'])
+  assert.deepEqual(effectiveNetworkGuard(wide, 'codex'), { rule: wide.guard, matchRoute: false })
+  const malformed = validateConfig({ network: { modelGuards: { claude: { broken: { mode: 'deny', countries: ['BAD'] } } } } })
+  assert.equal(guardVerdict(effectiveNetworkGuard(malformed.config, 'claude', 'broken').rule, 'DE').ok, false)
+  assert.equal(guardVerdict(effectiveNetworkGuard(malformed.config, 'codex', 'broken').rule, 'DE').ok, true)
+  const brokenMap = validateConfig({ network: { modelGuards: null } })
+  assert.equal(guardVerdict(effectiveNetworkGuard(brokenMap.config, 'codex').rule, 'DE').ok, false)
+})
+
 describe('checkNetwork с правилом', () => {
   it('allow: в списке — пускает; не в списке — not_allowed_country и путь none; неизвестно — отказ', async () => {
     const profile = { mode: 'off' as const, proxy: '' }
@@ -238,6 +268,66 @@ describe('демон: settings.get|set network.guard и применение б�
       const ok = (await c.request('settings.set', { network: { guard: { mode: 'allow', countries: ['FI'] }, expect: { mode: 'allow', countries: ['DE'] } } })) as { network: { guard: unknown } }
       assert.deepEqual(ok.network.guard, { mode: 'allow', countries: ['FI'] })
     } finally { c.close(); await d.stop('конец теста'); home.remove() }
+  })
+
+  it('saves model rules without rewriting provider routes and enforces changes on the next turn', async () => {
+    const home = tempHome()
+    const root = mkdtempSync(join(tmpdir(), 'pt-model-guard-'))
+    const cwd = join(root, 'w')
+    mkdirSync(cwd)
+    writeFileSync(join(cwd, '.pult-fake.json'), JSON.stringify({ scenario: 'simple', speed: 0 }))
+    const profile = { mode: 'off', proxy: 'http://127.0.0.1:9', noProxy: ['.corp.example'] }
+    const original = { version: 1, network: { claude: profile }, custom: 42, guardCountries: ['RU'] }
+    writeFileSync(home.paths.config, JSON.stringify(original))
+    home.config = loadConfig(home.paths.config).config
+    const d = await startTestDaemon(home)
+    const c = await connectClient(home.paths)
+    try {
+      await c.request('agent.start', { name: 'exact', kind: 'claude', model: 'opus', cwd, mode: 'warm' })
+      await c.request('agent.prompt', { name: 'exact', text: 'first' })
+      await c.request('agent.wait', { name: 'exact', timeoutMs: 10_000 })
+      const since = ((await c.request('events.tail', { since: 0, sessionId: 'exact' })) as { events: Array<{ id: number }> }).events.at(-1)!.id
+      const restricted = { claude: { opus: { mode: 'allow', countries: ['FI'] } } }
+      const get = () => c.request('settings.get') as Promise<{ network: { modelGuards: unknown } }>
+      assert.deepEqual((await get()).network.modelGuards, {})
+      await c.request('settings.set', { network: { modelGuards: restricted, expectModelGuards: {} } })
+      assert.deepEqual((await get()).network.modelGuards, restricted)
+      assert.deepEqual(JSON.parse(readFileSync(home.paths.config, 'utf8')), { ...original, network: { claude: profile, modelGuards: restricted } })
+      assert.deepEqual(loadConfig(home.paths.config).config.modelGuards, restricted)
+      await assert.rejects(c.request('settings.set', { network: { modelGuards: {}, expectModelGuards: {} } }), code('guard_changed'))
+      await assert.rejects(c.request('settings.set', { network: { modelGuards: { claude: { opus: { mode: 'allow', countries: [] } } } } }), code('invalid_params'))
+      await c.request('agent.prompt', { name: 'exact', text: 'blocked by model' }).catch(() => undefined)
+      const blocked = await eventOf(c, 'exact', 'net.blocked', since)
+      assert.deepEqual([blocked?.['reason'], blocked?.['loc'], blocked?.['guard']], ['not_allowed_country', 'DE', ['FI']])
+      await c.request('agent.start', { name: 'inherited', kind: 'claude', model: 'sonnet', cwd })
+      await c.request('agent.prompt', { name: 'inherited', text: 'inherits global' })
+      await c.request('agent.wait', { name: 'inherited', timeoutMs: 10_000 })
+      await c.request('settings.set', { network: { modelGuards: {}, expectModelGuards: restricted } })
+      assert.deepEqual((await get()).network.modelGuards, {})
+      await c.request('agent.prompt', { name: 'exact', text: 'inherits again' })
+      await c.request('agent.wait', { name: 'exact', timeoutMs: 10_000 })
+    } finally { c.close(); await d.stop('end of model guard test'); home.remove(); rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('repairs malformed model maps and applies a provider-wide rule when ZCode chooses the model', async () => {
+    const home = tempHome()
+    const root = mkdtempSync(join(tmpdir(), 'pt-zcode-guard-'))
+    const cwd = join(root, 'w')
+    mkdirSync(cwd)
+    writeFileSync(home.paths.config, JSON.stringify({ network: { modelGuards: null } }))
+    home.config = loadConfig(home.paths.config).config
+    const d = await startTestDaemon(home)
+    const c = await connectClient(home.paths)
+    try {
+      const get = () => c.request('settings.get') as Promise<{ network: { modelGuardsClosed?: boolean } }>
+      assert.equal((await get()).network.modelGuardsClosed, true)
+      await c.request('settings.set', { network: { modelGuards: { zcode: { '*': { mode: 'allow', countries: ['FI'] } } }, expectModelGuards: {} } })
+      assert.equal((await get()).network.modelGuardsClosed, undefined)
+      await c.request('agent.start', { name: 'auto-model', kind: 'zcode', cwd })
+      await c.request('agent.prompt', { name: 'auto-model', text: 'blocked by provider rule' }).catch(() => undefined)
+      const blocked = await eventOf(c, 'auto-model', 'net.blocked', 0)
+      assert.deepEqual([blocked?.['reason'], blocked?.['loc'], blocked?.['guard']], ['not_allowed_country', 'DE', ['FI']])
+    } finally { c.close(); await d.stop('end of provider guard test'); home.remove(); rmSync(root, { recursive: true, force: true }) }
   })
 
   it('__proto__ и constructor под network и guard — отказ, файл не тронут', async () => {

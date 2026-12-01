@@ -1094,9 +1094,11 @@ async fn prepare(
     alive(&inner, reservation)?;
     let mut closed = inner.shared.closed.subscribe();
     let mut cancelled = reservation.cancel.clone();
-    let rule = inner.config.guard.as_network_rule();
+    let (rule, match_route) = inner
+        .config
+        .network_rule_for_model(Provider::Zcode.as_str(), snapshot.settings.model.as_deref());
     let check = tokio::select! {
-        result=inner.shared.guard.check(Provider::Zcode,&inner.config.network.zcode,&rule,false)=>result.map_err(|_|RuntimeError::NetworkDenied)?,
+        result=inner.shared.guard.check_for_route(Provider::Zcode,&inner.config.network.zcode,&rule,false,match_route)=>result.map_err(|_|RuntimeError::NetworkDenied)?,
         _=closed.changed()=>return Err(RuntimeError::Closed),
         _=cancelled.changed()=>return Err(RuntimeError::Cancelled),
         _=inner.deps.driver.wait_for_storage_failure()=>return Err(RuntimeError::Storage),

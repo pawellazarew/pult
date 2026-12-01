@@ -310,7 +310,7 @@ class Service implements TemporaryChatService {
   private async runTurn(chat: Chat, active: ActiveTurn, text: string): Promise<void> {
     try {
       if (!this.live(chat, active) || active.controller.signal.aborted) { this.terminal(chat, active, 'interrupted'); return }
-      await this.options.beforeTurn(chat.snapshot.settings.provider, chat.snapshot.id)
+      await this.options.beforeTurn(chat.snapshot.settings.provider, chat.snapshot.id, chat.snapshot.settings.model)
       if (!this.live(chat, active) || active.controller.signal.aborted) { this.terminal(chat, active, 'interrupted'); return }
       if (!chat.transport) {
         chat.cwd = createTemporaryWorkspace(this.root)
@@ -326,7 +326,7 @@ class Service implements TemporaryChatService {
         chat.transport = transport
         // Capability checks/process setup may await. Recheck the current route/update gate before
         // the first private byte, without recreating a transport if the pinned route changed.
-        await this.options.beforeTurn(chat.snapshot.settings.provider, chat.snapshot.id)
+        await this.options.beforeTurn(chat.snapshot.settings.provider, chat.snapshot.id, chat.snapshot.settings.model)
         if (!this.live(chat, active) || active.controller.signal.aborted) { this.terminal(chat, active, 'interrupted'); return }
       }
       active.factoryStarted = true

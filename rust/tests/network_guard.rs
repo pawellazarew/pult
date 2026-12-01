@@ -232,6 +232,45 @@ async fn auto_fallback_is_still_country_guarded_and_uses_real_route_probes() {
     assert!(probe.calls.lock().unwrap()[1].1.is_none());
 }
 #[tokio::test]
+async fn configured_model_falls_back_to_an_allowed_direct_exit_only_in_auto() {
+    let probe = FakeProbe::new(vec![
+        result(0, "loc=US"),
+        result(0, "loc=US"),
+        result(0, "loc=DE"),
+        result(0, "loc=US"),
+    ]);
+    let network = NetworkGuard::new(probe.clone());
+    let rule = GuardRule::parse_strict(&json!({"mode":"allow","countries":["DE"]})).unwrap();
+    let auto = profile(Mode::Auto, "http://proxy");
+    let inherited = network
+        .check(Provider::Codex, &auto, &rule, false)
+        .await
+        .unwrap();
+    assert_eq!(inherited.reason, Reason::NotAllowedCountry);
+    let matched = network
+        .check_for_route(Provider::Codex, &auto, &rule, false, true)
+        .await
+        .unwrap();
+    assert!(matched.ok && matched.fell_back);
+    assert_eq!(matched.path, NetPath::Direct);
+    assert_eq!(matched.attempts.len(), 2);
+    assert!(matched.proxy.is_none());
+    let required = network
+        .check_for_route(
+            Provider::Codex,
+            &profile(Mode::Required, "http://proxy"),
+            &rule,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(required.reason, Reason::NotAllowedCountry);
+    assert_eq!(required.attempts.len(), 1);
+    assert_eq!(probe.count(), 4);
+}
+
+#[tokio::test]
 async fn healthy_proxy_and_direct_modes_choose_only_the_checked_route() {
     let probe = FakeProbe::new(vec![]);
     let guard = NetworkGuard::new(probe.clone());

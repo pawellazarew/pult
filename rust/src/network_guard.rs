@@ -334,6 +334,7 @@ struct Key {
     provider: &'static str,
     profile: Profile,
     guard: GuardRule,
+    match_route: bool,
 }
 struct Entry {
     key: Key,
@@ -457,6 +458,18 @@ impl NetworkGuard {
         guard: &GuardRule,
         fresh: bool,
     ) -> Result<Check, GuardError> {
+        self.check_for_route(provider, profile, guard, fresh, false)
+            .await
+    }
+
+    pub async fn check_for_route(
+        &self,
+        provider: Provider,
+        profile: &Profile,
+        guard: &GuardRule,
+        fresh: bool,
+        match_route: bool,
+    ) -> Result<Check, GuardError> {
         let rule = GuardRule {
             mode: guard.mode,
             countries: guard.countries.iter().map(|s| s.to_uppercase()).collect(),
@@ -465,6 +478,7 @@ impl NetworkGuard {
             provider: provider.as_str(),
             profile: profile.clone(),
             guard: rule.clone(),
+            match_route,
         };
         let t0 = self.clock.now();
         let generation = {
@@ -505,7 +519,11 @@ impl NetworkGuard {
             loc = self
                 .trace(NetPath::Proxy, Some(&profile.proxy), &mut attempts)
                 .await;
-            if loc.is_some() {
+            if loc.is_some()
+                && (profile.mode == Mode::Required
+                    || !match_route
+                    || guard_verdict(&rule, loc.as_deref()).0)
+            {
                 path = NetPath::Proxy;
             } else if profile.mode == Mode::Required {
                 early = Some(Reason::ProxyDead);

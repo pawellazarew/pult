@@ -291,7 +291,10 @@ async fn process_commands(mut probe: Probe, key: &Key, force: bool) -> Option<Ve
         .check(
             key.provider,
             profile,
-            &probe.config.guard.as_network_rule(),
+            &probe
+                .config
+                .network_rule_for_model(key.provider.as_str(), None)
+                .0,
             false,
         )
         .await;

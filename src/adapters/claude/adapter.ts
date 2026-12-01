@@ -46,7 +46,7 @@ import { createLineSplitter } from '../../core/ndjson.js'
 import type { PultPaths } from '../../core/paths.js'
 import { sessionAttachmentsDirs } from '../../core/attachments.js'
 import { buildClaudeEnv } from '../../env/allowlist.js'
-import { checkNetwork, netGeneration, netRefusal, noProxyValue } from '../../env/net.js'
+import { checkNetworkForModel, netGeneration, netRefusal, noProxyValue } from '../../env/net.js'
 import { readSavedNode, resolveChildNode } from '../../env/nodeBin.js'
 import type { NetCheck } from '../../env/net.js'
 import type { SessionRecord } from '../../sessions/registry.js'
@@ -82,7 +82,7 @@ export interface ClaudeAdapterOptions extends AdapterDeps {
   /** Node, на котором работает демон (по умолчанию process.execPath). Тест подсовывает удалённый. */
   nodeExec?: string
   /** Инъекция стража сети: тест не ходит в сеть вообще. */
-  netCheck?: (provider: 'claude') => Promise<NetCheck>
+  netCheck?: (provider: 'claude', model?: string) => Promise<NetCheck>
   /** `system/init` хода принёс имена «/»-команд (docs/19): каталог папки сверяется по ним. */
   commandsSeen?: (cwd: string, settingSources: string | undefined, commands: { slashCommands: string[]; skills: string[]; terminalOnly: string[] }) => void
   now?: () => number
@@ -224,10 +224,9 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions): ProviderAdapter
     emit({ sessionId, provider: 'claude', kind: 'status.changed', data: { status: s, ...extra } })
 
   const netProbe = opts.netCheck
-    ?? ((provider: 'claude'): Promise<NetCheck> =>
-      checkNetwork(provider, config.network[provider], config.guard, {}))
+    ?? ((provider: 'claude', model?: string): Promise<NetCheck> => checkNetworkForModel(provider, config, model))
   /** Поколение правил сети (`netGeneration`), при котором сессия последний раз проходила стража. */
-  const netSeen = new WeakMap<Live, number>()
+  const netSeen = new WeakMap<Live, { generation: number; model?: string }>()
 
   const need = (name: string): Live => {
     const l = live.get(name)
@@ -670,11 +669,13 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions): ProviderAdapter
 
     // --- страж страны выхода (инвариант 2) ------------------------------------
     const idleMs = now() - l.lastTurnAt
-    if (!l.started || idleMs > IDLE_RECHECK_MS || !l.child || netSeen.get(l) !== netGeneration()) {
+    const seen = netSeen.get(l)
+    if (!l.started || idleMs > IDLE_RECHECK_MS || !l.child || seen?.generation !== netGeneration() || seen.model !== flags.model) {
       // Правило стража сменилось (`settings.set`) — проверка перед этим ходом, даже без простоя. Поколение
       // запоминается только у ПРОЙДЕННОЙ проверки: после отказа следующий ход проверяется снова.
       const gen = netGeneration()
-      const check = await netProbe('claude')
+      const check = await netProbe('claude', flags.model)
+      if (gen !== netGeneration()) return fail('blocked_network', 'network guard changed during the check')
       if (!check.ok) {
         emitL({
           sessionId: name, provider: 'claude', kind: 'net.blocked',
@@ -683,7 +684,7 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions): ProviderAdapter
         statusL('failed', { reason: 'net_blocked' })
         return fail('blocked_network', netRefusal(check))
       }
-      netSeen.set(l, gen)
+      netSeen.set(l, { generation: gen, ...(flags.model === undefined ? {} : { model: flags.model }) })
       // Профиль сети перечитывается ровно здесь — он мог поменяться с прошлого хода.
       l.netEnv = networkEnv(check)
       dropDeadChild(l)
