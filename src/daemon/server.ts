@@ -1323,7 +1323,15 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
   const finishPrompt = async (requestId: string, entry: StartEntry, rec: SessionRecord, prompt: string | undefined,
     put: (e: Omit<StartEntry, 'updatedAt'>) => StartEntry, attachments?: readonly PromptAttachment[]): Promise<Record<string, unknown>> => {
     const base = { ...rec, requestId }
-    const hash = prompt !== undefined ? hashOf(attachments?.length ? JSON.stringify([prompt, attachments]) : prompt) : undefined
+    const legacyHash = prompt !== undefined ? hashOf(attachments?.length ? JSON.stringify([prompt, attachments]) : prompt) : undefined
+    // Record a stable wire fingerprint, shared with Rust. Preserve comparison
+    // against older Node receipts that used the client's property order.
+    const normalized = Array.isArray(attachments) ? attachments.map((item) => item && ({
+      path: item.path, name: item.name, bytes: item.bytes, mime: item.mime, kind: item.kind,
+    })) : undefined
+    const hash = prompt !== undefined && normalized?.length
+      ? hashOf(JSON.stringify([prompt, normalized]))
+      : legacyHash
     // A Rust intent is durable before dispatch. A missing per-session event
     // after rollback cannot determine whether that native start was accepted.
     const uncertain = unknownPromptError(entry)
@@ -1331,7 +1339,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
     if (phaseAtLeast(entry.phase, 'prompt-accepted')) {
       const lost = entry.phase === 'prompt-accepted' && entry.promptFrom !== undefined && !promptDelivered(rec.name, entry.promptFrom)
       if (!lost || prompt === undefined) {
-        return { ...base, phase: entry.phase, promptSent: !lost, duplicate: true, ...(hash && entry.promptHash && hash !== entry.promptHash ? { promptDiffers: true } : {}) }
+        return { ...base, phase: entry.phase, promptSent: !lost, duplicate: true, ...(hash && entry.promptHash && hash !== entry.promptHash && legacyHash !== entry.promptHash ? { promptDiffers: true } : {}) }
       }
       // Демон упал до записи реплики — её не было: отдаём сейчас.
     }

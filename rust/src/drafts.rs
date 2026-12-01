@@ -423,6 +423,7 @@ pub(crate) async fn execute(
             }
             "draft.remove" => {
                 let Some(row) = &existing else {
+                    release_reservation(&state, id)?;
                     return raw(json!({"removed":false}));
                 };
                 if let Some(current) = params.get("owner") {
@@ -430,6 +431,7 @@ pub(crate) async fn execute(
                 }
                 remove(home, id)?;
                 frontier.beats.remove(id);
+                release_reservation(&state, id)?;
                 raw(json!({"removed":true}))
             }
             _ => Err(invalid()),
@@ -437,4 +439,10 @@ pub(crate) async fn execute(
     })
     .await
     .map_err(|_| storage())?
+}
+
+fn release_reservation(state: &State, id: &str) -> Result<()> {
+    // Metadata registration also acquires the store before advancing a receipt.
+    let _guard = state.store.lock().map_err(|_| storage())?;
+    crate::start_status::remove_reservation(&state.home, id).map_err(|_| storage())
 }

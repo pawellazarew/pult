@@ -21,7 +21,7 @@ const paths = layout(home)
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 let daemon
 let client
-const partialMethods = ['agent.list', 'agent.prompt', 'agent.question.answer', 'agent.queue.move', 'agent.queue.remove', 'agent.queue.resume', 'agent.queue.send', 'agent.retry', 'agent.start', 'agent.stop', 'agent.wait', 'draft.remove', 'perm.list', 'perm.request', 'perm.resolve']
+const partialMethods = ['agent.list', 'agent.prompt', 'agent.question.answer', 'agent.queue.move', 'agent.queue.remove', 'agent.queue.resume', 'agent.queue.send', 'agent.retry', 'agent.start', 'agent.stop', 'agent.wait', 'perm.list', 'perm.request', 'perm.resolve']
 let passed = 0
 async function check(name, run) { await run(); passed++; console.log(`pass ${name}`) }
 function launch(directory = home) {
@@ -64,7 +64,7 @@ try {
     assert.equal(status.pid, daemon.child.pid)
     assert.deepEqual(status.providerInstallations, { claude: { initialized: false, installation: null }, codex: { initialized: false, installation: null } })
     assert.equal(status.home, realpathSync(home))
-    assert.deepEqual(status.capabilities.supportedMethods, ['agent.archive', 'agent.preflight', 'agent.read', 'agent.recovery.confirm', 'agent.recovery.get', 'agent.rename', 'agent.seen', 'agent.startStatus', 'agent.tree', 'daemon.status', 'daemon.stop', 'draft.claim', 'draft.get', 'draft.list', 'draft.put', 'draft.touch', 'events.emit', 'events.get', 'events.history', 'events.snapshot', 'events.subscribe', 'events.tail', 'events.unsubscribe', 'memory.add', 'memory.catalog', 'memory.configure', 'memory.context.bind', 'memory.context.issue', 'memory.context.revoke', 'memory.context.status', 'memory.forget', 'memory.get', 'memory.history', 'memory.list', 'memory.projects', 'memory.search', 'memory.update', 'project.add', 'project.list', 'project.remove', 'protocol.catalog', 'schedule.enable', 'schedule.list', 'schedule.put', 'schedule.remove', 'schedule.run', 'usage.get'])
+    assert.deepEqual(status.capabilities.supportedMethods, ['agent.archive', 'agent.preflight', 'agent.read', 'agent.recovery.confirm', 'agent.recovery.get', 'agent.rename', 'agent.seen', 'agent.startStatus', 'agent.tree', 'daemon.status', 'daemon.stop', 'draft.claim', 'draft.get', 'draft.list', 'draft.put', 'draft.remove', 'draft.touch', 'events.emit', 'events.get', 'events.history', 'events.snapshot', 'events.subscribe', 'events.tail', 'events.unsubscribe', 'memory.add', 'memory.catalog', 'memory.configure', 'memory.context.bind', 'memory.context.issue', 'memory.context.revoke', 'memory.context.status', 'memory.forget', 'memory.get', 'memory.history', 'memory.list', 'memory.projects', 'memory.search', 'memory.update', 'project.add', 'project.list', 'project.remove', 'protocol.catalog', 'schedule.enable', 'schedule.list', 'schedule.put', 'schedule.remove', 'schedule.run', 'usage.get'])
     assert.deepEqual([...status.capabilities.partialMethods].sort(), partialMethods)
     const hello = await frame({ type: 'hello', protocol: 1, client: 'cli', token: initialToken })
     assert.deepEqual([...hello.capabilities.partialMethods].sort(), partialMethods)
@@ -97,7 +97,7 @@ try {
     const catalog = await client.request('protocol.catalog')
     assert.equal(catalog.protocolVersion, 1)
     assert.equal(catalog.methods.length, 107)
-    assert.equal(catalog.methods.filter((m) => m.rust === 'implemented').length, 47)
+    assert.equal(catalog.methods.filter((m) => m.rust === 'implemented').length, 48)
     assert.equal(catalog.methods.filter((m) => m.node === 'implemented').length, 90)
     assert.equal(catalog.methods.find((m) => m.name === 'memory.configure').access, 'owner')
     assert.equal(catalog.methods.find((m) => m.name === 'memory.projects').access, 'owner')

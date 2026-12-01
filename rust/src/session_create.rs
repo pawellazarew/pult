@@ -157,6 +157,43 @@ pub fn create(
     client: ClientKind,
     last_journal_id: u64,
 ) -> Result<Record, CreateError> {
+    match prepare(
+        home,
+        registry,
+        consent,
+        params,
+        client,
+        last_journal_id,
+        Operation::Create(None),
+    )? {
+        Prepared::Registered(record) => Ok(record),
+        Prepared::Reserved(_) => unreachable!("ordinary metadata creation cannot reserve only"),
+    }
+}
+
+pub(crate) enum Operation<'a> {
+    Reserve,
+    Create(Option<&'a Value>),
+}
+
+pub(crate) enum Prepared {
+    Registered(Record),
+    Reserved(Value),
+}
+
+pub(crate) fn prepare(
+    home: &Path,
+    registry: &Arc<Mutex<Registry>>,
+    consent: &Arc<Mutex<ConsentStore>>,
+    params: &Value,
+    client: ClientKind,
+    last_journal_id: u64,
+    operation: Operation<'_>,
+) -> Result<Prepared, CreateError> {
+    let (reserve, attachments) = match operation {
+        Operation::Reserve => (true, None),
+        Operation::Create(attachments) => (false, attachments),
+    };
     let fields = params.as_object().ok_or(CreateError::Invalid)?;
     if fields.keys().any(|k| {
         !matches!(
@@ -191,7 +228,9 @@ pub fn create(
         return Err(CreateError::Unsupported);
     }
     let request_id = optional(params, "requestId")?;
-    if request_id.is_some_and(|id| !crate::start_status::valid_request(id)) {
+    if (reserve || attachments.is_some()) && request_id.is_none()
+        || request_id.is_some_and(|id| !crate::start_status::valid_request(id))
+    {
         return Err(CreateError::Invalid);
     }
     let memory_policy = crate::memory_policy::Policy::parse(params.get("memory"))
@@ -372,7 +411,15 @@ pub fn create(
                 )
                 .map_err(|_| CreateError::Storage)?;
             }
-            return Ok(row.clone());
+            if reserve {
+                return Ok(Prepared::Reserved(
+                    crate::start_status::read(&home, id).map_err(|_| CreateError::Storage)?,
+                ));
+            }
+            if receipt["phase"] == "registered" {
+                check_attachments(&home, row.name(), attachments)?;
+            }
+            return Ok(Prepared::Registered(row.clone()));
         }
         if receipt.as_ref().is_some_and(|receipt| {
             matches!(
@@ -385,9 +432,10 @@ pub fn create(
     }
     if receipt.as_ref().is_some_and(|receipt| {
         receipt["phase"] == "worktree"
-            || receipt["shape"]
-                .as_str()
-                .is_some_and(|current| Some(current) != shape.as_deref())
+            || !reserve
+                && receipt["shape"]
+                    .as_str()
+                    .is_some_and(|current| Some(current) != shape.as_deref())
     }) {
         return Err(CreateError::StartChanged);
     }
@@ -395,8 +443,27 @@ pub fn create(
     let reserved_name = existing
         .and_then(|receipt| receipt["name"].as_str())
         .filter(|name| crate::session_model::is_name(name) && registry.find(name).is_none());
-    let name = if let Some(name) = reserved_name.or(explicit_name) {
-        if registry.find(name).is_some() {
+    if attachments.is_some()
+        && (reserved_name.is_none()
+            || existing.is_none_or(|receipt| receipt["phase"] != "name-reserved"))
+    {
+        return Err(CreateError::StartChanged);
+    }
+    // Reserve-only names encode the request ID, so another explicit start
+    // can check a single receipt before claiming this attachment namespace.
+    let generated = if reserve {
+        if explicit_name.is_some() && explicit_name != reserved_name {
+            return Err(CreateError::Invalid);
+        }
+        request_id.map(crate::start_status::reserved_name)
+    } else {
+        None
+    };
+    let name = if let Some(name) = reserved_name.or(generated.as_deref()).or(explicit_name) {
+        if registry.find(name).is_some()
+            || crate::start_status::reserved_for_another(&home, name, request_id)
+                .map_err(|_| CreateError::Storage)?
+        {
             return Err(CreateError::Duplicate);
         }
         name.to_owned()
@@ -422,9 +489,15 @@ pub fn create(
     {
         return Err(CreateError::FolderChanged);
     }
+    check_attachments(&home, &name, attachments)?;
     if let (Some(id), Some(shape)) = (request_id, shape.as_deref()) {
         crate::start_status::save(&home, id, "name-reserved", &name, &at, shape)
             .map_err(|_| CreateError::Storage)?;
+        if reserve {
+            return Ok(Prepared::Reserved(
+                crate::start_status::read(&home, id).map_err(|_| CreateError::Storage)?,
+            ));
+        }
     }
     let cwd = match project {
         Some(folder) => folder.cwd,
@@ -489,5 +562,17 @@ pub fn create(
         crate::start_status::save(&home, id, "registered", &name, &at, shape)
             .map_err(|_| CreateError::Storage)?;
     }
-    Ok(record)
+    Ok(Prepared::Registered(record))
+}
+
+fn check_attachments(
+    home: &Path,
+    name: &str,
+    attachments: Option<&Value>,
+) -> Result<(), CreateError> {
+    if attachments.is_some() {
+        crate::prompt_attachments::validate_owned_prompt_attachments(home, name, attachments)
+            .map_err(|_| CreateError::Invalid)?;
+    }
+    Ok(())
 }

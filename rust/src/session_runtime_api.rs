@@ -388,11 +388,18 @@ fn method_available(state: &State, method: &str) -> Result<()> {
     }
 }
 
-pub(crate) async fn create(
+async fn create(state: Arc<State>, params: Value, client: ClientKind) -> Result<Box<RawValue>> {
+    prepare_start(state, params, client, false, None).await
+}
+
+pub(crate) async fn prepare_start(
     state: Arc<State>,
     params: Value,
     client: ClientKind,
+    reserve: bool,
+    attachments: Option<Value>,
 ) -> Result<Box<RawValue>> {
+    use crate::session_create::{Operation, Prepared};
     let failed = state.clone();
     let job = state.host_jobs.track();
     let result = tokio::task::spawn_blocking(move || {
@@ -402,7 +409,7 @@ pub(crate) async fn create(
         // Serialize registration with all event projections. No native dispatch
         // is performed by metadata creation, including after a lost response.
         let store = state.store.lock().map_err(|_| storage())?;
-        if !state
+        if !reserve && !state
             .live_sessions
             .lock()
             .map_err(|_| storage())?
@@ -410,16 +417,21 @@ pub(crate) async fn create(
         {
             return Err(error("capacity", "session status cache is full"));
         }
-        let record = crate::session_create::create(
+        let record = crate::session_create::prepare(
             &state.home,
             &state.registry,
             &consent,
             &params,
             client,
             store.last_id(),
+            if reserve { Operation::Reserve } else { Operation::Create(attachments.as_ref()) },
         );
         let mut record = match record {
-            Ok(record) => record,
+            Ok(Prepared::Registered(record)) => record,
+            Ok(Prepared::Reserved(receipt)) => return raw(json!({
+                "requestId": receipt["requestId"], "name": receipt["name"], "phase": receipt["phase"]
+            })),
+
             Err(e) => {
                 drop(store);
                 if e == crate::session_create::CreateError::Storage {
@@ -727,7 +739,11 @@ async fn execute_owned(
     method_available(&state, method)?;
     match method {
         "agent.preflight" => crate::session_folder::execute(state, params).await,
-        "agent.start" if params.get("prompt").is_some() || params.get("draft").is_some() => {
+        "agent.start"
+            if ["prompt", "draft", "reserveOnly", "attachments"]
+                .iter()
+                .any(|key| params.get(*key).is_some()) =>
+        {
             crate::session_compose::start(state, params, client, revoked).await
         }
         "agent.start" => create(state, params, client).await,

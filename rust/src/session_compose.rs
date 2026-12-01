@@ -1,8 +1,9 @@
-//! Text-first compose through the existing Rust session admission path.
+//! First-prompt compose through the existing Rust session admission path.
 //! A durable intent spans the gap between registration and native acceptance.
 use crate::State;
 use crate::host_policy::ClientKind;
 use crate::session_runtime_api::{self as api, Result, error, invalid, raw, storage};
+use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -35,6 +36,36 @@ async fn write(state: &Arc<State>, receipt: Value) -> Result<()> {
     .await
 }
 
+#[derive(Serialize)]
+struct AttachmentFingerprint<'a> {
+    // Match the Node/Electron wire field order for compatible receipts.
+    path: &'a Value,
+    name: &'a Value,
+    bytes: &'a Value,
+    mime: &'a Value,
+    kind: &'a Value,
+}
+
+fn prompt_hash(prompt: &str, attachments: Option<&Value>) -> Result<String> {
+    let Some(attachments) = attachments else {
+        return Ok(format!("{:x}", Sha256::digest(prompt)));
+    };
+    let attachments = attachments
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|value| AttachmentFingerprint {
+            path: &value["path"],
+            name: &value["name"],
+            bytes: &value["bytes"],
+            mime: &value["mime"],
+            kind: &value["kind"],
+        })
+        .collect::<Vec<_>>();
+    let input = serde_json::to_vec(&(prompt, attachments)).map_err(|_| invalid())?;
+    Ok(format!("{:x}", Sha256::digest(input)))
+}
+
 pub(crate) async fn start(
     state: Arc<State>,
     mut params: Value,
@@ -48,19 +79,39 @@ pub(crate) async fn start(
         .to_owned();
     let body = params.as_object_mut().ok_or_else(invalid)?;
     let claim = body.remove("draft");
-    let prompt = body
+    let reserve = body
+        .remove("reserveOnly")
+        .map(|value| value.as_bool().ok_or_else(invalid))
+        .transpose()?
+        .unwrap_or(false);
+    let mut attachments = body.remove("attachments");
+    if let Some(value) = &attachments
+        && value
+            .as_array()
+            .filter(|items| items.len() <= crate::prompt_attachments::MAX_PROMPT_ATTACHMENTS)
+            .ok_or_else(invalid)?
+            .is_empty()
+    {
+        attachments = None;
+    }
+    let text = body
         .remove("prompt")
-        .map(|v| {
-            v.as_str()
-                .filter(|text| text.len() <= 256 * 1024)
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|text| text.len() <= 65536)
                 .map(str::to_owned)
                 .ok_or_else(invalid)
         })
         .transpose()?
-        .filter(|text| !text.chars().all(crate::runtime_config::js_space));
-    let dispatch = prompt
-        .as_ref()
-        .map(|text| format!("{:x}", Sha256::digest(text)));
+        .unwrap_or_default();
+    let has_prompt = attachments.is_some() || !text.chars().all(crate::runtime_config::js_space);
+    if reserve && has_prompt {
+        return Err(invalid());
+    }
+    let dispatch = has_prompt
+        .then(|| prompt_hash(&text, attachments.as_ref()))
+        .transpose()?;
     let copy = request.clone();
     let lease = blocking(&state, move |state| {
         state
@@ -69,7 +120,11 @@ pub(crate) async fn start(
             .begin(&state.home, &copy, claim.as_ref())
     })
     .await?;
-    let record = api::create(state.clone(), params, client).await?;
+    let record =
+        api::prepare_start(state.clone(), params, client, reserve, attachments.clone()).await?;
+    if reserve {
+        return Ok(record);
+    }
     let mut reply: Value = serde_json::from_str(record.get()).map_err(|_| storage())?;
     let copy = request.clone();
     let (mut receipt, cursor) = blocking(&state, move |state| {
@@ -102,7 +157,7 @@ pub(crate) async fn start(
             "session start has an unexpected receipt",
         ));
     }
-    let Some((prompt, digest)) = prompt.zip(dispatch) else {
+    let Some(digest) = dispatch else {
         return finish(state, lease, reply).await;
     };
     let (key, _) = api::lookup(state.clone(), api::name(&reply)?).await?;
@@ -112,9 +167,13 @@ pub(crate) async fn start(
     receipt["promptFrom"] = json!(cursor);
     receipt["error"] = json!({"code":"send_unknown","message":UNKNOWN});
     write(&state, receipt.clone()).await?;
+    let mut input = json!({"name":key.name,"text":text});
+    if let Some(items) = attachments {
+        input["attachments"] = items;
+    }
     let outcome = api::ordinary(
         state.clone(),
-        json!({"name":key.name,"text":prompt}),
+        input,
         Some(&command),
         Default::default(),
         key.clone(),

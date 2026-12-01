@@ -1332,7 +1332,7 @@ export const RPC_CATALOG = {
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation or first text prompt with a request receipt, optional draft claim and folder identity, and fresh access checks. Start attachments, worktree setup, inherited access and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation or first prompt with a request receipt, optional draft claim and folder identity. Reserve a session name before importing first-prompt attachments. Worktree setup, inherited access and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -1355,6 +1355,45 @@ export const RPC_CATALOG = {
           },
           "prompt": {
             "type": "string"
+          },
+          "reserveOnly": {
+            "type": "boolean"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "bytes": {
+                  "type": "integer"
+                },
+                "mime": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "file",
+                    "directory",
+                    "file-reference"
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "name",
+                "bytes",
+                "mime",
+                "kind"
+              ],
+              "additionalProperties": false
+            }
           },
           "draft": {
             "type": "object",
@@ -1492,96 +1531,126 @@ export const RPC_CATALOG = {
         "additionalProperties": false
       },
       "resultSchema": {
-        "type": "object",
-        "properties": {
-          "requestId": {
-            "type": "string"
-          },
-          "phase": {
-            "type": "string",
-            "enum": [
-              "registered",
-              "prompt-accepted",
-              "running"
-            ]
-          },
-          "promptSent": {
-            "type": "boolean"
-          },
-          "duplicate": {
-            "type": "boolean"
-          },
-          "promptDiffers": {
-            "type": "boolean"
-          },
-          "promptError": {
+        "oneOf": [
+          {
             "type": "object",
             "properties": {
-              "code": {
+              "requestId": {
                 "type": "string"
               },
-              "message": {
+              "name": {
                 "type": "string"
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ],
-            "additionalProperties": false
-          },
-          "name": {
-            "type": "string"
-          },
-          "provider": {
-            "type": "string"
-          },
-          "cwd": {
-            "type": "string"
-          },
-          "mode": {
-            "type": "string"
-          },
-          "createdAt": {
-            "type": "string"
-          },
-          "lastStatus": {
-            "type": "string"
-          },
-          "lastEventId": {
-            "type": "integer"
-          },
-          "memory": {
-            "type": "object",
-            "properties": {
-              "read": {
-                "type": "boolean"
               },
-              "write": {
+              "phase": {
                 "type": "string",
                 "enum": [
-                  "off",
-                  "ask"
+                  "name-reserved",
+                  "registered",
+                  "prompt-accepted",
+                  "running"
                 ]
               }
             },
             "required": [
-              "read",
-              "write"
+              "requestId",
+              "name",
+              "phase"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "requestId": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "registered",
+                  "prompt-accepted",
+                  "running"
+                ]
+              },
+              "promptSent": {
+                "type": "boolean"
+              },
+              "duplicate": {
+                "type": "boolean"
+              },
+              "promptDiffers": {
+                "type": "boolean"
+              },
+              "promptError": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "additionalProperties": false
+              },
+              "name": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "lastStatus": {
+                "type": "string"
+              },
+              "lastEventId": {
+                "type": "integer"
+              },
+              "memory": {
+                "type": "object",
+                "properties": {
+                  "read": {
+                    "type": "boolean"
+                  },
+                  "write": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "ask"
+                    ]
+                  }
+                },
+                "required": [
+                  "read",
+                  "write"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "provider",
+              "cwd",
+              "mode",
+              "createdAt",
+              "lastStatus",
+              "lastEventId"
+            ],
+            "additionalProperties": true
           }
-        },
-        "required": [
-          "name",
-          "provider",
-          "cwd",
-          "mode",
-          "createdAt",
-          "lastStatus",
-          "lastEventId"
-        ],
-        "additionalProperties": true
+        ]
       }
     },
     {
@@ -2249,10 +2318,10 @@ export const RPC_CATALOG = {
     {
       "name": "draft.remove",
       "node": "implemented",
-      "rust": "partial",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Remove a saved draft after checking its owner and active start. Legacy Node start-name reservations are kept.",
+      "description": "Remove a saved draft and release its unused start reservation after checking its owner and active start.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -5259,7 +5328,7 @@ export const RPC_CATALOG = {
 } as const
 
 export type RpcMethodName = typeof RPC_CATALOG.methods[number]['name']
-export type RustFoundationMethod = "agent.archive" | "agent.preflight" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.startStatus" | "agent.tree" | "daemon.status" | "daemon.stop" | "draft.claim" | "draft.get" | "draft.list" | "draft.put" | "draft.touch" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "schedule.enable" | "schedule.list" | "schedule.put" | "schedule.remove" | "schedule.run" | "usage.get"
+export type RustFoundationMethod = "agent.archive" | "agent.preflight" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.startStatus" | "agent.tree" | "daemon.status" | "daemon.stop" | "draft.claim" | "draft.get" | "draft.list" | "draft.put" | "draft.remove" | "draft.touch" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "schedule.enable" | "schedule.list" | "schedule.put" | "schedule.remove" | "schedule.run" | "usage.get"
 
 export interface RustFoundationParams {
   "agent.archive": { "name": string; "archived": boolean; [key: string]: unknown }
@@ -5277,6 +5346,7 @@ export interface RustFoundationParams {
   "draft.get": { "id": string }
   "draft.list": { "offset"?: number; "limit"?: number }
   "draft.put": { "id": string; "owner": string; "baseRev": number; "data": { [key: string]: unknown }; "force"?: boolean }
+  "draft.remove": { "id": string; "owner"?: string }
   "draft.touch": { "owner": string; "ids": Array<string> }
   "events.emit": { "kind": "session.started" | "session.ended" | "message.delta" | "message.done" | "message.user" | "tool.called" | "tool.finished" | "agent.spawned" | "agent.finished" | "permission.requested" | "permission.resolved" | "question.asked" | "usage.updated" | "context.updated" | "limit.hit" | "net.blocked" | "provider.blocked" | "provider.restarted" | "background.changed" | "background.task" | "status.changed" | "turn.stalled" | "browser.install" | "runtime.changed" | "session.configured" | "queue.updated" | "rule.revoked" | "daemon.started" | "daemon.stopping"; "count"?: number; "sessionId"?: string; "provider"?: string; "parentId"?: string; "data"?: { [key: string]: unknown }; [key: string]: unknown }
   "events.get": { "ids": Array<number>; [key: string]: unknown }
@@ -5327,6 +5397,7 @@ export interface RustFoundationResults {
   "draft.get": { "draft": { "id": string; "rev": number; "owner": string | null; "updatedAt": string; "ownerAlive": boolean; "data": { [key: string]: unknown } } }
   "draft.list": { "drafts": Array<{ "id": string; "rev": number; "owner": string | null; "updatedAt": string; "ownerAlive": boolean; "bytes": number }>; "total": number; "staleMs": number }
   "draft.put": { "draft": { "id": string; "rev": number; "owner": string | null; "updatedAt": string; "ownerAlive": boolean; "data": { [key: string]: unknown } } }
+  "draft.remove": { "removed": boolean }
   "draft.touch": { "touched": number }
   "events.emit": { "ids": Array<number>; "lastEventId": number; [key: string]: unknown }
   "events.get": { "events": Array<{ "id": number; "ts": string; "sessionId": string; "parentId"?: string; "provider": string; "kind": string; "data": { [key: string]: unknown }; [key: string]: unknown }>; "truncated"?: boolean; [key: string]: unknown }
@@ -5361,7 +5432,7 @@ export interface RustFoundationResults {
   "usage.get": { "usage": Array<{ "session": string; "provider": string; "totalCostUsd": number | null; "inputTokens": number | null; "outputTokens": number | null; "cacheReadTokens": number | null; "turns": number; "rateLimit": { [key: string]: unknown } | null }> }
 }
 
-export type RustPartialMethod = "agent.list" | "agent.prompt" | "agent.question.answer" | "agent.queue.move" | "agent.queue.remove" | "agent.queue.resume" | "agent.queue.send" | "agent.retry" | "agent.start" | "agent.stop" | "agent.wait" | "draft.remove" | "perm.list" | "perm.request" | "perm.resolve"
+export type RustPartialMethod = "agent.list" | "agent.prompt" | "agent.question.answer" | "agent.queue.move" | "agent.queue.remove" | "agent.queue.resume" | "agent.queue.send" | "agent.retry" | "agent.start" | "agent.stop" | "agent.wait" | "perm.list" | "perm.request" | "perm.resolve"
 
 export interface RustPartialParams {
   "agent.list": Record<string, never>
@@ -5372,10 +5443,9 @@ export interface RustPartialParams {
   "agent.queue.resume": { "name": string }
   "agent.queue.send": { "name": string; "id": string }
   "agent.retry": { "name": string }
-  "agent.start": { "requestId"?: string; "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "prompt"?: string; "draft"?: { "id": string; "rev": number; "owner": string }; "origin"?: "user" | "link"; "approvalOrigin"?: "explicit"; "folder"?: { "key": string; "dev": string; "ino": string }; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
+  "agent.start": { "requestId"?: string; "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "prompt"?: string; "reserveOnly"?: boolean; "attachments"?: Array<{ "path": string; "name": string; "bytes": number; "mime": string; "kind": "file" | "directory" | "file-reference" }>; "draft"?: { "id": string; "rev": number; "owner": string }; "origin"?: "user" | "link"; "approvalOrigin"?: "explicit"; "folder"?: { "key": string; "dev": string; "ino": string }; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
   "agent.stop": { "name": string; "turnId"?: string }
   "agent.wait": { "name": string; "until"?: Array<string>; "timeoutMs"?: number; [key: string]: unknown }
-  "draft.remove": { "id": string; "owner"?: string }
   "perm.list": { "name"?: string }
   "perm.request": { "toolName": string; "input": { [key: string]: unknown }; "toolUseId"?: string | null; "sessionId"?: string; [key: string]: unknown }
   "perm.resolve": { "id": string; "decision": "allow" | "deny"; "scope"?: "once" | "session" | "rule"; "answers"?: { [key: string]: unknown }; "message"?: string }
@@ -5390,10 +5460,9 @@ export interface RustPartialResults {
   "agent.queue.resume": { "name": string; "queue": Array<{ "id": string; "text": string; "at": string; "attachments"?: Array<{ "path": string; "name": string; "mime": string; "bytes": number; "kind": "file" | "directory" | "file-reference" }> }>; "queuePaused": boolean }
   "agent.queue.send": { "turnId": string }
   "agent.retry": { "turnId": string }
-  "agent.start": { "requestId"?: string; "phase"?: "registered" | "prompt-accepted" | "running"; "promptSent"?: boolean; "duplicate"?: boolean; "promptDiffers"?: boolean; "promptError"?: { "code": string; "message": string }; "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; "memory"?: { "read": boolean; "write": "off" | "ask" }; [key: string]: unknown }
+  "agent.start": { "requestId": string; "name": string; "phase": "name-reserved" | "registered" | "prompt-accepted" | "running" } | { "requestId"?: string; "phase"?: "registered" | "prompt-accepted" | "running"; "promptSent"?: boolean; "duplicate"?: boolean; "promptDiffers"?: boolean; "promptError"?: { "code": string; "message": string }; "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; "memory"?: { "read": boolean; "write": "off" | "ask" }; [key: string]: unknown }
   "agent.stop": { "stopped": boolean }
   "agent.wait": { "name": string; "status": "cold" | "idle" | "working" | "blocked_permission" | "blocked_question" | "limited" | "interrupted" | "failed" | "done"; "reason": "matched" | "timeout"; "turnId"?: string; "ok"?: boolean; "errorCode"?: string; "message"?: string; "text"?: string }
-  "draft.remove": { "removed": boolean }
   "perm.list": { "pending": Array<{ [key: string]: unknown }> }
   "perm.request": { "behavior": "allow"; "updatedInput"?: { [key: string]: unknown } } | { "behavior": "deny"; "message"?: string }
   "perm.resolve": { "resolved": true; "id": string; "decision": "allow" | "deny"; "scope"?: "once" | "session" | "rule" }
