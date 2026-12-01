@@ -40,7 +40,7 @@ import { SearchDialog } from './components/Search.js'
 import { SettingsDialog } from './components/Settings.js'
 import { guardFromExits } from './model/netGuard.js'
 import { revokeParams } from './model/rules.js'
-import type { GuardRule } from './model/netGuard.js'
+import type { GuardChange, ModelGuardChange } from './model/netGuard.js'
 import { configureParams, confirmNeeded, isNoop, modelWindows, settingsErrorText, settingsParams, shellHasSettings } from './model/sessionSettings.js'
 import type { SettingsPick } from './model/sessionSettings.js'
 import type { SettingsReply } from './model/newAgent.js'
@@ -1459,13 +1459,13 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
     setConsentState({ busy: false, error: null })
     configureAgent(name, pick, true, r)
   }
-  const saveSettings = async (next: NewSessionSettings, autoCheck: boolean | null, guardRule: { rule: GuardRule; expect: GuardRule } | null, language?: LanguageSetting): Promise<string | null> => {
+  const saveSettings = async (next: NewSessionSettings, autoCheck: boolean | null, guardRule: GuardChange | null, language?: LanguageSetting, modelGuards?: ModelGuardChange): Promise<string | null> => {
     // Флаг автопроверки и правило стража — только если сменились: старый демон их не принимает, и зря трогать файл незачем.
     const updates = autoCheck !== null && settings?.updates && autoCheck !== settings.updates.check ? autoCheck : undefined
     const guardNext = guardRule && settings?.network ? guardRule : undefined
     try {
       if (language !== undefined) await settleAttachmentDrafts()
-      setSettings(await bridge.call('settings.set', { ...settingsParams(next, updates, guardNext?.rule, guardNext?.expect), ...(language !== undefined ? { language } : {}) }) as SettingsReply)
+      setSettings(await bridge.call('settings.set', { ...settingsParams(next, updates, guardNext?.rule, guardNext?.expect, modelGuards), ...(language !== undefined ? { language } : {}) }) as SettingsReply)
       if (language !== undefined) bridge.reloadWindow?.()
     } catch (e) {
       // Правило сменили снаружи — свежее в окне сразу; диалог открывается заново на нём.
@@ -1974,6 +1974,8 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
           {...(settings?.network ? {
             netGuard: {
               rule: settings.network.guard,
+              modelGuards: settings.network.modelGuards,
+              modelGuardsClosed: settings.network.modelGuardsClosed,
               checks: [...guardFromExits(settings.network.exits), ...guardFromDoctor(doctor.report), ...ui.guard],
               checking: doctor.loading,
               onCheck: () => { void runDoctor().then(() => refreshSettings()) },

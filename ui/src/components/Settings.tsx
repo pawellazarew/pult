@@ -25,9 +25,12 @@ import type { UpdateStatus } from '../../../src/core/rpc.js'
 import type { ProviderCatalog } from '../model/types.js'
 import { appUpdateView, updateSection } from '../model/update.js'
 import type { UpdateAction } from '../model/update.js'
-import { addCountry, canCheckNet, guardOff, sameGuard, countryLabel, exitRows, guardDraftError, NET_CHECK_COOLDOWN_MS, refusedWarning, removeCountry, searchCountries, switchGuardMode } from '../model/netGuard.js'
-import type { GuardMode, GuardRule, GuardStash } from '../model/netGuard.js'
-import type { GuardCheck } from '../model/health.js'
+import { sameGuard, guardDraftError, modelGuardsDraftError } from '../model/netGuard.js'
+import type { GuardChange, GuardRule, ModelGuardChange } from '../model/netGuard.js'
+import { sameModelGuards } from '../../../src/core/modelGuard.js'
+import type { ModelGuards } from '../../../src/core/modelGuard.js'
+import { NetGuardSection, ModelGuardSection } from './NetworkGuard.js'
+import type { NetGuardPanel } from './NetworkGuard.js'
 import { ruleMeta, ruleTitle, unmarkedNote } from '../model/rules.js'
 import type { CodexRulesList } from '../model/rules.js'
 import { Dictation } from './Dictation.js'
@@ -188,117 +191,6 @@ export function UpdatesSection({ panel, auto, onAuto }: {
           <span className="note">{t("Раз в 6 ч и когда окно возвращается на экран (не чаще раза в 10 мин): один запрос latest.json к GitHub. Новая версия скачивается заранее, ставится только по кнопке.")}</span>
         </label>
       )}
-    </section>
-  )
-}
-
-/** Раздел «Страж сети»: правило — в черновике (пишется по «Сохранить»), «Проверить сеть» — сразу. */
-export interface NetGuardPanel {
-  /** `settings.get` → `network.guard`. */
-  rule: GuardRule
-  /** Известные проверки выхода: `network.exits`, пункты `net.*` доктора, события `net.blocked`. */
-  checks: readonly GuardCheck[]
-  /** Идёт проверка (`doctor.run`). */
-  checking: boolean
-  onCheck(): void
-}
-
-/** Сколько найденных стран показывать под полем поиска. */
-const FOUND_SHOWN = 8
-
-export function NetGuardSection({ panel, rule, onChange }: {
-  panel: NetGuardPanel
-  /** Черновик правила. */
-  rule: GuardRule
-  onChange(r: GuardRule): void
-}): ReactElement {
-  const [q, setQ] = useState('')
-  const [stash, setStash] = useState<GuardStash>({})
-  const [coolUntil, setCoolUntil] = useState(0)
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    if (!coolUntil) return
-    const t = window.setTimeout(() => setTick((n) => n + 1), Math.max(0, coolUntil - Date.now()) + 50)
-    return () => window.clearTimeout(t)
-  }, [coolUntil])
-  const found = q.trim() ? searchCountries(q, rule.countries, FOUND_SHOWN) : []
-  const rows = exitRows(rule, panel.checks)
-  const warn = refusedWarning(rows)
-  const newest = rows.reduce<string | null>((a, r) => (r.checkedAt && (!a || Date.parse(r.checkedAt) > Date.parse(a)) ? r.checkedAt : a), null)
-  const canCheck = canCheckNet(panel.checking, coolUntil, Date.now())
-  const add = (code: string): void => { onChange(addCountry(rule, code)); setQ('') }
-  const mode = (m: GuardMode): void => {
-    const next = switchGuardMode(rule, m, stash)
-    setStash(next.stash)
-    onChange(next.rule)
-  }
-  return (
-    <section className="settings-sec" aria-labelledby="settings-guard-h" data-testid="settings-net-guard">
-      <h3 id="settings-guard-h">{t("Страж сети")}</h3>
-      <span className="note">{t("Перед ходом Пульт проверяет страну выхода тем путём, которым пойдёт агент. Правило одно для claude, codex и opencode; страну определить не удалось — ход не идёт. У каждого режима свой список. Действует со следующего хода, идущий ход не прерывается.")}</span>
-      {panel.rule.mode === 'allow' && !panel.rule.countries.length && (
-        <div className="upd-state upd-warn" role="alert" data-testid="guard-closed">
-          <span className="grow">{t("Сейчас все ходы запрещены: в config.json режим «Разрешать только» без стран. Добавь страну и сохрани — или выбери «Запрещать страны из списка».")}</span>
-        </div>
-      )}
-      {guardOff(rule) && (
-        <div className="upd-state upd-warn" role="status" data-testid="guard-off">
-          <span className="grow">{t("Страж выключен: список запрета пуст — ходы пойдут из любой известной страны (неизвестная — по-прежнему отказ).")}</span>
-        </div>
-      )}
-      <div className="guard-modes" role="radiogroup" aria-label={t("Режим стража")}>
-        <label className="check">
-          <input type="radio" name="guard-mode" checked={rule.mode === 'deny'} data-testid="guard-mode-deny" onChange={() => mode('deny')} />
-          <span>{t("Запрещать страны из списка")}</span>
-        </label>
-        <label className="check">
-          <input type="radio" name="guard-mode" checked={rule.mode === 'allow'} data-testid="guard-mode-allow" onChange={() => mode('allow')} />
-          <span>{t("Разрешать только страны из списка")}</span>
-        </label>
-      </div>
-      <div className="guard-chips" data-testid="guard-chips" aria-label={t("Страны в списке")}>
-        {rule.countries.map((c) => (
-          <span key={c} className="guard-chip" data-testid="guard-chip" data-code={c}>
-            {countryLabel(c)}
-            <button type="button" aria-label={t`Убрать ${countryLabel(c)}`} title={t("Убрать из списка")} data-testid={`guard-chip-remove-${c}`}
-              onClick={() => onChange(removeCountry(rule, c))}>×</button>
-          </span>
-        ))}
-        {!rule.countries.length && <span className="note" data-testid="guard-empty">{t("список пуст")}</span>}
-      </div>
-      <label className="field" htmlFor="guard-search">
-        <span className="lbl">{t("добавить страну")}</span>
-        <input id="guard-search" type="search" value={q} placeholder={t("Германия, DE…")} autoComplete="off" data-testid="guard-search"
-          aria-controls="guard-found"
-          onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !(e.metaKey || e.ctrlKey) && found[0]) { e.preventDefault(); e.stopPropagation(); add(found[0]) }
-      if (e.key === 'Escape' && q) { e.preventDefault(); e.stopPropagation(); setQ('') }
-          }} />
-      </label>
-      {q.trim() !== '' && (
-        <ul className="guard-found" id="guard-found" data-testid="guard-found">
-          {found.map((c) => (
-            <li key={c}><button type="button" className="btn btn-ghost btn-sm" data-testid={`guard-add-${c}`} onClick={() => add(c)}>{countryLabel(c)}</button></li>
-          ))}
-          {!found.length && <li className="note">{t("ничего не нашлось")}</li>}
-        </ul>
-      )}
-      <div className="guard-exits" data-testid="guard-exits" role="status">
-        {rows.map((r) => (
-          <div key={r.provider} className={`guard-exit ${r.ok === null ? 't-mut' : r.ok ? 't-ok' : 't-fail'}`} data-testid={`guard-exit-${r.provider}`}
-            data-ok={r.ok === null ? 'unknown' : String(r.ok)}>{r.text}</div>
-        ))}
-      </div>
-      {warn && <div className="upd-state upd-warn" role="alert" data-testid="guard-warning"><span className="grow">{warn}</span></div>}
-      <div className="upd-actions">
-        <span className="note" data-testid="guard-checked">{newest ? t`проверено ${new Date(newest).toLocaleTimeString(getLanguage() === 'ru' ? 'ru' : 'en-GB', { hour: '2-digit', minute: '2-digit' })}` : t('выход ещё не проверялся')}</span>
-        <span className="grow" />
-        <button type="button" className="btn btn-sm" disabled={!canCheck} data-testid="guard-check"
-          onClick={() => { setCoolUntil(Date.now() + NET_CHECK_COOLDOWN_MS); panel.onCheck() }}>
-          {panel.checking ? t('Проверяю…') : t('Проверить сеть')}
-        </button>
-      </div>
     </section>
   )
 }
@@ -495,10 +387,9 @@ export function SettingsDialog({ settings, catalog, updates, autoCheck = null, n
   /** Шаг A: раздел «Доступ» — согласие на полный доступ и «Отозвать»; нет — старый демон, раздела нет. */
   access?: { consent: ConsentView | null; onRevoke(): Promise<string | null> }
   /**
-   * `null` — записано; строка — отказ демона. `autoCheck` — флаг автопроверки (null — не трогать); `guard` — новое
-   * правило стража и то, на котором стоял черновик (null — не менялось или раздела нет).
+   * `null` — записано; строка — отказ демона. Изменения стража передаются со значениями, на которых основан черновик.
    */
-  onSave(next: NewSessionSettings, autoCheck: boolean | null, guard: { rule: GuardRule; expect: GuardRule } | null, language?: LanguageSetting): Promise<string | null>
+  onSave(next: NewSessionSettings, autoCheck: boolean | null, guard: GuardChange | null, language?: LanguageSetting, modelGuards?: ModelGuardChange): Promise<string | null>
   onClose(): void
 }): ReactElement {
   const { appearance, setAppearance } = useAppearance()
@@ -538,6 +429,17 @@ export function SettingsDialog({ settings, catalog, updates, autoCheck = null, n
     setGuard(seed(fetched))
     setGuardKey((k) => k + 1)
   }, [fetched?.mode, fetched?.countries.join(',')])
+  const fetchedModelGuards = netGuard?.modelGuards
+  const modelGuardsClosed = netGuard?.modelGuardsClosed === true
+  const [modelGuardsReset, setModelGuardsReset] = useState(false)
+  const [initialModelGuards, setInitialModelGuards] = useState<ModelGuards | undefined>(fetchedModelGuards)
+  const [modelGuards, setModelGuards] = useState<ModelGuards | undefined>(fetchedModelGuards)
+  const modelGuardsChanged = !!(modelGuards && initialModelGuards && (modelGuardsClosed && modelGuardsReset || !sameModelGuards(modelGuards, initialModelGuards)))
+  useEffect(() => {
+    if (modelGuardsChanged || (fetchedModelGuards && initialModelGuards && sameModelGuards(fetchedModelGuards, initialModelGuards))) return
+    setInitialModelGuards(fetchedModelGuards)
+    setModelGuards(fetchedModelGuards)
+  }, [fetchedModelGuards, initialModelGuards, modelGuardsChanged])
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const first = useRef<HTMLSelectElement>(null)
@@ -546,22 +448,26 @@ export function SettingsDialog({ settings, catalog, updates, autoCheck = null, n
     document.querySelector<HTMLButtonElement>('[data-settings-active="true"]')?.focus()
     return () => { if (previous?.isConnected) previous.focus() }
   }, [])
-  const invalid = draftError(draft) ?? (guard ? guardDraftError(guard) : null)
+  const invalid = draftError(draft) ?? (guard ? guardDraftError(guard) : null) ?? (modelGuards ? modelGuardsDraftError(modelGuards) : null)
   const save = async (): Promise<void> => {
     if (busy || invalid) return
     setBusy(true)
     setErr(null)
-    const e = await onSave(draft, auto, guard && initialGuard && !sameGuard(guard, initialGuard) ? { rule: guard, expect: initialGuard } : null, languageSupported && !languageOverride && languageDraft !== language ? languageDraft : undefined)
+    const e = await onSave(draft, auto,
+      guard && initialGuard && !sameGuard(guard, initialGuard) ? { rule: guard, expect: initialGuard } : null,
+      languageSupported && !languageOverride && languageDraft !== language ? languageDraft : undefined,
+      modelGuardsChanged && modelGuards && initialModelGuards ? { rules: modelGuards, expect: initialModelGuards } : undefined,
+    )
     setBusy(false)
     if (e) setErr(e)
   }
-  const dirty = languageDraft !== language || JSON.stringify(draft) !== JSON.stringify(settingsDraft(settings)) || auto !== autoCheck || !!(guard && initialGuard && !sameGuard(guard, initialGuard))
+  const dirty = languageDraft !== language || JSON.stringify(draft) !== JSON.stringify(settingsDraft(settings)) || auto !== autoCheck || !!(guard && initialGuard && !sameGuard(guard, initialGuard)) || modelGuardsChanged
   const close = (): void => { if (busy) return; if (dirty) setDiscard(true); else onClose() }
   const actions = useRef({ close, save }); actions.current = { close, save }
   useLayoutEffect(() => {
     if (!active) return
     const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && (e.target as HTMLInputElement | null)?.id === 'guard-search' && (e.target as HTMLInputElement).value) return
+      if (e.key === 'Escape' && e.target instanceof HTMLInputElement && e.target.hasAttribute('data-guard-country-search') && e.target.value) return
       if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.code === 'Comma')) { e.preventDefault(); e.stopImmediatePropagation(); actions.current.close() }
       else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopImmediatePropagation(); void actions.current.save() }
     }
@@ -658,7 +564,11 @@ export function SettingsDialog({ settings, catalog, updates, autoCheck = null, n
           {PROVIDERS.map((p) => <div key={p} hidden={provider !== p}><ProviderDefaultsBox provider={p} draft={draft} catalog={catalog} onChange={setDraft} /></div>)}
         </div>
         <div className="settings-page" hidden={section !== 'voice'}><h3>{t("Диктовка")}</h3><p className="settings-intro">{t("Говори вместо набора текста. Язык и микрофон сохраняются сразу.")}</p><Dictation settingsOnly disabled={false} onBusy={() => {}} onText={() => {}} /></div>
-        <div className="settings-page" hidden={section !== 'network'}>{netGuard && guard && <NetGuardSection key={guardKey} panel={netGuard} rule={guard} onChange={setGuard} />}</div>
+        <div className="settings-page" hidden={section !== 'network'}>
+          {netGuard && guard && <NetGuardSection key={guardKey} panel={netGuard} rule={guard} onChange={setGuard} />}
+          {modelGuards && <ModelGuardSection rules={modelGuards} catalog={catalog} onChange={setModelGuards}
+            repair={modelGuardsClosed ? { reset: modelGuardsReset, onReset: () => { setModelGuards({}); setModelGuardsReset(true) } } : undefined} />}
+        </div>
         <div className="settings-page" hidden={section !== 'rules'}>{rules && <RulesSection panel={rules} />}</div>
         <div className="settings-page" hidden={section !== 'keys'}><h3>{t("Сочетания клавиш")}</h3><p className="settings-intro">{t("Основные действия доступны без мыши.")}</p><dl className="settings-keys">{HOTKEYS.map(([key, label], i) => <div key={i}><dt><Kbd>{key}</Kbd></dt><dd>{label}</dd></div>)}</dl></div>
         <div className="settings-page" hidden={section !== 'updates'}>{updates && <UpdatesSection panel={updates} auto={auto} onAuto={setAuto} />}</div>

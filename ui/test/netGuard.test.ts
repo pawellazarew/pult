@@ -7,11 +7,13 @@ import { createElement } from 'react'
 import type { ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { SettingsDialog } from '../src/components/Settings.js'
+import { setLanguage } from '../../src/i18n/core.js'
 import {
   addCountry, canCheckNet, countryLabel, exitRows, guardDraftError, guardFromExits, NET_CHECK_COOLDOWN_MS, refusedWarning, removeCountry, searchCountries,
-  switchGuardMode,
+  modelGuardRows, modelGuardsDraftError, setModelGuard, switchGuardMode,
 } from '../src/model/netGuard.js'
 import type { GuardRule } from '../src/model/netGuard.js'
+import type { ModelGuards } from '../../src/core/modelGuard.js'
 import type { GuardCheck } from '../src/model/health.js'
 import { netBlockedText } from '../src/model/conversation.js'
 import { settingsErrorText, settingsParams } from '../src/model/sessionSettings.js'
@@ -160,5 +162,51 @@ describe('страж сети: экран «Настройки»', () => {
     assert.match(text(out), /Сейчас все ходы запрещены/)
     const open = html(SettingsDialog, { settings: NS, catalog: null, onSave: async () => null, onClose: noop, netGuard: panel({ mode: 'allow', countries: ['DE'] }) })
     assert.doesNotMatch(open, /guard-closed/)
+  })
+})
+
+
+describe('model rules in Network guard', () => {
+  const allowDE: GuardRule = { mode: 'allow', countries: ['DE'] }
+  const denyRU: GuardRule = { mode: 'deny', countries: ['RU'] }
+
+  it('updates and removes only the exact provider and model ID', () => {
+    const original: ModelGuards = { claude: { opus: allowDE }, codex: { opus: denyRU } }
+    const withUpper = setModelGuard(original, 'claude', 'Opus', denyRU)
+    assert.deepEqual(setModelGuard(withUpper, 'claude', 'opus', null), { claude: { Opus: denyRU }, codex: { opus: denyRU } })
+    const removed = setModelGuard(original, 'claude', 'opus', null)
+    assert.deepEqual(removed, { codex: { opus: denyRU } })
+    assert.deepEqual(original.claude, { opus: allowDE })
+    assert.deepEqual(modelGuardRows(removed), [{ provider: 'codex', id: 'opus', rule: denyRU }])
+    assert.deepEqual(setModelGuard(removed, 'codex', 'opus', null), {})
+  })
+
+  it('sends the visible baseline with model changes, even when removing the final override', () => {
+    const before: ModelGuards = { claude: { opus: allowDE } }
+    assert.deepEqual(settingsParams(NS, undefined, undefined, undefined, { rules: {}, expect: before }), {
+      newSession: NS, network: { modelGuards: {}, expectModelGuards: before },
+    })
+    assert.deepEqual(settingsParams(NS, undefined, allowDE, denyRU, { rules: before, expect: {} }), {
+      newSession: NS, network: { guard: allowDE, expect: denyRU, modelGuards: before, expectModelGuards: {} },
+    })
+  })
+
+  it('shows existing rules outside the current catalog in both languages and keeps old daemons compatible', () => {
+    const netGuard = { rule: denyRU, checks: [], checking: false, onCheck: noop }
+    const render = (modelGuards?: ModelGuards): string => html(SettingsDialog, {
+      settings: NS, catalog: null, onSave: async () => null, onClose: noop, netGuard: { ...netGuard, modelGuards },
+    })
+    assert.doesNotMatch(render(), /settings-model-guards/)
+    assert.match(render({}), /settings-model-guards/)
+    const rules: ModelGuards = { codex: { 'old-or-custom': denyRU }, zcode: { '*': allowDE } }
+    assert.match(text(render(rules)), /Правила для моделей.*Codex · old-or-custom.*Запрещены: RU/)
+    assert.match(text(render(rules)), /Все модели ZCode.*Разрешены: DE/)
+    setLanguage('en')
+    try {
+      assert.match(text(render(rules)), /Model rules.*Codex · old-or-custom.*Blocked: RU/)
+      assert.match(text(render(rules)), /All ZCode models.*Allowed: DE/)
+      assert.equal(settingsErrorText('guard_changed', 'settings.set: model country rules changed; reopen Settings'), 'Model rules were changed elsewhere. Reopen Settings.')
+      assert.match(modelGuardsDraftError({ claude: { opus: { mode: 'allow', countries: [] } } }) ?? '', /Add an allowed country for claude opus/)
+    } finally { setLanguage('ru') }
   })
 })

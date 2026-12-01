@@ -7,9 +7,14 @@ import { t as tr } from '../lib/i18n.js'
 import { COUNTRY_CODES, GuardError, guardOff, guardVerdict, parseGuardStrict, sameGuard } from '../../../src/core/guard.js'
 import type { GuardMode, GuardRule } from '../../../src/core/guard.js'
 import type { GuardCheck } from './health.js'
+import type { ModelGuards } from '../../../src/core/modelGuard.js'
+import type { Provider } from '../../../src/sessions/settings.js'
 
 export type { GuardMode, GuardRule }
 export { guardOff, sameGuard }
+
+export interface GuardChange { rule: GuardRule; expect: GuardRule }
+export interface ModelGuardChange { rules: ModelGuards; expect: ModelGuards }
 
 /** «Проверить сеть» — не чаще раза в столько: каждая проверка — проба к провайдерам по каждому пути. */
 export const NET_CHECK_COOLDOWN_MS = 15_000
@@ -149,4 +154,28 @@ export function refusedWarning(rows: readonly ExitRow[]): string | null {
 /** «Проверить сеть» доступна: проверка не идёт и прошлая была раньше паузы. */
 export function canCheckNet(checking: boolean, cooldownUntil: number, now: number): boolean {
   return !checking && now >= cooldownUntil
+}
+
+const GUARD_PROVIDERS: readonly Provider[] = ['claude', 'codex', 'zcode']
+
+export function modelGuardRows(rules: ModelGuards): { provider: Provider; id: string; rule: GuardRule }[] {
+  return GUARD_PROVIDERS.flatMap(provider => Object.entries(rules[provider] ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, rule]) => ({ provider, id, rule })))
+}
+
+export function setModelGuard(rules: ModelGuards, provider: Provider, id: string, rule: GuardRule | null): ModelGuards {
+  const models = rule ? { ...rules[provider], [id]: rule } : { ...rules[provider] }
+  if (!rule) delete models[id]
+  const next = { ...rules }
+  if (Object.keys(models).length) next[provider] = models
+  else delete next[provider]
+  return next
+}
+
+export function modelGuardsDraftError(rules: ModelGuards): string | null {
+  const empty = modelGuardRows(rules).find(row => row.rule.mode === 'allow' && !row.rule.countries.length)
+  if (!empty) return null
+  const target = empty.id === '*' ? tr`всех моделей ${empty.provider}` : `${empty.provider} ${empty.id}`
+  return tr`Добавь разрешённую страну для ${target} или верни общее правило.`
 }

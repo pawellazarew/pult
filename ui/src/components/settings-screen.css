@@ -116,3 +116,13 @@
 
 /* Shortcut labels are shown only inside the explicitly opened reference. */
 .settings-keys .kbd { display: inline-block; }
+
+.guard-subtitle, .guard-model-note { margin: 0; }
+.guard-models { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--hair); }
+.guard-model-fields, .guard-model-row { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.settings-page .guard-model-fields .field { flex: 1 1 10rem; min-width: 0; margin: 0; }
+.guard-model-rules { display: grid; gap: 16px; list-style: none; margin: 0; padding: 0; }
+.guard-model-rules > li { padding: 16px; border: 1px solid var(--hair); border-radius: 10px; }
+.guard-model-label { display: grid; gap: 4px; flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
+.guard-model-editor { margin-top: 12px; }
+.guard-model-editor > .btn { align-self: start; }
