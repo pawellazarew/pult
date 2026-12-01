@@ -234,12 +234,107 @@ export const RPC_CATALOG = {
     {
       "name": "agent.preflight",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.preflight.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Inspect the working folder, remembered access and effective Claude default mode without starting a provider.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "cwd": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cwd"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "cwd": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "refusal": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "covers_pult_home"
+            ]
+          },
+          "home": {
+            "type": "string"
+          },
+          "folder": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "display": {
+                    "type": "string"
+                  },
+                  "dev": {
+                    "type": "string"
+                  },
+                  "ino": {
+                    "type": "string"
+                  },
+                  "mapped": {
+                    "type": "boolean"
+                  },
+                  "changed": {
+                    "type": "boolean"
+                  },
+                  "access": {
+                    "type": "string",
+                    "enum": [
+                      "read-only",
+                      "ask",
+                      "workspace",
+                      "full",
+                      "inherit"
+                    ]
+                  },
+                  "accessSetAt": {
+                    "type": "string"
+                  },
+                  "lastUsedAt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "display",
+                  "dev",
+                  "ino"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "inheritMode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cwd",
+          "ok"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.prompt",
@@ -1237,7 +1332,7 @@ export const RPC_CATALOG = {
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation with explicit settings, optional request receipts and memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation with explicit settings, optional request receipts, folder identity and memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -1257,6 +1352,26 @@ export const RPC_CATALOG = {
           },
           "cwd": {
             "type": "string"
+          },
+          "folder": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "dev": {
+                "type": "string"
+              },
+              "ino": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "dev",
+              "ino"
+            ],
+            "additionalProperties": false
           },
           "scope": {
             "type": "string",
@@ -4781,10 +4896,11 @@ export const RPC_CATALOG = {
 } as const
 
 export type RpcMethodName = typeof RPC_CATALOG.methods[number]['name']
-export type RustFoundationMethod = "agent.archive" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.startStatus" | "agent.tree" | "daemon.status" | "daemon.stop" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "schedule.enable" | "schedule.list" | "schedule.put" | "schedule.remove" | "schedule.run" | "usage.get"
+export type RustFoundationMethod = "agent.archive" | "agent.preflight" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.startStatus" | "agent.tree" | "daemon.status" | "daemon.stop" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "schedule.enable" | "schedule.list" | "schedule.put" | "schedule.remove" | "schedule.run" | "usage.get"
 
 export interface RustFoundationParams {
   "agent.archive": { "name": string; "archived": boolean; [key: string]: unknown }
+  "agent.preflight": { "cwd": string; "worktree"?: boolean }
   "agent.read": { "name": string; "since"?: number; "format"?: "text" | "json" }
   "agent.recovery.confirm": { "name": string; "recoveryId": string; "acknowledgePossibleExecution": true }
   "agent.recovery.get": { "name": string }
@@ -4829,6 +4945,7 @@ export interface RustFoundationParams {
 
 export interface RustFoundationResults {
   "agent.archive": { "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; [key: string]: unknown }
+  "agent.preflight": { "cwd": string; "ok": boolean; "refusal"?: "missing" | "covers_pult_home"; "home"?: string; "folder"?: null | { "key": string; "display": string; "dev": string; "ino": string; "mapped"?: boolean; "changed"?: boolean; "access"?: "read-only" | "ask" | "workspace" | "full" | "inherit"; "accessSetAt"?: string; "lastUsedAt"?: string }; "inheritMode"?: string }
   "agent.read": { "cursor": number; "text"?: string; "events"?: Array<{ "id": number; "ts": string; "sessionId": string; "parentId"?: string; "provider": string; "kind": string; "data": { [key: string]: unknown }; [key: string]: unknown }>; "worktree"?: { "path": string; "branch": string; "repo": string }; "truncated"?: boolean }
   "agent.recovery.confirm": { "provider": "zcode"; "reset": true; "mayHaveExecuted": true; "requestedEventId": number; "committedEventId": number; "queuePaused": true; "startsNewConversation": true }
   "agent.recovery.get": { "provider": "zcode"; "recovery": { "recoveryId": string; "sessionId": string; "createdAt": string; "state": "available" | "recovering" | "unconfirmed"; "mayHaveExecuted": true } | null; "deliveryUnknown": boolean; "executionUnavailable": boolean }
@@ -4882,7 +4999,7 @@ export interface RustPartialParams {
   "agent.queue.resume": { "name": string }
   "agent.queue.send": { "name": string; "id": string }
   "agent.retry": { "name": string }
-  "agent.start": { "requestId"?: string; "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
+  "agent.start": { "requestId"?: string; "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "folder"?: { "key": string; "dev": string; "ino": string }; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
   "agent.stop": { "name": string; "turnId"?: string }
   "agent.wait": { "name": string; "until"?: Array<string>; "timeoutMs"?: number; [key: string]: unknown }
   "perm.list": { "name"?: string }

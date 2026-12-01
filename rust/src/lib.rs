@@ -63,6 +63,7 @@ mod runtime_state;
 mod schedules;
 mod session_api;
 pub mod session_create;
+mod session_folder;
 pub mod session_live;
 mod session_memory;
 mod session_memory_api;
@@ -147,6 +148,7 @@ pub const PARTIAL: [&str; 14] = [
 ];
 pub const SUPPORTED: &[&str] = &[
     "agent.archive",
+    "agent.preflight",
     "agent.read",
     "agent.recovery.confirm",
     "agent.recovery.get",
