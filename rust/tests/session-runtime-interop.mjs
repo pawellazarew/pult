@@ -194,6 +194,19 @@ try {
     await done(name)
     await assert.rejects(reply(stale.id, ['Green']), e => e.code === 'invalid_params')
     assert.ok(!journal().some(e => e.data?.questionId === stale.id))
+
+    await prompt('ask-completed')
+    const failedCard = await card(stale.id)
+    await done(name)
+    await reply(failedCard.id, ['Fail'])
+    writeFileSync(join(native, 'retry-terminal'), '')
+    await done(name)
+    assert.equal((await row(name)).status, 'failed')
+    await client.request('agent.retry', { name })
+    writeFileSync(join(native, 'retry-terminal'), '')
+    await done(name)
+    const failedInput = journal().filter(e => e.kind === 'message.user' && e.sessionId === name && e.data?.text === 'Which color?\nFail')
+    assert.deepEqual(failedInput.map(e => e.data.questionId), [failedCard.id, undefined])
   })
   await check('Codex terminal before the start reply keeps the accepted turn and completion', async () => {
     const name = 'early-terminal'

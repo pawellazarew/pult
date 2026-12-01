@@ -120,7 +120,7 @@ for line in sys.stdin:
         thread = params['threadId']
         turn = 'native-turn-' + str(sequence)
         text = next((item['text'] for item in params['input'] if item['type'] == 'text'), '')
-        behavior = text.split(' ', 1)[0]
+        behavior = 'retry-failure' if text == 'Which color?\nFail' else text.split(' ', 1)[0]
         if behavior == 'reuse-native-id':
             turn = last_turns[thread]
         if behavior == 'late' and thread in last_turns:
