@@ -35,6 +35,7 @@ while True:
                 native_mode='build'; plan_enabled=True; revision=0
             else:
                 native_mode='guarded' if mode=='plan-v4-guarded-resume' else 'build'
+                revision=0; seq=3
         servers=p['mcpServers'];assert servers and servers[0]['command'].endswith('pult-memory-mcp')
         assert servers[0]['isolation']=='session';assert isinstance(servers[0]['env'],list)
         private_key=next(e['value'] for e in servers[0]['env'] if e['name']=='PULT_MEMORY_KEY')
@@ -56,11 +57,15 @@ while True:
         if mode.startswith('native-018-'):
             out({'method':'startup/storageState','params':{'schemaVersion':1,'attemptId':'fixture-bootstrap','sequence':1,'databaseId':'test-db','databaseKind':'session','phase':'ready','elapsedMs':1}})
             out({'method':'session/lifecycle/changed','params':{'sessionId':sid,'state':'ready','generation':1,'revision':1,'lastError':None}})
+        if plan_case and method=='session/resume':
+            context_sid='foreign' if mode=='plan-v4-foreign-composition-resume' else sid
+            out({'method':'v4/conversation/contextCompositionChanged','params':{'sessionId':context_sid,'revision':1}})
     elif method=='session/setMode':
         proof(set_mode=p['mode'])
         if plan_case:
-            assert mode in ('plan-v4-resume','plan-v4-guarded-resume') and p['mode']=='plan' and p['expectedRevision']==revision
-            plan_enabled=True; revision+=1; seq+=1
+            assert mode.endswith('-resume') and p['mode']=='plan' and p['expectedRevision']==revision
+            plan_enabled=True; revision+=1
+            if mode!='plan-v4-cold-noop-resume': seq+=1
         else:
             native_mode=p['mode']
     elif method=='v4/conversation/subscribe':
@@ -73,9 +78,11 @@ while True:
         topic='conversation/'+active_sid
         epoch='foreign-epoch' if mode=='plan-v4-foreign-epoch' else 'epoch-1'
         subscription='foreign-sub' if mode=='plan-v4-foreign-sub' else 'sub-1'
-        snapshot={'protocolVersion':1,'sessionId':active_sid,'logEpoch':epoch,'seq':seq,'revision':1 if mode=='plan-v4-stale-frame' else 0,
+        plan_seq=12 if mode=='plan-v4-cold-noop-resume' else seq
+        plan_revision=7 if mode=='plan-v4-cold-noop-resume' else (1 if mode=='plan-v4-stale-frame' else 0)
+        snapshot={'protocolVersion':1,'sessionId':active_sid,'logEpoch':epoch,'seq':plan_seq,'revision':plan_revision,
                   'config':{'mode':native_mode,'planEnabled':plan_enabled and mode!='plan-v4-disabled'}}
-        frame={'topic':topic,'subscriptionId':subscription,'sentAt':1,'fromSeq':seq,'toSeq':seq,
+        frame={'topic':topic,'subscriptionId':subscription,'sentAt':1,'fromSeq':plan_seq,'toSeq':plan_seq,
                'payload':{'kind':'snapshot','snapshot':snapshot}}
         out({'method':'v4/conversation/frame','params':{'wireVersion':3,'kind':'complete','deliveryKind':'initial',
              'logicalFrameId':subscription+'-lf-1','logicalFrameOrdinal':1,'topic':topic,'subscriptionId':subscription,'frame':frame}})
@@ -90,7 +97,17 @@ while True:
 
     elif method=='session/subscribe':
         if mode=='plan-v4-new-legacy-event': seq+=1
-        out({'id':r['id'],'result':{'sessionId':sid,'eventSeq':seq,'events':[]}})
+        events=[]
+        if r['id']=='plan-proof-replay':
+            assert plan_case and mode.endswith('-resume') and p['afterSeq']==3 and seq==4
+            transition={'eventId':'session-change','sessionId':'foreign' if mode=='plan-v4-foreign-replay-resume' else sid,
+                        'deliveryKind':'desktop-continuous','seq':3 if mode=='plan-v4-stale-replay-resume' else seq,
+                        'timestamp':1,'type':'session.updated','payload':{'mode':native_mode,
+                        'previousMode':native_mode,'planEnabled':mode!='plan-v4-disabled-replay-resume',
+                        'previousPlanEnabled':False,'source':'command'}}
+            if mode!='plan-v4-missing-replay-resume': events.append(transition)
+        out({'id':r['id'],'result':{'sessionId':sid,'eventSeq':seq,'events':events}})
+
         if mode=='blocked-input':wait('write')
         continue
     elif method=='session/send':

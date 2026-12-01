@@ -438,6 +438,51 @@ pub struct SubscribeAcknowledgement {
     snapshot: Option<Value>,
 }
 impl SubscribeAcknowledgement {
+    pub fn verify_plan_change(
+        &self,
+        after_seq: u64,
+        current: &SnapshotAcknowledgement,
+    ) -> Result<()> {
+        if self.session_id != current.session_id
+            || self.event_seq != current.event_seq
+            || after_seq.checked_add(1) != Some(current.event_seq)
+            || self.snapshot.is_some()
+        {
+            return Err(ProtocolError::CorrelationMismatch);
+        }
+        let [event] = self.events.as_slice() else {
+            return Err(ProtocolError::CorrelationMismatch);
+        };
+        let event = object(event)?;
+        if uint(&event["seq"])? != current.event_seq
+            || event["type"] != "session.updated"
+            || event["deliveryKind"] != "desktop-continuous"
+            || event.contains_key("turnId")
+        {
+            return Err(ProtocolError::CorrelationMismatch);
+        }
+        let payload = object(&event["payload"])?;
+        fields(
+            payload,
+            &[
+                "mode",
+                "planEnabled",
+                "previousMode",
+                "previousPlanEnabled",
+                "source",
+            ],
+            &[],
+        )?;
+        if payload["mode"] != "build"
+            || payload["previousMode"] != "build"
+            || payload["planEnabled"] != true
+            || payload["previousPlanEnabled"] != false
+            || payload["source"] != "command"
+        {
+            return Err(ProtocolError::Unsupported);
+        }
+        Ok(())
+    }
     pub fn untrusted_events(&self) -> &[Value] {
         &self.events
     }
@@ -1194,6 +1239,16 @@ pub fn decode_frame_with_limits(frame: &[u8], limits: DecodeLimits) -> Result<In
     let method = string_field(o, "method", 128, true)?;
     if !o.contains_key("id") {
         return match method {
+            "v4/conversation/contextCompositionChanged" => {
+                let params = object(&o["params"])?;
+                fields(params, &["sessionId", "revision"], &[])?;
+                id_field(params, "sessionId")?;
+                uint(&params["revision"])?;
+                Ok(Incoming::Notification(BoundedNotification {
+                    method: "v4/conversation/contextCompositionChanged",
+                    params: o["params"].clone(),
+                }))
+            }
             "v4/conversation/frame" => plan_projection(&o["params"]).map(Incoming::PlanProjection),
             "session/event" => {
                 session_event_envelope(&o["params"])?;

@@ -456,7 +456,7 @@ async fn native_create_waits_for_exact_projection_before_first_input() {
 
 #[tokio::test]
 async fn modern_plan_proof_covers_fresh_create_and_revision_checked_resume() {
-    for (mode, resume, revision) in [("plan-v4-fresh", false, 0), ("plan-v4-resume", true, 8)] {
+    for (mode, resume, revision) in [("plan-v4-fresh", false, 0), ("plan-v4-resume", true, 1)] {
         let rig = Rig::with_approval(resume, "read-only");
         let mut handle = rig.start(rig.worker_with(mode, |config, _| {
             config.native_mode = SessionMode::Plan;
@@ -474,16 +474,16 @@ async fn modern_plan_proof_covers_fresh_create_and_revision_checked_resume() {
             "session/create"
         }];
         if resume {
-            expected.push("session/setMode");
+            expected.extend(["session/setMode", "session/subscribe", "session/read"]);
+        } else {
+            expected.extend([
+                "v4/conversation/subscribe",
+                "v4/conversation/unsubscribe",
+                "session/read",
+                "session/subscribe",
+            ]);
         }
-        expected.extend([
-            "v4/conversation/subscribe",
-            "v4/conversation/unsubscribe",
-            "session/read",
-            "session/subscribe",
-            "session/send",
-            "session/close",
-        ]);
+        expected.extend(["session/send", "session/close"]);
         assert_eq!(
             proof
                 .iter()
@@ -492,6 +492,35 @@ async fn modern_plan_proof_covers_fresh_create_and_revision_checked_resume() {
             expected
         );
         assert!(proof.iter().any(|row| row["send_revision"] == revision));
+    }
+}
+
+#[tokio::test]
+async fn modern_plan_resume_requires_the_exact_cas_event_or_same_snapshot() {
+    for (mode, proof_method) in [
+        ("plan-v4-missing-replay-resume", "session/subscribe"),
+        ("plan-v4-foreign-replay-resume", "session/subscribe"),
+        ("plan-v4-stale-replay-resume", "session/subscribe"),
+        ("plan-v4-disabled-replay-resume", "session/subscribe"),
+        ("plan-v4-foreign-composition-resume", "session/resume"),
+        ("plan-v4-cold-noop-resume", "v4/conversation/subscribe"),
+    ] {
+        let rig = Rig::with_approval(true, "read-only");
+        let mut handle = rig.start(rig.worker_with(mode, |config, _| {
+            config.native_mode = SessionMode::Plan;
+            config.captured_approval = Approval::ReadOnly;
+        }));
+        assert!(bounded(handle.accepted()).await.is_err(), "{mode}");
+        let _ = bounded(handle.wait()).await;
+        let proof = rig.proof();
+        assert!(
+            proof.iter().any(|row| row["method"] == proof_method),
+            "{mode}"
+        );
+        assert!(
+            !proof.iter().any(|row| row["method"] == "session/send"),
+            "{mode}"
+        );
     }
 }
 

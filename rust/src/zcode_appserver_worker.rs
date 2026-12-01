@@ -15,7 +15,8 @@ use crate::{
     },
     zcode_appserver_protocol::{
         self as codec, Incoming, OutboundRequest, RequestId, Response, ReverseRequest, SessionMode,
-        SnapshotAcknowledgement, SnapshotMethod, StdioMcpServer, Workspace,
+        SnapshotAcknowledgement, SnapshotMethod, StdioMcpServer, SubscribeAcknowledgement,
+        Workspace,
     },
     zcode_events::{self, HostBinding, Normalizer, TrustedCallback},
     zcode_host_services::{
@@ -1232,21 +1233,15 @@ async fn set_mode(
     Ok(reply)
 }
 
-/// ZCode 0.18.3's legacy mode is only the base permission profile. Prove the
-/// separate Plan flag through the private worker's initial V4 snapshot, then
-/// verify that the legacy state used to admit input stayed at the same revision.
-async fn verify_plan(
+/// The legacy mode is only the base permission profile. A fresh worker
+/// proves the separate Plan flag through its initial V4 snapshot.
+async fn verify_plan_projection(
     inner: &Inner,
     job: &Job,
     wire: &Mutex<Wire>,
     writes: &mpsc::Sender<Write>,
     prior: &SnapshotAcknowledgement,
 ) -> Result<(), WorkerError> {
-    // On Guarded/Yolo the native Plan overlay can still auto-approve some
-    // non-read-only MCP calls. Only the audited Build+Plan profile qualifies.
-    if prior.session_mode != SessionMode::Build || prior.has_pending_requests {
-        return Err(protocol());
-    }
     if !prior.projection_ready && (prior.state_revision != 0 || prior.event_seq != 0) {
         return Err(protocol());
     }
@@ -1280,6 +1275,18 @@ async fn verify_plan(
         .await?
         .plan_unsubscribe_ack(&id)
         .map_err(|_| protocol())?;
+    Ok(())
+}
+
+/// Pin the proof to the legacy revision enforced by `session/send`.
+async fn verify_plan_read(
+    inner: &Inner,
+    job: &Job,
+    wire: &Mutex<Wire>,
+    writes: &mpsc::Sender<Write>,
+    prior: &SnapshotAcknowledgement,
+) -> Result<(), WorkerError> {
+    let sid = &prior.session_id;
     let id = RequestId::string("plan-proof-read").map_err(|_| protocol())?;
     let request = OutboundRequest::plan_read(id.clone(), sid).map_err(|_| protocol())?;
     let ready = rpc(inner, job, wire, writes, request, "plan-proof-read")
@@ -1298,6 +1305,29 @@ async fn verify_plan(
         return Err(protocol());
     }
     Ok(())
+}
+
+async fn subscribe_legacy(
+    inner: &Inner,
+    job: &Job,
+    wire: &Mutex<Wire>,
+    writes: &mpsc::Sender<Write>,
+    sid: &str,
+    after_seq: u64,
+    request_id: &str,
+) -> Result<SubscribeAcknowledgement, WorkerError> {
+    let id = RequestId::string(request_id).map_err(|_| protocol())?;
+    let request = OutboundRequest::subscribe(
+        id.clone(),
+        sid,
+        codec::DeliveryKind::DesktopContinuous,
+        Some(after_seq),
+    )
+    .map_err(|_| protocol())?;
+    rpc(inner, job, wire, writes, request, request_id)
+        .await?
+        .subscribe_ack(&id, sid)
+        .map_err(|_| protocol())
 }
 
 async fn owned_blocking<T: Send + 'static>(
@@ -1698,6 +1728,13 @@ fn reader(
                         tx.clone(),
                     )?,
                     Incoming::Notification(notification) => {
+                        if notification.method() == "v4/conversation/contextCompositionChanged" {
+                            let scope = wire.lock().map_err(|_| protocol())?;
+                            if notification.untrusted_params()["sessionId"] != scope.sid {
+                                return Err(protocol());
+                            }
+                            continue;
+                        }
                         if let Some(event) = event_profile::parse(notification)? {
                             events
                                 .try_send(Event::Native(BufferedEvent::new(
@@ -1983,9 +2020,14 @@ async fn turn(
     let mut ready = ack;
     let desired_mode = inner.config.native_mode;
     let mut plan_revision = None;
+    let mut plan_subscription = None;
     if desired_mode == SessionMode::Plan {
+        let mut plan_changed_after = None;
         if method == SnapshotMethod::Resume && ready.session_mode != desired_mode {
             let revision = ready.state_revision;
+            let before_seq = ready.event_seq;
+            let before_mode = ready.session_mode;
+            let had_pending = ready.has_pending_requests;
             ready = set_mode(
                 &inner,
                 &job,
@@ -1996,13 +2038,48 @@ async fn turn(
                 "set-mode",
             )
             .await?;
-            if ready.session_mode != desired_mode && ready.state_revision <= revision {
-                return Err(protocol());
+            if ready.session_mode != desired_mode {
+                if revision.checked_add(1) != Some(ready.state_revision)
+                    || before_mode != SessionMode::Build
+                    || had_pending
+                {
+                    return Err(protocol());
+                }
+                match ready.event_seq.checked_sub(before_seq) {
+                    Some(0) => {}
+                    Some(1) => plan_changed_after = Some(before_seq),
+                    _ => return Err(protocol()),
+                }
             }
         }
         if !ready.projection_ready || ready.session_mode != desired_mode {
             let identity = plan_program.ok_or_else(unavailable)?;
-            verify_plan(&inner, &job, &wire, &writes, &ready).await?;
+            // Guarded and Yolo still auto-approve some non-read-only MCP calls
+            // under the native Plan overlay. Only Build+Plan qualifies.
+            if ready.session_mode != SessionMode::Build || ready.has_pending_requests {
+                return Err(protocol());
+            }
+            if let Some(after_seq) = plan_changed_after {
+                // A cold V4 snapshot uses durable counters different from the
+                // legacy runtime. Replay the exact CAS transition instead.
+                let subscribed = subscribe_legacy(
+                    &inner,
+                    &job,
+                    &wire,
+                    &writes,
+                    &native_sid,
+                    after_seq,
+                    "plan-proof-replay",
+                )
+                .await?;
+                subscribed
+                    .verify_plan_change(after_seq, &ready)
+                    .map_err(|_| protocol())?;
+                plan_subscription = Some(subscribed);
+            } else {
+                verify_plan_projection(&inner, &job, &wire, &writes, &ready).await?;
+            }
+            verify_plan_read(&inner, &job, &wire, &writes, &ready).await?;
             let program = inner.config.launch.program.clone();
             if !owned_blocking(&inner, &job, move || Ok(identity.matches_path(&program))).await? {
                 return Err(unavailable());
@@ -2068,18 +2145,21 @@ async fn turn(
         Box::pin(async move { service.record_session(a, sid).await }),
     )
     .await?;
-    let id = RequestId::string("subscribe").map_err(|_| protocol())?;
-    let request = OutboundRequest::subscribe(
-        id.clone(),
-        &native_sid,
-        codec::DeliveryKind::DesktopContinuous,
-        Some(ready.event_seq),
-    )
-    .map_err(|_| protocol())?;
-    let subscribed = rpc(&inner, &job, &wire, &writes, request, "subscribe")
-        .await?
-        .subscribe_ack(&id, &native_sid)
-        .map_err(|_| protocol())?;
+    let subscribed = match plan_subscription {
+        Some(subscribed) => subscribed,
+        None => {
+            subscribe_legacy(
+                &inner,
+                &job,
+                &wire,
+                &writes,
+                &native_sid,
+                ready.event_seq,
+                "subscribe",
+            )
+            .await?
+        }
+    };
     if plan_revision.is_some() && subscribed.event_seq != ready.event_seq {
         return Err(protocol());
     }
