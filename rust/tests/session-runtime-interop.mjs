@@ -203,7 +203,15 @@ try {
   await check('Rust configuration applies settings on the next native dispatch', async () => {
     await client.request('agent.start', { kind: 'codex', name: 'configured', cwd: project })
     await assert.rejects(client.request('agent.configure', { name: 'configured', approval: 'full', confirm: true }), error => error.code === 'consent_required')
-    const result = await client.request('agent.configure', { name: 'configured', model: 'next-model', effort: 'high', serviceTier: 'fast', approval: 'read-only' })
+    const shell = await connectClient(paths, { client: 'shell', timeoutMs: 3000 })
+    let result
+    try {
+      result = await shell.request('agent.configure', { name: 'configured', model: 'next-model', effort: 'high', serviceTier: 'fast', approval: 'read-only', rememberAccess: true })
+      const folder = await shell.request('agent.preflight', { cwd: project })
+      assert.equal(folder.folder.access, 'read-only')
+    } finally {
+      shell.close()
+    }
     assert.deepEqual(result.changes, {
       approval: { from: 'ask', to: 'read-only' }, effort: { from: null, to: 'high' },
       model: { from: null, to: 'next-model' }, serviceTier: { from: 'default', to: 'fast' },
