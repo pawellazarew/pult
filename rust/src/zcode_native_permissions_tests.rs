@@ -1780,3 +1780,162 @@ async fn actual_poststarted_binder_remains_owned_through_cancel_and_quarantine_u
     assert!(!f.proof().is_some_and(|p| p["decision"] == "allow"));
     f.finish().await;
 }
+
+#[tokio::test]
+async fn native_question_uses_shared_broker_and_preserves_exact_multiple_choices() {
+    let fixture = Fixture::new().await;
+    let mut handle = bounded(fixture.runtime.execute(
+        fixture.key.clone(),
+        Input {
+            text: json!({"id":fixture.note["id"], "case":"native_question"}).to_string(),
+            metadata: Default::default(),
+        },
+    ))
+    .await
+    .unwrap();
+    let accepted = bounded(handle.accepted()).await.unwrap();
+    assert!(accepted.user_event_id > 0);
+    let card = bounded(async {
+        loop {
+            if let Some(card) =
+                crate::permission_state::list(&fixture.state, Some(&fixture.key.name))
+                    .into_iter()
+                    .next()
+            {
+                break Some(card);
+            }
+            if fixture
+                .proof()
+                .is_some_and(|proof| proof["replied"] == true)
+            {
+                break None;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("exact native question never reached shared Inbox");
+    assert_eq!(card["toolName"], "requestUserInput");
+    assert_eq!(
+        crate::permission_state::list(&fixture.state, Some(&fixture.key.name)).len(),
+        1
+    );
+    assert_eq!(
+        card["input"]["questions"][0]["question"],
+        "Which output format?"
+    );
+    assert_eq!(card["input"]["questions"][0]["multiSelect"], false);
+    assert_eq!(card["input"]["questions"][1]["multiSelect"], true);
+    let id = card["id"].as_str().unwrap();
+    let answer = |options| Decision::Allow {
+        scope: Scope::Once,
+        updated_input: None,
+        answers: Some(options),
+    };
+    assert!(
+        crate::permission_state::resolve(
+            &fixture.state,
+            id,
+            answer(json!({
+                "q0":{"answers":["unknown label"]},"q1":{"answers":["Mac"]}
+            })),
+            "fixture-owner"
+        )
+        .unwrap()
+        .wait()
+        .await
+        .is_err()
+    );
+    assert!(
+        crate::permission_state::resolve(
+            &fixture.state,
+            id,
+            answer(json!({
+                "q0":{"answers":["JSON","Text"]},"q1":{"answers":["Mac"]}
+            })),
+            "fixture-owner"
+        )
+        .unwrap()
+        .wait()
+        .await
+        .is_err()
+    );
+    crate::permission_state::resolve(
+        &fixture.state,
+        id,
+        answer(json!({
+            "q0":{"answers":["JSON"]},"q1":{"answers":["Mac","Linux"]}
+        })),
+        "fixture-owner",
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let terminal = bounded(handle.wait()).await.unwrap();
+    assert_eq!(
+        terminal.turn.outcome,
+        crate::turn_coordinator::Outcome::Success
+    );
+    assert_eq!(
+        fixture.proof().unwrap()["questionResponse"],
+        json!({
+            "action":"accept","content":{"answers":{"Which output format?":["JSON"], "Which environments?":["Mac","Linux"]}}
+        })
+    );
+    assert!(crate::permission_state::list(&fixture.state, Some(&fixture.key.name)).is_empty());
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn foreign_or_disagreeing_question_never_reaches_shared_inbox() {
+    for case in ["native_question_foreign", "native_question_mismatch"] {
+        let fixture = Fixture::new().await;
+        let mut handle = bounded(fixture.runtime.execute(
+            fixture.key.clone(),
+            Input {
+                text: json!({"id":fixture.note["id"], "case":case}).to_string(),
+                metadata: Default::default(),
+            },
+        ))
+        .await
+        .unwrap();
+        bounded(handle.accepted()).await.unwrap();
+        bounded(handle.wait()).await.unwrap();
+        assert_eq!(
+            fixture.proof().unwrap()["questionResponse"],
+            json!({
+                "action":"cancel","reason":"Host input is unavailable"
+            })
+        );
+        assert!(crate::permission_state::list(&fixture.state, Some(&fixture.key.name)).is_empty());
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_mutated_native_question_reannouncement_never_sends_an_answer() {
+    let fixture = Fixture::new().await;
+    let mut handle = bounded(
+        fixture.runtime.execute(
+            fixture.key.clone(),
+            Input {
+                text:
+                    json!({"id":fixture.note["id"], "case":"native_question_changed_reannounced"})
+                        .to_string(),
+                metadata: Default::default(),
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let _ = bounded(handle.accepted()).await;
+    let terminal = bounded(handle.wait()).await.unwrap();
+    assert!(matches!(terminal.turn.outcome, Outcome::Failure { .. }));
+    assert_ne!(
+        fixture.proof().unwrap()["questionResponse"]["action"],
+        "accept"
+    );
+    assert!(crate::permission_state::list(&fixture.state, Some(&fixture.key.name)).is_empty());
+    fixture.finish().await;
+}

@@ -804,6 +804,9 @@ fn validate(entry: &Entry, decision: Decision, shared: &Shared) -> Result<Decisi
                 .ok_or(BrokerError::InvalidAnswers)?;
             ids.insert(id);
             let selected = answers(&given, id)?;
+            if q.get("multiSelect") == Some(&Value::Bool(false)) && selected.len() != 1 {
+                return Err(BrokerError::InvalidAnswers);
+            }
             if let Some(options) = q
                 .get("options")
                 .and_then(Value::as_array)

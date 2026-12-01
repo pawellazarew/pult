@@ -704,6 +704,8 @@ pub enum ReverseRequest {
         id: RequestId,
         session_id: String,
         request_id: String,
+        questions: Option<NativeQuestions>,
+        payload_fingerprint: [u8; 32],
     },
     OfficialMcpAuthHeaders {
         id: RequestId,
@@ -711,6 +713,23 @@ pub enum ReverseRequest {
         workspace_key: String,
     },
 }
+/// Bounded AskUserQuestion content. Only the exact turn can make it answerable.
+pub struct NativeQuestions {
+    pub(crate) turn_id: String,
+    pub(crate) tool_call_id: String,
+    pub(crate) questions: Vec<NativeQuestion>,
+}
+pub(crate) struct NativeQuestion {
+    pub text: String,
+    pub header: String,
+    pub multi_select: bool,
+    pub options: Vec<NativeQuestionOption>,
+}
+pub(crate) struct NativeQuestionOption {
+    pub label: String,
+    pub description: Option<String>,
+}
+
 /// Strictly validated but UNTRUSTED native data. Neither state authorizes a reply.
 /// Secret-bearing payloads deliberately implement no Clone, Debug or serde traits.
 /// ```compile_fail
@@ -907,6 +926,41 @@ pub enum RuntimePreferencesScope {
     UserExecution,
 }
 impl ReverseRequest {
+    pub(crate) fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::RuntimePreferences { session_id, .. }
+            | Self::Permission { session_id, .. }
+            | Self::UserInput { session_id, .. } => Some(session_id),
+            Self::OfficialMcpAuthHeaders { .. } => None,
+        }
+    }
+
+    pub(crate) fn interaction_id(&self) -> Option<&str> {
+        match self {
+            Self::Permission {
+                request_id,
+                payload: NativePermissionPayload::Retained(_),
+                ..
+            }
+            | Self::UserInput { request_id, .. } => Some(request_id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn interaction_turn(&self) -> Option<String> {
+        match self {
+            Self::Permission {
+                payload: NativePermissionPayload::Retained(data),
+                ..
+            } if data.untrusted_origin().is_none() => data.untrusted_turn_id(),
+            Self::UserInput {
+                questions: Some(data),
+                ..
+            } => Some(data.turn_id.clone()),
+            _ => None,
+        }
+    }
+
     pub fn id(&self) -> &RequestId {
         match self {
             Self::RuntimePreferences { id, .. }
@@ -1483,15 +1537,107 @@ fn reverse(id: RequestId, method: &str, v: &Value, body: &[u8]) -> Result<Revers
                     }
                 }
             }
+            // The installed app-server repeats the same params under new RPC
+            // IDs. Compare the full validated wire payload, including private
+            // context we do not otherwise retain or publish.
+            use sha2::{Digest, Sha256};
+            let raw: RawParams<'_> =
+                serde_json::from_slice(body).map_err(|_| ProtocolError::InvalidJson)?;
             Ok(ReverseRequest::UserInput {
                 id,
                 session_id: id_field(o, "sessionId")?.into(),
                 request_id: id_field(o, "requestId")?.into(),
+                questions: native_questions(o),
+                payload_fingerprint: Sha256::digest(raw.params.get()).into(),
             })
         }
         _ => Err(ProtocolError::Unsupported),
     }
 }
+fn native_questions(params: &Map<String, Value>) -> Option<NativeQuestions> {
+    // V0.18.3's local AskUserQuestion maps option label to value. Other
+    // requestUserInput profiles include plan approval and MCP elicitation.
+    if params.get("toolName")?.as_str()? != "AskUserQuestion"
+        || params.get("schema")? != &json!({"toolName":"AskUserQuestion"})
+        || params.contains_key("origin")
+    {
+        return None;
+    }
+    let display = params.get("questions")?;
+    let original = params.get("input")?.get("questions")?.as_array()?;
+    let shown = display.as_array()?;
+    if shown.len() != original.len()
+        || !(1..=8).contains(&shown.len())
+        || serde_json::to_vec(display).ok()?.len() > 48 * 1024
+    {
+        return None;
+    }
+    let mut titles = std::collections::HashSet::new();
+    let mut questions = Vec::with_capacity(shown.len());
+    for (question, source) in shown.iter().zip(original) {
+        let title = question.get("question")?.as_str()?;
+        let header = question.get("header")?.as_str()?;
+        let multi_select = question
+            .get("multiSelect")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if matches!(title, "__proto__" | "constructor" | "prototype")
+            || title != title.trim()
+            || !titles.insert(title)
+            || source.get("question")?.as_str()? != title
+            || source.get("header")?.as_str()? != header
+            || source
+                .get("multiSelect")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                != multi_select
+        {
+            return None;
+        }
+        let options = question.get("options")?.as_array()?;
+        let original_options = source.get("options")?.as_array()?;
+        if options.len() != original_options.len() {
+            return None;
+        }
+        let mut labels = std::collections::HashSet::new();
+        let parsed = options
+            .iter()
+            .zip(original_options)
+            .map(|(option, source)| {
+                let label = option.get("label")?.as_str()?;
+                if !labels.insert(label)
+                    || label != label.trim()
+                    || option.get("value")?.as_str()? != label
+                    || source.get("label")?.as_str()? != label
+                    || option.get("description") != source.get("description")
+                    || option.get("preview").is_some()
+                    || source.get("preview").is_some()
+                {
+                    return None;
+                }
+                Some(NativeQuestionOption {
+                    label: label.to_owned(),
+                    description: option
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        questions.push(NativeQuestion {
+            text: title.to_owned(),
+            header: header.to_owned(),
+            multi_select,
+            options: parsed,
+        });
+    }
+    Some(NativeQuestions {
+        turn_id: params.get("turnId")?.as_str()?.into(),
+        tool_call_id: params.get("toolCallId")?.as_str()?.into(),
+        questions,
+    })
+}
+
 fn permission_response(v: &Value) -> Result<()> {
     let o = object(v)?;
     fields(

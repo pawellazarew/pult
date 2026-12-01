@@ -4,7 +4,9 @@ use crate::{
     turn_coordinator::Ticket,
     turn_driver::{Progress, Task, WorkerError},
     turn_snapshot::SessionKey,
-    zcode_appserver_protocol::{NativePermissionPayload, ReverseRequest},
+    zcode_appserver_protocol::{
+        NativePermissionPayload, NativeQuestions, RequestId, ReverseRequest,
+    },
     zcode_appserver_worker::{
         BoundReverseReply, NativeInteractions, NativePending, ReverseContext,
     },
@@ -135,10 +137,21 @@ impl Drop for Waiter {
 pub(crate) struct NativeApprovalReceipt {
     pending: Arc<NativePending>,
     _question_id: String,
+    response: Value,
 }
 impl NativeApprovalReceipt {
     pub(crate) fn pending(&self) -> &Arc<NativePending> {
         &self.pending
+    }
+    pub(crate) fn encode_reply(&self) -> Result<Vec<u8>, WorkerError> {
+        let id = match self.pending.request.id() {
+            RequestId::String(id) => json!(id),
+            RequestId::Integer(id) => json!(id),
+        };
+        let mut bytes = serde_json::to_vec(&json!({"id":id,"result":self.response}))
+            .map_err(|_| unavailable())?;
+        bytes.push(b'\n');
+        Ok(bytes)
     }
 }
 
@@ -216,6 +229,56 @@ fn display(request: &ReverseRequest) -> Result<Value, WorkerError> {
     }
     Ok(value)
 }
+fn question_display(form: &NativeQuestions) -> Option<Value> {
+    let rows = form
+        .questions
+        .iter()
+        .enumerate()
+        .map(|(index, question)| {
+            let options: Vec<_> = question.options.iter().map(|option| json!({
+            "label":option.label, "description":option.description.as_deref().unwrap_or_default()
+        })).collect();
+            json!({"id":format!("q{index}"),"question":question.text,"header":question.header,
+               "options":options,"multiSelect":question.multi_select,"isOther":false})
+        })
+        .collect::<Vec<_>>();
+    let input = json!({"questions":rows});
+    // A redacted label must not ambiguously point at a different wire answer.
+    if crate::redaction::redact(&input) != input {
+        return None;
+    }
+    Some(input)
+}
+
+fn question_response(form: &NativeQuestions, answers: &Value) -> Option<Value> {
+    let answers = answers.as_object()?;
+    if answers.len() != form.questions.len() {
+        return None;
+    }
+    let mut native = serde_json::Map::new();
+    for (index, question) in form.questions.iter().enumerate() {
+        let given = answers
+            .get(&format!("q{index}"))?
+            .get("answers")?
+            .as_array()?;
+        if given.is_empty()
+            || given.len() > question.options.len()
+            || (!question.multi_select && given.len() != 1)
+        {
+            return None;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for answer in given {
+            let label = answer.as_str()?;
+            if !seen.insert(label) || !question.options.iter().any(|option| option.label == label) {
+                return None;
+            }
+        }
+        native.insert(question.text.clone(), json!(given));
+    }
+    Some(json!({"action":"accept","content":{"answers":native}}))
+}
+
 async fn question(
     state: Arc<crate::State>,
     pending: Arc<NativePending>,
@@ -228,20 +291,30 @@ async fn question(
     if !live(&state, &pending) {
         return deny();
     }
-    let input = match display(&pending.request) {
-        Ok(input) => input,
-        Err(_) => return deny(),
+    let (tool_name, tool_use_id, input) = match &*pending.request {
+        ReverseRequest::Permission {
+            payload: NativePermissionPayload::Retained(data),
+            ..
+        } => {
+            let Ok(input) = display(&pending.request) else {
+                return deny();
+            };
+            ("ZCodePermission", data.untrusted_tool_call_id(), input)
+        }
+        ReverseRequest::UserInput {
+            questions: Some(form),
+            ..
+        } => {
+            let Some(input) = question_display(form) else {
+                return deny();
+            };
+            ("requestUserInput", form.tool_call_id.clone(), input)
+        }
+        _ => return deny(),
     };
     if !live(&state, &pending) {
         return deny();
     }
-    let ReverseRequest::Permission {
-        payload: NativePermissionPayload::Retained(data),
-        ..
-    } = &*pending.request
-    else {
-        return deny();
-    };
     let mut progress = state
         .driver
         .get()
@@ -254,8 +327,8 @@ async fn question(
         &state,
         PermissionRequest {
             session_id: pending.ticket.session().name.clone(),
-            tool_name: "ZCodePermission".into(),
-            tool_use_id: Some(data.untrusted_tool_call_id()),
+            tool_name: tool_name.into(),
+            tool_use_id: Some(tool_use_id),
             input,
             offers: Offers::default(),
             concealed: false,
@@ -292,26 +365,44 @@ async fn question(
     // Compare the deterministic immutable display value, then drop BOTH decision
     // and comparison value before any further await. Equal normalization cannot
     // change the native request; any semantic edit remains unsupported.
-    let once = match decision {
-        Some(Decision::Allow {
-            scope: Scope::Once,
-            updated_input,
-            answers: None,
-        }) => updated_input.is_none_or(|updated| {
-            display(&pending.request).is_ok_and(|original| updated == original)
-        }),
-        _ => false,
+    let response = match (&*pending.request, decision) {
+        (
+            ReverseRequest::Permission { .. },
+            Some(Decision::Allow {
+                scope: Scope::Once,
+                updated_input,
+                answers: None,
+            }),
+        ) if updated_input.as_ref().is_none_or(|updated| {
+            display(&pending.request).is_ok_and(|original| *updated == original)
+        }) =>
+        {
+            Some(json!({"decision":"allow"}))
+        }
+        (
+            ReverseRequest::UserInput {
+                questions: Some(form),
+                ..
+            },
+            Some(Decision::Allow {
+                scope: Scope::Once,
+                updated_input: None,
+                answers: Some(answers),
+            }),
+        ) => question_response(form, &answers),
+        _ => None,
     };
     // These actual requested/resolved writes remain owned even after timeout or
     // waiter Drop. Decision alone is not known cleanup or native permission.
     handle.cancel();
     handle.drained().await;
-    if !live(&state, &pending) || *cancel.borrow() || !once {
+    let Some(response) = response.filter(|_| live(&state, &pending) && !*cancel.borrow()) else {
         return deny();
-    }
+    };
     Ok(BoundReverseReply::approved_once(NativeApprovalReceipt {
         pending,
         _question_id: question_id,
+        response,
     }))
 }
 impl NativeInteractions for Adapter {
