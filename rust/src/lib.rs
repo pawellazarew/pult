@@ -83,6 +83,7 @@ mod session_runtime_api;
 mod session_tree;
 mod session_usage;
 mod session_wait;
+mod session_worktree;
 mod snapshot;
 mod start_status;
 mod stream;

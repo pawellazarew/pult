@@ -83,6 +83,9 @@ pub(crate) fn read(home: &Path, id: &str) -> Result<Value, ApiError> {
     ) {
         reply["error"] = json!({"code": code, "message": message});
     }
+    if let Some(plan) = value.get("worktreePlan").filter(|plan| plan.is_object()) {
+        reply["worktreePlan"] = plan.clone();
+    }
     for key in ["shape", "promptHash"] {
         if let Some(hash) = value[key]
             .as_str()
@@ -145,18 +148,23 @@ pub(crate) fn reserved_for_another(
         return Ok(false);
     }
     match read(home, &id) {
-        Ok(receipt) => Ok(receipt["phase"] == "name-reserved" && receipt["name"] == name),
+        Ok(receipt) => Ok(matches!(
+            receipt["phase"].as_str(),
+            Some("name-reserved" | "worktree")
+        ) && receipt["name"] == name),
         Err(error) if error.code == "not_found" => Ok(false),
         Err(error) => Err(error),
     }
 }
 
 pub(crate) fn remove_reservation(home: &Path, id: &str) -> Result<(), ApiError> {
+    // Once Git can mutate a checkout, dropping a draft must leave its pinned
+    // intent available for reconciliation. No Git state is removed here.
     match read(home, id) {
         Ok(receipt)
             if matches!(
                 receipt["phase"].as_str(),
-                Some("accepted" | "name-reserved" | "worktree")
+                Some("accepted" | "name-reserved")
             ) =>
         {
             let dir = home.join("start");
@@ -179,7 +187,7 @@ pub(crate) fn shape(params: &Value) -> String {
         params["model"].clone(),
         params["effort"].clone(),
         json!(params["approval"].as_str().unwrap_or("ask")),
-        Value::Null, // worktree is not supported by this start path
+        params["worktree"].clone(),
         params["browser"].clone(),
         params["mode"].clone(),
     ];
@@ -250,7 +258,12 @@ pub(crate) async fn execute(state: Arc<State>, params: &Value) -> Result<Value, 
     let job = state.host_jobs.track();
     tokio::task::spawn_blocking(move || {
         let _job = job;
-        read(&state.home, &id)
+        let mut reply = read(&state.home, &id)?;
+        reply
+            .as_object_mut()
+            .expect("receipt object")
+            .remove("worktreePlan");
+        Ok(reply)
     })
     .await
     .map_err(|_| storage())?

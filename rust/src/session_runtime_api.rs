@@ -405,6 +405,55 @@ pub(crate) async fn prepare_start(
     reserve: bool,
     attachments: Option<Value>,
 ) -> Result<Box<RawValue>> {
+    if params.get("worktree").is_some() && !reserve {
+        let tracked = state.host_jobs.track();
+        return tokio::spawn(async move {
+            let _tracked = tracked;
+            let _lane = crate::session_worktree::lock().await;
+            let first = metadata(
+                state.clone(),
+                params.clone(),
+                client,
+                false,
+                attachments.clone(),
+                None,
+            )
+            .await?;
+            match first {
+                Metadata::Reply(reply) => Ok(reply),
+                Metadata::Worktree(request) => {
+                    available(&state)?;
+                    let prepared = crate::session_worktree::apply(&state.home, request).await?;
+                    match metadata(state, params, client, false, attachments, Some(prepared))
+                        .await?
+                    {
+                        Metadata::Reply(reply) => Ok(reply),
+                        Metadata::Worktree(_) => Err(storage()),
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|_| storage())?;
+    }
+    match metadata(state, params, client, reserve, attachments, None).await? {
+        Metadata::Reply(reply) => Ok(reply),
+        Metadata::Worktree(_) => Err(storage()),
+    }
+}
+
+enum Metadata {
+    Reply(Box<RawValue>),
+    Worktree(crate::session_worktree::Request),
+}
+async fn metadata(
+    state: Arc<State>,
+    params: Value,
+    client: ClientKind,
+    reserve: bool,
+    attachments: Option<Value>,
+    worktree: Option<crate::session_worktree::Prepared>,
+) -> Result<Metadata> {
     use crate::session_create::{Operation, Prepared, StartContext};
     let failed = state.clone();
     let job = state.host_jobs.track();
@@ -436,14 +485,20 @@ pub(crate) async fn prepare_start(
             &consent,
             &params,
             StartContext { client, last_journal_id: store.last_id(), claude_settings: claude_settings.as_ref() },
-            if reserve { Operation::Reserve } else { Operation::Create(attachments.as_ref()) },
+            if let Some(worktree) = worktree.as_ref() {
+                Operation::FinishWorktree(attachments.as_ref(), worktree)
+            } else if reserve {
+                Operation::Reserve
+            } else {
+                Operation::Create(attachments.as_ref())
+            },
         );
         let mut record = match record {
             Ok(Prepared::Registered(record)) => record,
             Ok(Prepared::Reserved(receipt)) => return raw(json!({
                 "requestId": receipt["requestId"], "name": receipt["name"], "phase": receipt["phase"]
-            })),
-
+            })).map(Metadata::Reply),
+            Ok(Prepared::Worktree(request)) => return Ok(Metadata::Worktree(request)),
             Err(e) => {
                 drop(store);
                 if e == crate::session_create::CreateError::Storage {
@@ -477,12 +532,20 @@ pub(crate) async fn prepare_start(
             record.set_string("phase", phase);
             record.set_bool("promptSent", phase == "running");
         }
+        if let Some(worktree) = worktree {
+            record.set_string("worktreeAction", worktree.action());
+            if worktree.base_ignored() {
+                record.set_bool("baseIgnored", true);
+            }
+        }
         record.set_number("pendingPermissions", 0.0);
         record.set_raw(
             "liveApproval",
             to_raw_value(&Value::Null).map_err(|_| storage())?,
         );
-        session_model::public_record(&record).map_err(|_| storage())
+        session_model::public_record(&record)
+            .map(Metadata::Reply)
+            .map_err(|_| storage())
     })
     .await;
     match result {
