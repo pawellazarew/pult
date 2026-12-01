@@ -175,6 +175,16 @@ try {
     assert.equal(final.data.text, 'parent final')
     assert.equal((await client.request('daemon.status')).nativeRuntime.hosts, 1)
   })
+  await check('Codex publishes owned background tasks until their exact completion', async () => {
+    await client.request('agent.prompt', { name: 'one', text: 'background-drain' })
+    const background = () => journal().filter(row => row.sessionId === 'one' && row.kind === 'background.changed')
+    await until(() => background().at(-1)?.data.count === 2, 'missing background tasks')
+    assert.deepEqual(background().at(-1).data.tasks.map(task => task.type).sort(), ['command', 'subagent'])
+    writeFileSync(join(native, 'finish-background'), '')
+    await until(async () => (await client.request('agent.list')).sessions.find(row => row.name === 'one').status === 'idle', 'background tasks did not finish')
+    assert.equal(background().at(-1).data.count, 0)
+    assert.ok(journal().some(row => row.sessionId === 'one' && row.parentId && row.data?.text === 'background child text'))
+  })
   await check('permission resolution is durable and rejects input rewriting', async () => {
     await client.request('agent.prompt', { name: 'ask', text: 'permit' })
     let card

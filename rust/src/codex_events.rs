@@ -303,6 +303,13 @@ impl Subagents {
         self.0.contains_key(thread)
     }
 
+    pub(crate) fn pending_nodes(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .values()
+            .filter(|child| child.terminal.is_none())
+            .map(|child| child.node.as_str())
+    }
+
     pub(crate) fn pending(&self) -> bool {
         self.0.values().any(|child| child.terminal.is_none())
     }
