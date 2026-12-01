@@ -104,6 +104,17 @@ impl CodexOwner {
         self.trust
             .transaction_scope(record, &initial)
             .map_err(|_| ThreadStoreError::Rejected)?;
+        if request.fork_source().is_some_and(|source| {
+            record.scalar("providerSessionId").as_deref() != Some(source)
+                || registry.records().iter().any(|other| {
+                    other.name() != request.session().name
+                        && other.scalar("provider").as_deref() == Some("codex")
+                        && other.scalar("providerSessionId").as_deref()
+                            == Some(request.native_thread_id())
+                })
+        }) {
+            return Err(ThreadStoreError::Rejected);
+        }
         if self.trust.live(request.ticket()).as_ref() != Ok(&initial) {
             return Err(ThreadStoreError::Rejected);
         }

@@ -15,6 +15,11 @@ chmodSync(temp, 0o700)
 const home = join(temp, 'home'), account = join(temp, 'account'), native = join(account, 'native'), project = join(temp, 'project')
 for (const path of [home, account, native, project]) { mkdirSync(path); chmodSync(path, 0o700) }
 writeFileSync(join(home, '.rust-core-scratch'), 'pult-rust-scratch-v1\n', { mode: 0o600 })
+writeFileSync(join(home, 'sessions.json'), JSON.stringify({ version: 2, sessions: [{
+  name: 'copy-writer', provider: 'codex', mode: 'turn', approval: 'read-only',
+  cwd: realpathSync(project), createdAt: new Date().toISOString(),
+  providerSessionId: 'busy-writer', lastStatus: 'cold',
+}] }), { mode: 0o600 })
 writeFileSync(join(home, 'config.json'), JSON.stringify({ network: { codex: { mode: 'off' }, guard: { mode: 'allow', countries: ['FI'] } } }), { mode: 0o600 })
 const installed = join(temp, 'installed-cli')
 mkdirSync(installed); chmodSync(installed, 0o700)
@@ -102,7 +107,7 @@ try {
       assert.equal(created.name, name); assert.equal(created.status, 'cold')
     }
     const list = await client.request('agent.list')
-    assert.equal(list.sessions.length, 3); assert.ok(list.sessions.every(row => row.pendingPermissions === 0 && row.liveApproval === null))
+    assert.equal(list.sessions.length, 4); assert.ok(list.sessions.every(row => row.pendingPermissions === 0 && row.liveApproval === null))
     assert.equal(journal().length, 0); assert.equal(existsSync(join(native, 'messages.jsonl')), false)
   })
   await check('unsupported send forms leave no receipt or host', async () => {
@@ -110,6 +115,14 @@ try {
     assert.equal(journal().length, 0); assert.equal(existsSync(join(native, 'messages.jsonl')), false)
   })
   await check('ordinary Codex turn uses the real daemon journal and durable thread metadata', async () => {
+    const copied = await client.request('agent.prompt', { name: 'copy-writer', text: 'continue in copy' })
+    assert.match(copied.turnId, /^pult-/)
+    await until(async () => (await client.request('agent.list')).sessions.find(row => row.name === 'copy-writer').status === 'idle', 'copied turn did not finish')
+    const copy = journal().find(row => row.sessionId === 'copy-writer' && row.data?.reason === 'active_writer_fork')
+    assert.match(copy.data.providerSessionId, /^native-fork-/)
+    const copyWire = readCompleteJsonl(join(native, 'messages.jsonl'))
+    assert.equal(copyWire.filter(frame => frame.method === 'thread/fork').length, 1)
+    assert.equal(copyWire.find(frame => frame.method === 'turn/start').params.threadId, copy.data.providerSessionId)
     const accepted = await client.request('agent.prompt', { name: 'one', text: 'hello one' })
     assert.match(accepted.turnId, /^pult-/)
     await until(async () => (await client.request('agent.list')).sessions.find(row => row.name === 'one').status === 'idle', 'turn did not finish')

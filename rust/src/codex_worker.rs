@@ -122,6 +122,7 @@ pub struct ThreadPrepared {
     session: SessionKey,
     ticket: Ticket,
     native_thread_id: String,
+    fork_source: Option<String>,
     cwd: PathBuf,
     model: String,
     sandbox: PreparedSandbox,
@@ -136,6 +137,9 @@ impl ThreadPrepared {
     }
     pub fn native_thread_id(&self) -> &str {
         &self.native_thread_id
+    }
+    pub(crate) fn fork_source(&self) -> Option<&str> {
+        self.fork_source.as_deref()
     }
     pub fn cwd(&self) -> &std::path::Path {
         &self.cwd
@@ -1458,6 +1462,7 @@ async fn persist_thread(
     thread: &str,
     actual: &Value,
     model: &str,
+    fork_source: Option<&str>,
 ) -> Result<(), WorkerError> {
     if *job.cancel.borrow() || shared.storage_failed.load(Ordering::Acquire) {
         return Err(unavailable());
@@ -1467,6 +1472,7 @@ async fn persist_thread(
         session: spec.key.clone(),
         ticket: job.ticket.clone(),
         native_thread_id: thread.to_owned(),
+        fork_source: fork_source.map(str::to_owned),
         cwd: spec.cwd.clone(),
         model: model.to_owned(),
         sandbox: PreparedSandbox {
@@ -1606,6 +1612,7 @@ async fn prepare(
             session.model.clone(),
         )
     };
+    let mut fork_source = None;
     let (thread, actual, model) = if existing.1 {
         (
             existing.0.ok_or_else(unavailable)?,
@@ -1643,9 +1650,20 @@ async fn prepare(
         let mut reply = client
             .request(method, params.clone(), shared.timeouts.control)
             .await;
-        // A definite no-rollout error is before any turn dispatch. Only this
-        // measured resume failure permits a new thread; uncertain IO never does.
-        if shared.bridge.is_none()
+        // Only qualified resume refusals may switch thread identity. A lost
+        // reply may already have changed server state and never triggers a copy.
+        if let Some(source) = resume.as_ref()
+            && matches!(&reply, Err(RpcError::Remote(error))
+                if error.code == -32600 && error.message == format!("thread {source} already has an active writer"))
+        {
+            if *job.cancel.borrow() || shared.storage_failed.load(Ordering::Acquire) {
+                return Err(unavailable());
+            }
+            reply = client
+                .request("thread/fork", params, shared.timeouts.control)
+                .await;
+            fork_source = Some(source.clone());
+        } else if shared.bridge.is_none()
             && resume.is_some()
             && matches!(&reply,Err(RpcError::Remote(error)) if error.message.to_lowercase().contains("no rollout found for thread id"))
         {
@@ -1692,7 +1710,13 @@ async fn prepare(
             .filter(|v| id(v))
             .ok_or_else(|| error("start_unknown", "Codex thread reply is malformed"))?
             .to_owned();
-        if resume.as_ref().is_some_and(|id| id != &thread) {
+        if fork_source.as_ref().is_some_and(|source| source == &thread) {
+            return Err(error(
+                "start_unknown",
+                "Codex did not return a different thread for the copy",
+            ));
+        }
+        if fork_source.is_none() && resume.as_ref().is_some_and(|id| id != &thread) {
             return Err(error("start_unknown", "Codex resumed a different thread"));
         }
         if reply["cwd"]
@@ -1727,7 +1751,7 @@ async fn prepare(
                 "Codex thread model reply is malformed",
             ));
         }
-        {
+        if fork_source.is_none() {
             let mut state = shared.state.lock().expect("Codex host state");
             let session = state.sessions.get_mut(&spec.key).ok_or_else(unavailable)?;
             session.thread = Some(thread.clone());
@@ -1750,8 +1774,21 @@ async fn prepare(
         &thread,
         &actual,
         model.as_deref().ok_or_else(unavailable)?,
+        fork_source.as_deref(),
     )
     .await?;
+    if fork_source.is_some() {
+        {
+            let mut state = shared.state.lock().expect("Codex host state");
+            let session = state.sessions.get_mut(&spec.key).ok_or_else(unavailable)?;
+            session.thread = Some(thread.clone());
+            session.attached = true;
+            session.confirmed = false;
+            session.sandbox = Some(actual.clone());
+            session.model = model.clone();
+        }
+        session_started(&shared, &spec, &job, &snapshot, Some("active_writer_fork")).await?;
+    }
     if shared.bridge.is_some() {
         let registration = job
             .memory_registration
@@ -2143,6 +2180,7 @@ async fn session_started(
     spec: &SessionSpec,
     job: &Job,
     snapshot: &TurnSnapshot,
+    reason: Option<&str>,
 ) -> Result<(), WorkerError> {
     let needed = {
         let state = shared.state.lock().expect("Codex host state");
@@ -2155,7 +2193,10 @@ async fn session_started(
         let info = job.info.lock().expect("Codex job");
         (info.thread.clone(), info.model.clone(), info.effective)
     };
-    let data = json!({"providerSessionId":thread,"model":model,"cwd":snapshot.cwd,"sandbox":policy(effective,spec.broker).0});
+    let mut data = json!({"providerSessionId":thread,"model":model,"cwd":snapshot.cwd,"sandbox":policy(effective,spec.broker).0});
+    if let Some(reason) = reason {
+        data["reason"] = json!(reason);
+    }
     let mut redact = redactor(shared)?;
     let safe = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| redact.redact(&data)))
         .map_err(|_| error("redaction_failed", "Codex metadata redaction failed"))?
@@ -2365,7 +2406,7 @@ async fn events(
             Event::Notification { method, params } => {
                 if method == "turn/started"
                     && outcome.is_some()
-                    && let Err(error) = session_started(&shared, &spec, &job, &snapshot).await
+                    && let Err(error) = session_started(&shared, &spec, &job, &snapshot, None).await
                 {
                     publish_outcome(&mut outcome, failure(&error.code, &error.message));
                     cancel_job(&job);

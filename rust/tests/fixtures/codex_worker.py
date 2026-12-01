@@ -87,14 +87,27 @@ for line in sys.stdin:
         send({'id': frame['id'], 'result': {'userAgent': 'fixture'}})
     elif method == 'initialized':
         continue
-    elif method in ('thread/start', 'thread/resume'):
+    elif method in ('thread/start', 'thread/resume', 'thread/fork'):
         if thread_timeout:
             continue
         if method == 'thread/resume' and params['threadId'] == 'missing-resume':
             send({'id': frame['id'], 'error': {'code': -32600, 'message': 'no rollout found for thread id missing-resume'}})
             continue
+        if method == 'thread/resume' and params['threadId'].startswith('busy-writer'):
+            source = params['threadId']
+            send({'id': frame['id'], 'error': {'code': -32600, 'message': f'thread {source} already has an active writer'}})
+            continue
+        if method == 'thread/fork' and params['threadId'] == 'busy-writer-reject':
+            send({'id': frame['id'], 'error': {'code': -32600, 'message': 'cannot copy this thread'}})
+            continue
+        if method == 'thread/fork' and params['threadId'] == 'busy-writer-hold':
+            (home / 'fork-pending').write_text('pending')
+            while not (home / 'fork-continue').exists():
+                threading.Event().wait(0.01)
         sequence += 1
         thread = params.get('threadId', 'native-thread-' + str(sequence))
+        if method == 'thread/fork' and thread != 'busy-writer-same':
+            thread = 'native-fork-' + str(sequence)
         kind = {'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess'}[params['sandbox']]
         if wide:
             kind = 'dangerFullAccess'
