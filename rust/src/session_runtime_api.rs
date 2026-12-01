@@ -13,7 +13,8 @@ use std::sync::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-pub(crate) const METHODS: [&str; 17] = [
+pub(crate) const METHODS: [&str; 18] = [
+    "agent.commands",
     "agent.configure",
     "agent.preflight",
     "agent.export",
@@ -40,6 +41,7 @@ pub(crate) struct Gate {
     pub(crate) queue: Arc<crate::session_queue::Queue>,
     pub(crate) drafts: Arc<crate::drafts::Gate>,
     pub(crate) folder_access: Mutex<()>,
+    pub(crate) catalog: crate::session_catalog::Catalog,
     advanced: Mutex<Vec<(String, Weak<tokio::sync::watch::Sender<bool>>)>>,
 }
 const MAX_COMMANDS: usize = 128;
@@ -51,6 +53,7 @@ impl Default for Gate {
             queue: Arc::default(),
             drafts: Arc::default(),
             folder_access: Mutex::new(()),
+            catalog: Default::default(),
             advanced: Mutex::new(Vec::new()),
         }
     }
@@ -813,6 +816,7 @@ async fn execute_owned(
 ) -> Result<Box<RawValue>> {
     method_available(&state, method)?;
     match method {
+        "agent.commands" => crate::session_catalog::execute(state, params).await,
         "agent.configure" => crate::session_configuration::execute(state, params, client).await,
         "agent.preflight" => crate::session_folder::execute(state, params).await,
         "agent.export" => crate::session_export::execute(state, params).await,

@@ -95,12 +95,33 @@
     {
       "name": "agent.commands",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.commands.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Owner command suggestions from local provider listing probes. Cache refresh follows TTL and explicit force; warm runtime invalidation is separate.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "provider": { "type": "string", "enum": ["claude", "codex", "zcode"] },
+          "scope": { "type": "string", "enum": ["general", "project"] },
+          "cwd": { "type": "string" },
+          "force": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "provider": { "type": "string" },
+          "cwd": { "type": "string" },
+          "commands": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+          "at": { "type": "integer" },
+          "error": { "type": "string" }
+        },
+        "required": ["provider", "cwd", "commands", "at"],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.configure",

@@ -126,6 +126,16 @@ for line in sys.stdin:
         assert server['args'][0] == '--home' and server['args'][-1] == '--codex-bridge'
         assert list(server['env']) == ['PULT_CODEX_MEMORY_KEY']
         send({'id':frame['id'],'result':{'data':[{'name':'pult_memory','runtimeStatus':'connected','serverInfo':{'name':'pult-memory'},'toolsError':None,'tools':{name:{} for name in ('memory_catalog','memory_list','memory_search','memory_get','memory_propose')}}],'nextCursor':None}})
+    elif method == 'skills/list':
+        target = params['cwds'][0]
+        send({'id': frame['id'], 'result': {'data': [
+            {'cwd': target, 'skills': [
+                {'name':'fixture-skill','enabled':True,'description':'(fixture) Local skill (project)','pluginId':'fixture'},
+                {'name':'unlisted','enabled':False},
+                {'name':'fixture-skill','enabled':True,'description':'Duplicate'},
+            ]},
+            {'cwd': '/different-project', 'skills': [{'name':'wrong-project','enabled':True}]},
+        ]}})
     elif method == 'config/read':
         send({'id': frame['id'], 'result': {'config': {'sandbox_workspace_write': {'network_access': True, 'writable_roots': [str(home / 'owner-root')], 'exclude_slash_tmp': True}}}})
     elif method == 'turn/start':

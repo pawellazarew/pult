@@ -115,6 +115,20 @@ try {
     await assert.rejects(client.request('agent.prompt', { name: 'one', text: 'hello', queue: true, steer: true }), e => e.code === 'invalid_params')
     assert.equal(journal().length, 0); assert.equal(existsSync(join(native, 'messages.jsonl')), false)
   })
+  await check('Rust slash suggestions from exact command listing stay metadata-only', async () => {
+    const params = { provider: 'codex', cwd: project }
+    const result = await client.request('agent.commands', params)
+    assert.equal(result.error, undefined)
+    assert.deepEqual(result.commands, [{ name: 'fixture-skill', description: 'Local skill', source: 'plugin', provider: 'codex', insert: '$fixture-skill ' }])
+    const nativeCalls = () => readCompleteJsonl(join(native, 'messages.jsonl'))
+    assert.equal(nativeCalls().filter(frame => frame.method === 'skills/list').length, 1)
+    assert.deepEqual(await client.request('agent.commands', params), result)
+    assert.equal(nativeCalls().filter(frame => frame.method === 'skills/list').length, 1)
+    assert.equal((await client.request('agent.commands', { ...params, force: true })).error, undefined)
+    assert.equal(nativeCalls().filter(frame => frame.method === 'skills/list').length, 2)
+    assert.ok(nativeCalls().every(frame => frame.method !== 'turn/start'))
+    assert.equal(journal().length, 0)
+  })
   await check('ordinary Codex turn uses the real daemon journal and durable thread metadata', async () => {
     const copied = await client.request('agent.prompt', { name: 'copy-writer', text: 'continue in copy' })
     assert.match(copied.turnId, /^pult-/)
