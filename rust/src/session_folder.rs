@@ -152,7 +152,7 @@ fn copy_date(view: &mut Value, row: &Value, key: &str) {
     }
 }
 
-fn settings(home: &Path, test: bool) -> Result<Settings> {
+pub(crate) fn settings(home: &Path, test: bool) -> Result<Settings> {
     if test {
         return Ok(Settings::test_fixture(home));
     }

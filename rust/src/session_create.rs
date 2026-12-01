@@ -33,6 +33,7 @@ pub enum CreateError {
     StartChanged,
     FolderChanged,
     LinkFullRefused,
+    AccessChanged,
     NotFound,
     Storage,
     Forbidden,
@@ -49,6 +50,7 @@ impl CreateError {
             Self::StartChanged => "start_changed",
             Self::FolderChanged => "folder_changed",
             Self::LinkFullRefused => "link_full_refused",
+            Self::AccessChanged => "access_changed",
             Self::NotFound => "not_found",
             Self::Storage => "storage_unavailable",
             Self::Forbidden => "forbidden",
@@ -162,8 +164,11 @@ pub fn create(
         registry,
         consent,
         params,
-        client,
-        last_journal_id,
+        StartContext {
+            client,
+            last_journal_id,
+            claude_settings: None,
+        },
         Operation::Create(None),
     )? {
         Prepared::Registered(record) => Ok(record),
@@ -181,15 +186,25 @@ pub(crate) enum Prepared {
     Reserved(Value),
 }
 
+pub(crate) struct StartContext<'a> {
+    pub client: ClientKind,
+    pub last_journal_id: u64,
+    pub claude_settings: Option<&'a crate::claude_settings::Settings>,
+}
+
 pub(crate) fn prepare(
     home: &Path,
     registry: &Arc<Mutex<Registry>>,
     consent: &Arc<Mutex<ConsentStore>>,
     params: &Value,
-    client: ClientKind,
-    last_journal_id: u64,
+    context: StartContext<'_>,
     operation: Operation<'_>,
 ) -> Result<Prepared, CreateError> {
+    let StartContext {
+        client,
+        last_journal_id,
+        claude_settings,
+    } = context;
     let (reserve, attachments) = match operation {
         Operation::Reserve => (true, None),
         Operation::Create(attachments) => (false, attachments),
@@ -246,6 +261,8 @@ pub(crate) fn prepare(
         Some("read-only") => Approval::ReadOnly,
         Some("workspace") => Approval::Workspace,
         Some("full") => Approval::Full,
+        Some("inherit") if provider != Provider::Claude => return Err(CreateError::Invalid),
+        Some("inherit") if claude_settings.is_some() => Approval::Inherit,
         Some("inherit") => return Err(CreateError::Unsupported),
         _ => return Err(CreateError::Invalid),
     };
@@ -364,13 +381,37 @@ pub(crate) fn prepare(
         Ok(folder)
     };
     let project = project_path.map(inspect).transpose()?;
+    let inherited_mode = |folder: Option<&Folder>| -> Result<Option<String>, CreateError> {
+        if approval != Approval::Inherit {
+            return Ok(None);
+        }
+        let cwd = &folder.ok_or(CreateError::Unsupported)?.cwd;
+        claude_settings
+            .ok_or(CreateError::Unsupported)?
+            .effective_mode(cwd, None)
+            .map(Some)
+            .map_err(|_| CreateError::Unavailable)
+    };
+    let inherited = inherited_mode(project.as_ref())?;
+    if approval == Approval::Inherit
+        && origin == Some("link")
+        && approval_origin != Some("explicit")
+    {
+        return Err(if inherited.as_deref() == Some("bypassPermissions") {
+            CreateError::LinkFullRefused
+        } else {
+            // An unconfirmed link cannot authorize the wider mode if the
+            // provider's settings change during its first-turn preparation.
+            CreateError::Unsupported
+        });
+    }
     let mut consent = consent.lock().map_err(|_| CreateError::Storage)?;
     let facts = consent.read().map_err(|_| CreateError::Storage)?.facts();
     let grant = host_policy::validate_full_selection(
         &AccessFacts {
             provider,
             desired: approval,
-            effective_inherit_mode: None,
+            effective_inherit_mode: inherited.clone(),
             inherit_seen: None,
             session_grant: None,
             consent: facts,
@@ -488,6 +529,13 @@ pub(crate) fn prepare(
         && inspect(path)? != *previous
     {
         return Err(CreateError::FolderChanged);
+    }
+    if inherited
+        .as_deref()
+        .is_some_and(|mode| mode != "bypassPermissions")
+        && inherited_mode(project.as_ref())?.as_deref() == Some("bypassPermissions")
+    {
+        return Err(CreateError::AccessChanged);
     }
     check_attachments(&home, &name, attachments)?;
     if let (Some(id), Some(shape)) = (request_id, shape.as_deref()) {

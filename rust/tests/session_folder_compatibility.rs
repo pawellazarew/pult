@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 #[tokio::test]
-async fn folder_preflight_matches_node_and_guards_registration_without_native_dispatch() {
+async fn folder_preflight_preserves_identity_and_qualifies_claude_inherited_start() {
     let script =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/session-folder-interop.mjs");
     let output = tokio::time::timeout(
