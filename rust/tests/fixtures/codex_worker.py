@@ -146,12 +146,14 @@ for line in sys.stdin:
         behavior = 'retry-failure' if text == 'Which color?\nFail' else text.split(' ', 1)[0]
         if behavior == 'reuse-native-id':
             turn = last_turns[thread]
-        if behavior == 'late' and thread in last_turns:
+        if behavior in ('late', 'background-next') and thread in last_turns:
             old = last_turns[thread]
             notification('turn/started', thread, old, turn={'id': old, 'status': 'inProgress'})
             notification('item/completed', thread, old, item={'type': 'agentMessage', 'id': 'old-' + old, 'text': 'STALE_SECRET'})
             notification('turn/completed', thread, old, turn={'id': old, 'status': 'completed'})
             notification('brand/new/unknown', thread, turn, text='UNKNOWN_SECRET')
+            if behavior == 'background-next':
+                send({'id': 'stale-background-request-' + old, 'method': 'item/commandExecution/requestApproval', 'params': {'threadId': thread, 'turnId': old, 'itemId': 'stale-background-item', 'command': 'true'}})
         with state:
             active[thread] = {'turn': turn, 'text': text, 'mode': behavior}
         if behavior == 'lost-ack':
@@ -169,7 +171,7 @@ for line in sys.stdin:
             send({'id': ident, 'method': 'item/commandExecution/requestApproval', 'params': {'threadId': thread, 'turnId': turn, 'itemId': 'tool-' + turn, 'command': 'true'}})
             (home / 'early-permit').write_text('sent')
             continue
-        if behavior != 'cancel-start':
+        if behavior not in ('cancel-start', 'background-before-ack'):
             send({'id': frame['id'], 'result': {'turn': {'id': turn + '-conflict' if behavior == 'conflict' else turn, 'status': 'inProgress'}}})
         if behavior == 'storm':
             for retry in range(1, 4):
@@ -240,7 +242,7 @@ for line in sys.stdin:
                 if behavior != 'subagent-open-wait':
                     notification('item/completed', thread, turn, item={**wait_item, 'status': 'completed'})
             finish(thread, text='parent final')
-        elif behavior == 'background-drain':
+        elif behavior in ('background-drain', 'background-next', 'background-before-ack'):
             child = 'late-child-' + turn
             child_turn = 'late-turn-' + turn
             node = {'type': 'subAgentActivity', 'id': 'spawn-' + turn,
@@ -251,9 +253,12 @@ for line in sys.stdin:
             notification('turn/started', child, child_turn, turn={'id': child_turn, 'status': 'inProgress'})
             notification('item/started', thread, turn, item=command)
             finish(thread, text='parent final')
-            def drain_background(parent, outer_turn, child, native, node, command):
+            if behavior == 'background-before-ack':
+                send({'id': frame['id'], 'result': {'turn': {'id': turn, 'status': 'inProgress'}}})
+            release = 'finish-second-background' if behavior == 'background-next' else 'finish-background'
+            def drain_background(parent, outer_turn, child, native, node, command, release):
                 wait = threading.Event()
-                while not (home / 'finish-background').exists():
+                while not (home / release).exists():
                     wait.wait(0.01)
                 notification('item/completed', child, native,
                     item={'type': 'agentMessage', 'id': 'late-answer-' + outer_turn, 'text': 'background child text'})
@@ -262,7 +267,7 @@ for line in sys.stdin:
                     item={**node, 'id': 'end-' + outer_turn, 'kind': 'completed'})
                 notification('item/completed', parent, outer_turn,
                     item={**command, 'status': 'completed', 'exitCode': 0})
-            threading.Thread(target=drain_background, args=(thread, turn, child, child_turn, node, command), daemon=True).start()
+            threading.Thread(target=drain_background, args=(thread, turn, child, child_turn, node, command, release), daemon=True).start()
         elif behavior == 'background':
             notification('item/started', thread, turn, item={'type': 'commandExecution', 'id': 'background-' + turn, 'command': 'background', 'cwd': str(home)})
             finish(thread, text='unsupported background')

@@ -813,6 +813,19 @@ async fn execute(
         return Err(RuntimeError::Closed);
     }
     let pool_key = PoolKey::new(&check, env);
+    {
+        let state = inner.shared.state.lock().expect("Codex runtime");
+        // A different route cannot attach to or fork a writer whose native
+        // background is still running. Wait for the old host's owned tail.
+        if state.pool.iter().any(|entry| {
+            entry.host.has_detached(&key)
+                && (entry.key != pool_key
+                    || (!persistent && memory_slot.is_some())
+                    || entry.host.status() != codex_worker::HostStatus::Ready)
+        }) {
+            return Err(RuntimeError::Busy);
+        }
+    }
     let (host, dedicated_guard) = if !persistent && memory_slot.is_some() {
         let slot = memory_slot.take().expect("dedicated slot");
         let building = inner.clone();

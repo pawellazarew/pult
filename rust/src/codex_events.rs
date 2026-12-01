@@ -161,6 +161,7 @@ pub struct Normalizer {
     limits: Limits,
     redactor: Box<dyn Redactor>,
     settled: bool,
+    background: bool,
     completed: HashSet<String>,
     child_messages: HashSet<(String, String)>,
     tools: HashSet<String>,
@@ -315,6 +316,19 @@ impl Subagents {
     pub(crate) fn pending(&self) -> bool {
         self.0.values().any(|child| child.terminal.is_none())
     }
+
+    pub(crate) fn owns_pending_chain(&self, root: &str) -> bool {
+        self.0
+            .values()
+            .filter(|child| child.terminal.is_none())
+            .all(|child| {
+                child.owner == root
+                    || self
+                        .0
+                        .get(&child.owner)
+                        .is_some_and(|parent| parent.terminal.is_none())
+            })
+    }
 }
 
 impl Normalizer {
@@ -353,6 +367,7 @@ impl Normalizer {
             limits,
             redactor,
             settled: false,
+            background: false,
             completed: HashSet::new(),
             child_messages: HashSet::new(),
             tools: HashSet::new(),
@@ -433,6 +448,65 @@ impl Normalizer {
             Err(error) => self.fault(error),
         }
     }
+    pub(crate) fn finish_foreground(
+        &mut self,
+        callback: &TrustedCallback,
+        params: &Value,
+        now_ms: u64,
+    ) -> Batch {
+        if self.settled || params["turn"]["status"] != "completed" {
+            return Batch {
+                ignored: true,
+                ..Batch::default()
+            };
+        }
+        self.background = true;
+        let batch = self.push(callback, "turn/completed", params, now_ms);
+        if batch.terminal.is_none() {
+            self.background = false;
+        }
+        batch
+    }
+
+    pub(crate) fn background_completion(
+        &mut self,
+        callback: &TrustedCallback,
+        method: &str,
+        params: &Value,
+        now_ms: u64,
+    ) -> Batch {
+        // Router already verifies known background item identities. Repeat the
+        // turn boundary here so late root text never becomes a new answer.
+        if !self.background
+            || !self.settled
+            || callback.generation != self.binding.generation
+            || callback.ticket != self.binding.ticket
+            || params["threadId"].as_str() != Some(&self.binding.thread_id)
+            || params["turnId"].as_str() != Some(&self.binding.provider_turn_id)
+            || method != "item/completed"
+            || !matches!(
+                params["item"]["type"].as_str(),
+                Some("commandExecution" | "subAgentActivity")
+            )
+        {
+            return Batch {
+                ignored: true,
+                ..Batch::default()
+            };
+        }
+        if now_ms < self.binding.started_ms
+            || now_ms > JS_MAX
+            || !fits(params, self.limits.input_bytes)
+        {
+            return self.fault(Error::Invalid);
+        }
+        let mut batch = Batch::default();
+        match self.item(params, true, &mut batch) {
+            Ok(()) => batch,
+            Err(error) => self.fault(error),
+        }
+    }
+
     pub(crate) fn child_event(
         &mut self,
         callback: &TrustedCallback,
@@ -444,7 +518,7 @@ impl Normalizer {
             ignored: true,
             ..Batch::default()
         };
-        if self.settled
+        if (self.settled && !self.background)
             || callback.generation != self.binding.generation
             || callback.ticket != self.binding.ticket
             || !params["threadId"]
@@ -580,6 +654,7 @@ impl Normalizer {
     }
     fn fault(&mut self, error: Error) -> Batch {
         self.settled = true;
+        self.background = false;
         self.completed.clear();
         self.child_messages.clear();
         self.tools.clear();
@@ -630,9 +705,11 @@ impl Normalizer {
             text: (!self.text.is_empty()).then(|| self.text.clone()),
         });
         self.settled = true;
-        self.tools.clear();
-        self.completed.clear();
-        self.child_messages.clear();
+        if !self.background {
+            self.tools.clear();
+            self.completed.clear();
+            self.child_messages.clear();
+        }
         self.text.clear();
         self.capacity_error = None;
         Ok(())

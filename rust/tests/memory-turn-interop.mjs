@@ -141,25 +141,54 @@ try {
     assert.ok(alive(dispatch.pid)); assert.equal(dispatch.pid, neighborPid)
     assert.ok(alive(neighborPid))
   })
-  await check('Codex child output never borrows the parent memory lease', async () => {
+  await check('Codex background stays isolated while the next foreground turn reads memory', async () => {
     for (const delegate of ['foreground', 'background']) {
-      const before = jsonl(join(home, 'events', 'journal.jsonl')).length
+      const before = journal().length
+      const events = () => journal().slice(before).filter(row => row.sessionId === 'writer')
+      const background = () => events().filter(row => row.kind === 'background.changed').map(row => row.data.count)
       const run = 'isolated-child-' + delegate
-      await prompt('writer', { run, delegate })
+      const accepted = await prompt('writer', { run, delegate })
+      if (delegate === 'background') {
+        const release = join(native, 'release-memory-background')
+        let held
+        try {
+          await until(async () => {
+            held = evidence().find(row => row.kind === 'background-held' && row.run === run)
+            if (!held || background().at(-1) !== 1) return false
+            const writer = await session('writer')
+            return writer.status === 'idle' && writer.liveApproval === null
+          }, 'old foreground did not finish while its child was held')
+          assert.ok(events().some(row => row.kind === 'tool.called' && row.data.toolUseId === held.call))
+          assert.ok(events().some(row => row.kind === 'status.changed' && row.data.status === 'idle' && row.data.turnId === accepted.turnId))
+          assert.ok(!events().some(row => row.kind === 'agent.finished'))
+          const next = 'isolated-child-overlap-next'
+          const second = await prompt('writer', { run: next, id: note.id,
+            oldMemoryScope: { thread: held.thread, turn: held.turn, call: held.call } })
+          assert.notEqual(second.turnId, accepted.turnId)
+          const current = await result(next, 'writer')
+          assert.deepEqual({ thread: current.thread, pid: current.pid }, { thread: held.thread, pid: held.pid })
+          assert.notEqual(current.turn, held.turn)
+          const bridges = evidence().filter(row => row.kind === 'mcp-started' && row.pid === held.pid && row.thread === held.thread)
+          assert.equal(bridges.length, 1)
+          assert.ok(alive(bridges[0].mcpPid))
+          assert.equal(current.oldParentDenied, true)
+          assert.equal(current.get.details, note.details)
+          assert.deepEqual(background(), [1])
+          assert.ok(!events().some(row => row.kind === 'agent.finished'))
+        } finally { writeFileSync(release, '') }
+        await until(() => background().at(-1) === 0, 'old child did not clear the background after release')
+        assert.deepEqual(background(), [1, 0])
+      }
       const report = await result(run, 'writer')
       assert.equal(report.childDenied, true)
       assert.ok(report.list.memories.some(row => row.id === note.id))
-      const events = jsonl(join(home, 'events', 'journal.jsonl')).slice(before)
-        .filter(row => row.sessionId === 'writer')
-      const child = events.find(row => row.kind === 'agent.spawned')
+      const rows = events()
+      const child = rows.find(row => row.kind === 'agent.spawned')
       assert.ok(child?.data.toolUseId)
-      assert.ok(events.some(row => row.parentId === child.data.toolUseId &&
+      assert.ok(rows.some(row => row.parentId === child.data.toolUseId &&
         row.kind === 'message.done' && row.data.text === 'child result with separate memory scope'))
-      assert.ok(events.some(row => row.kind === 'agent.finished' && row.data.toolUseId === child.data.toolUseId))
-      assert.ok(!events.some(row => row.kind === 'tool.called' && row.data.toolUseId.startsWith('isolated-child-tool-')))
-      if (delegate === 'background') {
-        assert.deepEqual(events.filter(row => row.kind === 'background.changed').map(row => row.data.count), [1, 0])
-      }
+      assert.ok(rows.some(row => row.kind === 'agent.finished' && row.data.toolUseId === child.data.toolUseId))
+      assert.ok(!rows.some(row => row.kind === 'tool.called' && row.data.toolUseId.startsWith('isolated-child-tool-')))
     }
   })
   await check('denied proposal leaves record unchanged; allow commits exact server provenance', async () => {

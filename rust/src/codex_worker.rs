@@ -368,6 +368,7 @@ struct Shared {
     cleanup: Cleanup,
     storage_failed: AtomicBool,
     unsupported_background: AtomicBool,
+    background: tokio::sync::Mutex<HashMap<Ticket, Vec<BackgroundTask>>>,
     fingerprint: String,
 }
 pub struct CodexHost {
@@ -515,6 +516,8 @@ struct Job {
     checks: AtomicUsize,
     event_stop: watch::Sender<bool>,
     background_visible: AtomicBool,
+    prepared: watch::Sender<bool>,
+    detached: AtomicBool,
     closed: watch::Sender<Closed>,
     changed: Notify,
     persistence: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -561,6 +564,7 @@ struct Envelope {
 }
 enum Payload {
     Provider(Event, Option<String>),
+    ForegroundComplete(Event),
     Background(Vec<BackgroundTask>),
 }
 struct PendingTerminal {
@@ -568,7 +572,7 @@ struct PendingTerminal {
     native: String,
     job: Arc<Job>,
     sender: mpsc::Sender<Envelope>,
-    envelope: Envelope,
+    terminal: Option<Envelope>,
     deadline: Instant,
     tasks: Vec<BackgroundTask>,
 }
@@ -659,6 +663,7 @@ impl CodexHost {
             cleanup,
             storage_failed: AtomicBool::new(false),
             unsupported_background: AtomicBool::new(false),
+            background: Default::default(),
             fingerprint: config.fingerprint,
         });
         tokio::spawn(route(shared.clone(), connection));
@@ -751,17 +756,17 @@ impl CodexHost {
         cancelled: Option<watch::Receiver<bool>>,
     ) -> Task<Result<String, WorkerError>> {
         let shared = self.shared.clone();
-        let job = shared
-            .state
-            .lock()
-            .expect("Codex host state")
-            .jobs
-            .get(&ticket)
-            .cloned();
-        let Some(job) = job else {
+        let selection = {
+            let state = shared.state.lock().expect("Codex host state");
+            state
+                .jobs
+                .get(&ticket)
+                .filter(|job| !*job.approval_closed.borrow())
+                .map(|job| (job.clone(), CheckGuard::new(job)))
+        };
+        let Some((job, io)) = selection else {
             return Box::pin(async { Err(error("invalid_params", "no active Codex turn")) });
         };
-        let io = CheckGuard::new(&job);
         let (send, receive) = oneshot::channel();
         tokio::spawn(async move {
             let _io = io;
@@ -769,6 +774,15 @@ impl CodexHost {
             let _ = send.send(result);
         });
         Box::pin(async move { receive.await.unwrap_or_else(|_| Err(unavailable())) })
+    }
+    pub(crate) fn has_detached(&self, key: &SessionKey) -> bool {
+        self.shared
+            .state
+            .lock()
+            .expect("Codex host state")
+            .jobs
+            .values()
+            .any(|job| job.ticket.session() == key && job.detached.load(Ordering::Acquire))
     }
     /// The owned router performs cleanup even if this waiting future is dropped.
     pub fn shutdown(&self) -> Task<Result<(), WorkerError>> {
@@ -849,6 +863,9 @@ impl Worker for CodexWorker {
             .get(&ticket)
             .cloned();
         if let Some(job) = &job {
+            if job.detached.load(Ordering::Acquire) {
+                return Box::pin(async { Ok(()) });
+            }
             cancel_job(job);
             job.changed.notify_waiters();
         }
@@ -965,6 +982,8 @@ fn begin(
         checks: AtomicUsize::new(0),
         event_stop,
         background_visible: AtomicBool::new(false),
+        prepared: watch::channel(false).0,
+        detached: AtomicBool::new(false),
         closed,
         changed: Notify::new(),
         persistence: Mutex::new(None),
@@ -1124,6 +1143,19 @@ fn event_bytes(event: &Event) -> Option<usize> {
     serde_json::to_writer(&mut count, &value).ok()?;
     Some(count.bytes)
 }
+fn event_turn(event: &Event) -> Option<&str> {
+    match event {
+        Event::Notification { method, params }
+            if matches!(method.as_str(), "turn/started" | "turn/completed") =>
+        {
+            params["turn"]["id"].as_str()
+        }
+        Event::Notification { params, .. } | Event::ServerRequest { params, .. } => {
+            params["turnId"].as_str()
+        }
+    }
+}
+
 fn event_thread(event: &Event) -> Option<&str> {
     match event {
         Event::Notification { params, .. } | Event::ServerRequest { params, .. } => {
@@ -1250,22 +1282,26 @@ fn finish_route(
     // may immediately close the receiver after it observes that proof.
     job.info.lock().expect("Codex job").provider_terminal = true;
     job.execution.store(TERMINAL, Ordering::Release);
-    let exhausted = {
-        let mut state = shared.state.lock().expect("Codex host state");
-        if state.completed.len() >= shared.limits.completed_turns
-            || state.child_threads.len() >= shared.limits.completed_turns
-        {
-            true
-        } else {
-            state.completed.insert((thread, turn));
-            false
-        }
-    };
-    if exhausted {
+    if !remember_terminal(shared, thread, turn) {
         retire(shared, false);
     }
     shared.changed.notify_waiters();
     job.changed.notify_waiters();
+}
+
+fn remember_terminal(shared: &Shared, thread: String, turn: String) -> bool {
+    let mut state = shared.state.lock().expect("Codex host state");
+    let key = (thread, turn);
+    if state.completed.contains(&key) {
+        return true;
+    }
+    if state.completed.len() >= shared.limits.completed_turns
+        || state.child_threads.len() >= shared.limits.completed_turns
+    {
+        return false;
+    }
+    state.completed.insert(key);
+    true
 }
 
 fn poll_background(
@@ -1298,7 +1334,15 @@ fn poll_background(
     });
     for (ticket, expired) in finished {
         let hold = pending.remove(&ticket).expect("known root terminal");
-        if queue_event(shared, &hold.job, &hold.sender, Some(hold.envelope)) {
+        if let Some(terminal) = hold.terminal {
+            if queue_event(shared, &hold.job, &hold.sender, Some(terminal)) {
+                finish_route(shared, &hold.job, children, hold.thread, hold.native);
+            }
+        } else if expired {
+            // No later provider outcome can revise the foreground result. The
+            // process still owns this unconfirmed tail until actual retirement.
+            hold.job.execution.store(QUARANTINED, Ordering::Release);
+        } else {
             finish_route(shared, &hold.job, children, hold.thread, hold.native);
         }
         if expired {
@@ -1456,13 +1500,39 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
         let Some(thread) = event_thread(&event).filter(|s| id(s)).map(str::to_owned) else {
             continue;
         };
-        let route = {
-            let state = shared.state.lock().expect("Codex host state");
-            state
-                .routes
-                .get(&thread)
-                .map(|r| (r.ticket.clone(), r.job.clone(), r.sender.clone()))
-        };
+        let native_turn = event_turn(&event);
+        let detached_root = native_turn.and_then(|turn| {
+            pending
+                .values()
+                .find(|hold| hold.thread == thread && hold.native == turn)
+        });
+        if detached_root.is_none()
+            && native_turn.is_some_and(|turn| {
+                shared
+                    .state
+                    .lock()
+                    .expect("Codex host state")
+                    .completed
+                    .contains(&(thread.clone(), turn.into()))
+            })
+        {
+            continue;
+        }
+        let route = detached_root
+            .map(|hold| {
+                (
+                    hold.job.ticket.clone(),
+                    hold.job.clone(),
+                    hold.sender.clone(),
+                )
+            })
+            .or_else(|| {
+                let state = shared.state.lock().expect("Codex host state");
+                state
+                    .routes
+                    .get(&thread)
+                    .map(|r| (r.ticket.clone(), r.job.clone(), r.sender.clone()))
+            });
         let Some((ticket, job, sender)) = route else {
             if let Some(child) = children.get_mut(&thread)
                 && child.accepts_event(&event)
@@ -1473,14 +1543,17 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
                     child.ticket.clone(),
                     child.depth,
                 );
-                let parent = {
-                    let state = shared.state.lock().expect("Codex host state");
-                    state
-                        .routes
-                        .get(&root)
-                        .filter(|route| route.ticket == ticket)
-                        .map(|route| (route.job.clone(), route.sender.clone()))
-                };
+                let parent = pending
+                    .get(&ticket)
+                    .map(|hold| (hold.job.clone(), hold.sender.clone()))
+                    .or_else(|| {
+                        let state = shared.state.lock().expect("Codex host state");
+                        state
+                            .routes
+                            .get(&root)
+                            .filter(|route| route.ticket == ticket)
+                            .map(|route| (route.job.clone(), route.sender.clone()))
+                    });
                 if let Some((job, sender)) = parent
                     && !*job.cancel.borrow()
                 {
@@ -1537,6 +1610,9 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
             continue;
         }
         if pending.contains_key(&ticket) {
+            if *job.cancel.borrow() {
+                continue;
+            }
             let Event::Notification { method, params } = &event else {
                 continue;
             };
@@ -1572,6 +1648,7 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
         let mut unsupported = false;
         let mut rejected_activity = false;
         let mut background = None;
+        let mut split_foreground = false;
         let mut terminal_turn = None;
         match &event {
             Event::Notification { method, params } => {
@@ -1741,6 +1818,10 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
                             && !shared.timeouts.background.is_zero()
                         {
                             background = Some(info.background_tasks());
+                            split_foreground = params["turn"]["status"] == "completed"
+                                && info.effective != Approval::Full
+                                && info.subagents.owns_pending_chain(&thread)
+                                && (shared.memory.is_none() || shared.bridge.is_some());
                         } else {
                             unsupported = true;
                         }
@@ -1776,8 +1857,22 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
         }
         let envelope = reserve_event(&shared, event, None);
         if let (Some(tasks), Some(native)) = (background, terminal_turn.as_ref()) {
-            if let Some(envelope) = envelope {
+            if let Some(mut envelope) = envelope {
                 if queue_background(&shared, &job, &sender, &tasks) {
+                    let terminal = if split_foreground
+                        && remember_terminal(&shared, thread.clone(), native.clone())
+                    {
+                        let Payload::Provider(event, _) = envelope.payload else {
+                            unreachable!()
+                        };
+                        envelope.payload = Payload::ForegroundComplete(event);
+                        if !queue_event(&shared, &job, &sender, Some(envelope)) {
+                            continue;
+                        }
+                        None
+                    } else {
+                        Some(envelope)
+                    };
                     pending.insert(
                         ticket,
                         PendingTerminal {
@@ -1785,7 +1880,7 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
                             native: native.clone(),
                             job,
                             sender,
-                            envelope,
+                            terminal,
                             deadline: Instant::now() + shared.timeouts.background,
                             tasks,
                         },
@@ -2514,6 +2609,7 @@ async fn steer_owned(
         let info = checking_job.info.lock().expect("Codex job");
         if state.status != HostStatus::Ready
             || *cancelled
+            || *checking_job.approval_closed.borrow()
             || info.provider_terminal
             || !info.acknowledged
             || checking.storage_failed.load(Ordering::Acquire)
@@ -2734,8 +2830,82 @@ fn mapped_outcome(outcome: codex_events::TurnOutcome) -> WorkerCompletion {
     };
     WorkerCompletion::normalized(mapped, outcome)
 }
-fn background_event(session: &str, tasks: &[BackgroundTask]) -> Value {
-    json!({"sessionId":session,"provider":"codex","kind":"background.changed","data":{"count":tasks.len(),"tasks":tasks}})
+fn background_event(session: &str, count: usize, tasks: &[&BackgroundTask]) -> Value {
+    json!({"sessionId":session,"provider":"codex","kind":"background.changed","data":{"count":count,"tasks":tasks}})
+}
+
+async fn publish_background(
+    shared: &Shared,
+    job: &Job,
+    tasks: Vec<BackgroundTask>,
+) -> Result<(), WorkerError> {
+    let mut owned = shared.background.lock().await;
+    if tasks.is_empty() {
+        if owned.remove(&job.ticket).is_none() {
+            return Ok(());
+        }
+    } else {
+        owned.insert(job.ticket.clone(), tasks);
+    }
+    let mut visible: Vec<_> = owned
+        .iter()
+        .filter(|(ticket, _)| ticket.session() == job.ticket.session())
+        .flat_map(|(_, tasks)| tasks)
+        .collect();
+    visible.sort_unstable_by(|a, b| (&a.id, a.kind).cmp(&(&b.id, b.kind)));
+    let count = visible.len();
+    visible.truncate(MAX_TRACKED_ITEMS);
+    append(
+        shared,
+        background_event(&job.ticket.session().name, count, &visible),
+    )
+    .await
+}
+
+// The Driver may release its foreground handle only after the actual start
+// acknowledgment, revoked authorizations and in-flight host IO have drained.
+async fn release_foreground(shared: &Shared, job: &Job, thread: &str) -> bool {
+    let mut prepared = job.prepared.subscribe();
+    let mut cancel = job.cancel.subscribe();
+    while !*prepared.borrow_and_update() {
+        if *cancel.borrow_and_update() {
+            return false;
+        }
+        tokio::select! {
+            _ = prepared.changed() => {},
+            _ = cancel.changed() => return false,
+        }
+    }
+    wait_checks(job).await;
+    if let Some(memory) = &shared.memory {
+        memory.revoke(&job.ticket);
+        if memory.drain(job.ticket.clone()).await.is_err() {
+            return false;
+        }
+    }
+    let mut state = shared.state.lock().expect("Codex host state");
+    if *job.cancel.borrow()
+        || state.status != HostStatus::Ready
+        || job.responders.load(Ordering::Acquire) != 0
+        || !state
+            .routes
+            .get(thread)
+            .is_some_and(|route| route.ticket == job.ticket)
+    {
+        return false;
+    }
+    let Some(session) = state.sessions.get_mut(job.ticket.session()) else {
+        return false;
+    };
+    if session.busy.as_ref() != Some(&job.ticket) {
+        return false;
+    }
+    session.busy = None;
+    state.routes.remove(thread);
+    job.detached.store(true, Ordering::Release);
+    drop(state);
+    job.changed.notify_waiters();
+    true
 }
 
 fn publish_outcome(
@@ -2833,13 +3003,12 @@ async fn events(
         let Some(envelope) = envelope else {
             break;
         };
-        let (event, child_node) = match envelope.payload {
-            Payload::Provider(event, child_node) => (event, child_node),
+        let (event, child_node, split_foreground) = match envelope.payload {
+            Payload::Provider(event, child_node) => (event, child_node, false),
+            Payload::ForegroundComplete(event) => (event, None, true),
             Payload::Background(tasks) => {
-                if append(&shared, background_event(&spec.key.name, &tasks))
-                    .await
-                    .is_err()
-                {
+                let visible = !tasks.is_empty();
+                if publish_background(&shared, &job, tasks).await.is_err() {
                     publish_outcome(
                         &mut outcome,
                         failure(
@@ -2850,8 +3019,7 @@ async fn events(
                     cancel_job(&job);
                     normalizer = None;
                 } else {
-                    job.background_visible
-                        .store(!tasks.is_empty(), Ordering::Release);
+                    job.background_visible.store(visible, Ordering::Release);
                 }
                 continue;
             }
@@ -2938,6 +3106,10 @@ async fn events(
                 };
                 let batch = if let Some(node) = child_node {
                     mapper.child_event(&callback, &node, &method, &params)
+                } else if split_foreground {
+                    mapper.finish_foreground(&callback, &params, elapsed_ms)
+                } else if job.detached.load(Ordering::Acquire) {
+                    mapper.background_completion(&callback, &method, &params, elapsed_ms)
                 } else {
                     mapper.push(&callback, &method, &params, elapsed_ms)
                 };
@@ -3006,6 +3178,21 @@ async fn events(
                     cancel_job(&job);
                 }
                 if let Some(terminal) = batch.terminal {
+                    if split_foreground && terminal.ok && forced_outcome.is_none() {
+                        approvals.abort_all();
+                        while approvals.join_next().await.is_some() {}
+                        if !release_foreground(&shared, &job, &thread).await {
+                            cancel_job(&job);
+                            publish_outcome(
+                                &mut outcome,
+                                failure(
+                                    "cleanup_unconfirmed",
+                                    "Codex foreground cleanup could not be confirmed",
+                                ),
+                            );
+                            continue;
+                        }
+                    }
                     let (unsupported, uncertain) = {
                         let info = job.info.lock().expect("Codex job");
                         (info.unsupported, info.uncertain_start)
@@ -3115,11 +3302,20 @@ async fn run_job(
         };
         if started.send(Ok(result)).is_err() {
             cancel_job(&job);
+        } else {
+            job.prepared.send_replace(true);
         }
-        while !*cancel.borrow() {
-            if cancel.changed().await.is_err() {
+        loop {
+            let changed = job.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if *cancel.borrow_and_update()
+                || (job.detached.load(Ordering::Acquire)
+                    && job.info.lock().expect("Codex job").provider_terminal)
+            {
                 break;
             }
+            tokio::select! { _ = cancel.changed() => {}, _ = changed => {} }
         }
     } else {
         let uncertain = job.info.lock().expect("Codex job").uncertain_start;
@@ -3179,7 +3375,7 @@ async fn run_job(
     job.changed.notify_waiters();
     let _ = event_owner.await;
     if job.background_visible.swap(false, Ordering::AcqRel) {
-        let _ = append(&shared, background_event(&spec.key.name, &[])).await;
+        let _ = publish_background(&shared, &job, Vec::new()).await;
     }
     {
         let mut state = shared.state.lock().expect("Codex host state");
@@ -3394,6 +3590,8 @@ mod blocking_check_tests {
             checks: AtomicUsize::new(0),
             event_stop: watch::channel(false).0,
             background_visible: AtomicBool::new(false),
+            prepared: watch::channel(false).0,
+            detached: AtomicBool::new(false),
             closed: watch::channel(Closed::Pending).0,
             changed: Notify::new(),
             persistence: Mutex::new(None),
