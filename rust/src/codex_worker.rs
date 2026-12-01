@@ -5,7 +5,7 @@
 //! Host installs panic_guard before callbacks. Driver owns the final status event.
 //! Automatic model-capacity replay and ephemeral UI phase delivery are excluded.
 //! Three consecutive provider retry notifications block only their owned ticket.
-use crate::codex_events::{self, Normalizer, Redactor, Subagents};
+use crate::codex_events::{self, AgentActivity, Normalizer, Redactor, Subagents};
 use crate::codex_process::{self, Cleanup, CleanupStatus, Connection};
 use crate::codex_rpc::{Client, Event, ResponsePermit, RpcError};
 use crate::prompt_attachments::{self, PromptAttachment, PromptAttachmentScope};
@@ -347,6 +347,7 @@ struct State {
     sessions: HashMap<SessionKey, Session>,
     jobs: HashMap<Ticket, Arc<Job>>,
     routes: HashMap<String, Route>,
+    child_threads: HashSet<String>,
     completed: HashSet<(String, String)>,
 }
 struct Shared {
@@ -437,6 +438,15 @@ impl Info {
         true
     }
 
+    fn rejects_activity(&self, shared: &Shared, job: &Job, turn: Option<&str>) -> bool {
+        // The shared host can serve both memory modes. Require proof that
+        // this turn has no lease before accepting delegation.
+        self.unsupported
+            || self.native.as_deref() != turn
+            || (shared.memory.is_some()
+                && job.memory_turn.get().is_none_or(|memory| memory.enabled()))
+    }
+
     fn has_open_work(&self) -> bool {
         !self.open_tools.is_empty()
             || self.subagents.pending()
@@ -499,6 +509,7 @@ async fn wait_checks(job: &Job) {
 }
 struct Envelope {
     event: Event,
+    child_node: Option<String>,
     _budget: OwnedSemaphorePermit,
 }
 impl CodexHost {
@@ -571,6 +582,7 @@ impl CodexHost {
                 sessions: HashMap::new(),
                 jobs: HashMap::new(),
                 routes: HashMap::new(),
+                child_threads: HashSet::new(),
                 completed: HashSet::new(),
             }),
             client,
@@ -1057,6 +1069,86 @@ fn event_thread(event: &Event) -> Option<&str> {
         }
     }
 }
+struct ChildRoute {
+    ticket: Ticket,
+    parent_thread: String,
+    node: String,
+    turn: Option<String>,
+    terminal: bool,
+}
+
+impl ChildRoute {
+    fn accepts_message(&mut self, event: &Event) -> bool {
+        let Event::Notification { method, params } = event else {
+            return false;
+        };
+        if method == "turn/started"
+            && self.turn.is_none()
+            && params["turn"]["status"] == "inProgress"
+        {
+            self.turn = params["turn"]["id"]
+                .as_str()
+                .filter(|v| id(v))
+                .map(str::to_owned);
+        }
+        let Some(turn) = self.turn.as_deref().filter(|_| !self.terminal) else {
+            return false;
+        };
+        if method == "turn/completed"
+            && params["turn"]["id"].as_str() == Some(turn)
+            && matches!(
+                params["turn"]["status"].as_str(),
+                Some("completed" | "interrupted" | "failed")
+            )
+        {
+            self.terminal = true;
+        }
+        params["turnId"].as_str() == Some(turn)
+            && (method == "item/agentMessage/delta"
+                || (method == "item/completed" && params["item"]["type"] == "agentMessage"))
+    }
+}
+
+fn reserve_child(shared: &Shared, thread: &str) -> bool {
+    let mut state = shared.state.lock().expect("Codex host state");
+    // Reserve child thread identities for this host generation. A late start
+    // must not bind to a reused alias or a newly attached top-level session.
+    state.child_threads.len() < shared.limits.completed_turns
+        && !state.routes.contains_key(thread)
+        && !state
+            .sessions
+            .values()
+            .any(|session| session.thread.as_deref() == Some(thread))
+        && state.child_threads.insert(thread.to_owned())
+}
+
+fn send_event(
+    shared: &Shared,
+    job: &Job,
+    sender: &mpsc::Sender<Envelope>,
+    event: Event,
+    child_node: Option<String>,
+) -> bool {
+    let budget = event_bytes(&event)
+        .and_then(|n| shared.bytes.clone().try_acquire_many_owned(n as u32).ok());
+    if let Some(budget) = budget
+        && sender
+            .try_send(Envelope {
+                event,
+                child_node,
+                _budget: budget,
+            })
+            .is_ok()
+    {
+        return true;
+    }
+    job.info.lock().expect("Codex job").unsupported = true;
+    cancel_job(job);
+    job.execution.store(QUARANTINED, Ordering::Release);
+    retire(shared, false);
+    false
+}
+
 fn reject_nested_activity(shared: &Shared, thread: &str) {
     // Events on a child thread never borrow its parent's approval or routing
     // identity. A nested launch also invalidates the bounded parent profile.
@@ -1129,6 +1221,7 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
             }
         }
     }
+    let mut children = HashMap::<String, ChildRoute>::new();
     loop {
         let changed = shared.changed.notified();
         tokio::pin!(changed);
@@ -1161,6 +1254,24 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
                 .map(|r| (r.ticket.clone(), r.job.clone(), r.sender.clone()))
         };
         let Some((ticket, job, sender)) = route else {
+            if let Some(child) = children.get_mut(&thread)
+                && child.accepts_message(&event)
+            {
+                let parent = {
+                    let state = shared.state.lock().expect("Codex host state");
+                    state
+                        .routes
+                        .get(&child.parent_thread)
+                        .filter(|route| route.ticket == child.ticket)
+                        .map(|route| (route.job.clone(), route.sender.clone()))
+                };
+                if let Some((job, sender)) = parent
+                    && !*job.cancel.borrow()
+                {
+                    send_event(&shared, &job, &sender, event, Some(child.node.clone()));
+                }
+                continue;
+            }
             if let Event::Notification { method, params } = &event
                 && matches!(method.as_str(), "item/started" | "item/completed")
                 && matches!(
@@ -1303,22 +1414,54 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
                         unsupported = true;
                     }
                     match kind {
-                        Some("subAgentActivity" | "collabAgentToolCall") => {
-                            let mut info = job.info.lock().expect("Codex job");
-                            // A warm shared host can serve both memory modes.
-                            // Require proof that this particular turn has no lease.
-                            let has_memory = shared.memory.is_some()
-                                && job.memory_turn.get().is_none_or(|memory| memory.enabled());
-                            rejected_activity = info.unsupported
-                                || has_memory
-                                || info.native.as_deref() != turn
-                                || if kind == Some("subAgentActivity") {
+                        Some("subAgentActivity") => {
+                            let activity = {
+                                let mut info = job.info.lock().expect("Codex job");
+                                if info.rejects_activity(&shared, &job, turn) {
+                                    Err(codex_events::Error::Invalid)
+                                } else {
                                     info.subagents
                                         .observe(item, done, &thread, MAX_TRACKED_ITEMS)
-                                        .is_err()
-                                } else {
-                                    !info.observe_collab_wait(item, done, &thread)
-                                };
+                                }
+                            };
+                            rejected_activity = match activity {
+                                Ok(AgentActivity::Spawned) => {
+                                    let child =
+                                        item["agentThreadId"].as_str().expect("validated child");
+                                    if reserve_child(&shared, child) {
+                                        children.insert(
+                                            child.to_owned(),
+                                            ChildRoute {
+                                                ticket: ticket.clone(),
+                                                parent_thread: thread.clone(),
+                                                node: item["id"]
+                                                    .as_str()
+                                                    .expect("validated node")
+                                                    .into(),
+                                                turn: None,
+                                                terminal: false,
+                                            },
+                                        );
+                                        false
+                                    } else {
+                                        true
+                                    }
+                                }
+                                Ok(AgentActivity::Finished { .. }) => {
+                                    let child =
+                                        item["agentThreadId"].as_str().expect("validated child");
+                                    children.remove(child);
+                                    false
+                                }
+                                Ok(AgentActivity::Repeat) => false,
+                                Err(_) => true,
+                            };
+                            unsupported |= rejected_activity;
+                        }
+                        Some("collabAgentToolCall") => {
+                            let mut info = job.info.lock().expect("Codex job");
+                            rejected_activity = info.rejects_activity(&shared, &job, turn)
+                                || !info.observe_collab_wait(item, done, &thread);
                             unsupported |= rejected_activity;
                         }
                         Some("commandExecution" | "mcpToolCall") => {
@@ -1384,34 +1527,19 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
         if rejected_activity {
             continue;
         }
-        let budget = event_bytes(&event)
-            .and_then(|n| shared.bytes.clone().try_acquire_many_owned(n as u32).ok());
-        let Some(budget) = budget else {
-            job.info.lock().expect("Codex job").unsupported = true;
-            cancel_job(&job);
-            job.execution.store(QUARANTINED, Ordering::Release);
-            retire(&shared, false);
-            continue;
-        };
-        if sender
-            .try_send(Envelope {
-                event,
-                _budget: budget,
-            })
-            .is_err()
+        if send_event(&shared, &job, &sender, event, None)
+            && let Some(turn) = terminal_turn
         {
-            job.info.lock().expect("Codex job").unsupported = true;
-            cancel_job(&job);
-            job.execution.store(QUARANTINED, Ordering::Release);
-            retire(&shared, false);
-        } else if let Some(turn) = terminal_turn {
+            children.retain(|_, child| child.ticket != ticket);
             // Queue the terminal frame BEFORE publishing cleanup proof. A
             // closer may immediately close the receiver after observing it.
             job.info.lock().expect("Codex job").provider_terminal = true;
             job.execution.store(TERMINAL, Ordering::Release);
             let exhausted = {
                 let mut state = shared.state.lock().expect("Codex host state");
-                if state.completed.len() >= shared.limits.completed_turns {
+                if state.completed.len() >= shared.limits.completed_turns
+                    || state.child_threads.len() >= shared.limits.completed_turns
+                {
                     true
                 } else {
                     state.completed.insert((thread, turn));
@@ -1908,7 +2036,7 @@ async fn prepare(
     }
     {
         let mut state = shared.state.lock().expect("Codex host state");
-        if state.routes.contains_key(&thread) {
+        if state.routes.contains_key(&thread) || state.child_threads.contains(&thread) {
             job.info.lock().expect("Codex job").unsupported = true;
             return Err(error("start_unknown", "Codex thread is already owned"));
         }
@@ -2534,11 +2662,15 @@ async fn events(
                         .map(|t| t.elapsed().as_millis().min(9_007_199_254_740_991) as u64)
                         .unwrap_or(0)
                 };
-                let batch = mapper.push(&callback, &method, &params, elapsed_ms);
+                let batch = if let Some(node) = envelope.child_node {
+                    mapper.child_message(&callback, &node, &method, &params)
+                } else {
+                    mapper.push(&callback, &method, &params, elapsed_ms)
+                };
                 if batch
                     .drafts
                     .iter()
-                    .any(|d| d.kind == codex_events::Kind::MessageDone)
+                    .any(|d| d.kind == codex_events::Kind::MessageDone && d.parent_id.is_none())
                 {
                     retries = 0;
                 }

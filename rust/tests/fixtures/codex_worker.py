@@ -195,10 +195,18 @@ for line in sys.stdin:
             completion = {**activity, 'id': 'close-' + turn, 'kind': 'completed'}
             notification('item/started', thread, turn, item=completion)
             if behavior != 'subagent-open':
-                notification('item/completed', child, child_turn,
-                    item={'type': 'agentMessage', 'id': 'child-answer-' + turn,
-                          'text': 'child-only text', 'phase': 'final_answer'})
+                item_id = 'child-answer-' + turn
+                notification('item/agentMessage/delta', child, child_turn + '-stale',
+                    itemId=item_id, delta='wrong native turn')
+                notification('item/agentMessage/delta', child, child_turn,
+                    itemId=item_id, delta='child-only ')
+                for _ in range(2):
+                    notification('item/completed', child, child_turn,
+                        item={'type': 'agentMessage', 'id': item_id, 'text': 'child-only text',
+                              'questions': [{'title': 'child-only question'}], 'phase': 'final_answer'})
                 notification('turn/completed', child, child_turn, turn={'id': child_turn, 'status': 'completed'})
+                notification('item/agentMessage/delta', child, child_turn,
+                    itemId='after-child-terminal', delta='text after child terminal')
                 if behavior == 'subagent-unmatched':
                     completion['agentThreadId'] = 'unrelated-' + turn
                 notification('item/completed', thread, turn, item=completion)
