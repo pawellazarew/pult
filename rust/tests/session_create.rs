@@ -286,7 +286,6 @@ fn unsupported_start_features_and_inherit_refuse_before_mutation() {
         "prompt",
         "attachments",
         "worktree",
-        "base",
         "folderRef",
         "remember",
         "rememberCwd",
@@ -313,6 +312,8 @@ fn unsupported_start_features_and_inherit_refuse_before_mutation() {
 fn malformed_settings_and_paths_leave_no_general_or_record() {
     for patch in [
         json!({"kind":"wrong"}),
+        json!({"base": null}),
+        json!({"base": "main"}),
         json!({"name":"../bad"}),
         json!({"model":"bad model"}),
         json!({"effort":"LOUD"}),
