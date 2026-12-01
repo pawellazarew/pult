@@ -165,6 +165,8 @@ impl Fixture {
             add_dirs: vec![],
             add_dir_roots: vec![],
             start_timeout: Duration::from_secs(5),
+            background_grace: Duration::from_secs(2),
+            background_timeout: Duration::from_secs(5),
             attachments: vec![],
         }
     }

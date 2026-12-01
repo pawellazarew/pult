@@ -2,8 +2,8 @@
 //! generation, session and input UUID; none are learned from untrusted frames.
 //! Driver alone publishes final status after worker cleanup. No processes or IO.
 //!
-//! Subagent trees, background task lifetime, command-completion fallback, command
-//! catalogs and image capture are explicitly deferred host responsibilities.
+//! Background transport lifetime, command-completion fallback, command catalogs
+//! and image capture remain host responsibilities.
 //! Deferred must be routed or cause owned retirement, never assumed full parity.
 //! Retry/account-block/limit signals require host policy; only a current result
 //! produces the ordinary terminal. Unknown safe noise is ignored like Node.
@@ -19,7 +19,7 @@ use crate::turn_coordinator::Ticket;
 use crate::turn_snapshot::SessionKey;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 const ID_UNITS: usize = 512;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,6 +82,14 @@ pub enum Kind {
     ToolCalled,
     #[serde(rename = "tool.finished")]
     ToolFinished,
+    #[serde(rename = "agent.spawned")]
+    AgentSpawned,
+    #[serde(rename = "agent.finished")]
+    AgentFinished,
+    #[serde(rename = "background.changed")]
+    BackgroundChanged,
+    #[serde(rename = "background.task")]
+    BackgroundTask,
     #[serde(rename = "usage.updated")]
     UsageUpdated,
     #[serde(rename = "context.updated")]
@@ -95,6 +103,8 @@ pub struct Draft {
     pub session_id: String,
     pub provider: &'static str,
     pub kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
     pub data: Value,
 }
 pub enum Live {
@@ -106,7 +116,6 @@ pub enum Live {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Deferred {
     Subagent,
-    Background,
     ForeignResult,
     CommandCatalog,
     CommandLifecycleFallback,
@@ -136,8 +145,11 @@ pub struct Normalizer {
     settled: bool,
     started: bool,
     retries: u32,
-    tools: HashSet<String>,
-    agents: HashSet<String>,
+    tools: HashMap<String, Option<String>>,
+    agents: HashMap<String, Agent>,
+    tasks: HashMap<String, BackgroundTask>,
+    active_tasks: HashSet<String>,
+    reported_background_agents: f64,
     acked: bool,
     pending_notices: usize,
     context_used: Option<f64>,
@@ -145,6 +157,18 @@ pub struct Normalizer {
     context_model: Option<String>,
     context_sent: Option<(f64, Option<f64>)>,
 }
+struct Agent {
+    parent: Option<String>,
+    background: bool,
+    finished: bool,
+}
+#[derive(Default)]
+struct BackgroundTask {
+    tool: Option<String>,
+    announced: bool,
+    terminal: bool,
+}
+
 struct Budget(usize);
 impl Write for Budget {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -231,8 +255,11 @@ impl Normalizer {
             settled: false,
             started,
             retries: 0,
-            tools: HashSet::new(),
-            agents: HashSet::new(),
+            tools: HashMap::new(),
+            agents: HashMap::new(),
+            tasks: HashMap::new(),
+            active_tasks: HashSet::new(),
+            reported_background_agents: 0.0,
             acked: false,
             pending_notices: 0,
             context_used: None,
@@ -242,7 +269,7 @@ impl Normalizer {
         })
     }
     pub fn push(&mut self, callback: &TrustedCallback, event: &Value) -> Batch {
-        if self.settled
+        if (self.settled && !self.pending_background())
             || callback.generation != self.binding.generation
             || callback.ticket != self.binding.ticket
             || event.get("session_id").and_then(Value::as_str)
@@ -277,21 +304,39 @@ impl Normalizer {
         if !fits(event, self.limits.input_bytes) {
             return self.fault(Error::Capacity);
         }
-        if matches!(kind, "assistant" | "user" | "stream_event") {
+        let parent = match event.get("parent_tool_use_id") {
+            Some(Value::String(parent)) if !parent.is_empty() => {
+                if !id_ok(parent) {
+                    return self.fault(Error::Invalid);
+                }
+                if !self.owns_child(parent) {
+                    return Batch {
+                        signals: vec![Signal::Deferred(Deferred::Subagent)],
+                        ..Batch::default()
+                    };
+                }
+                Some(parent.as_str())
+            }
+            None | Some(Value::Null) | Some(Value::String(_)) => None,
+            _ => return self.fault(Error::Invalid),
+        };
+        // The root result can be followed by task notices and attributed child
+        // output. Root results, accounting and session metadata are single-use.
+        if (parent.is_some() && !matches!(kind, "assistant" | "user" | "stream_event"))
+            || (self.settled
+                && parent.is_none()
+                && !(kind == "system" && is_background_notice(&event["subtype"])))
+        {
+            return Batch {
+                ignored: true,
+                ..Batch::default()
+            };
+        }
+        if parent.is_none() && matches!(kind, "assistant" | "user" | "stream_event") {
             self.retries = 0;
         }
-        match event.get("parent_tool_use_id") {
-            Some(Value::String(parent)) if !parent.is_empty() => {
-                return Batch {
-                    signals: vec![Signal::Deferred(Deferred::Subagent)],
-                    ..Batch::default()
-                };
-            }
-            None | Some(Value::Null) | Some(Value::String(_)) => {}
-            _ => return self.fault(Error::Invalid),
-        }
         let mut batch = Batch::default();
-        match self.apply(kind, event, &mut batch) {
+        match self.apply(kind, event, parent, &mut batch) {
             Ok(()) => {
                 batch.ignored = batch.drafts.is_empty()
                     && batch.live.is_empty()
@@ -302,6 +347,53 @@ impl Normalizer {
             Err(error) => self.fault(error),
         }
     }
+    pub fn owns_child(&self, parent: &str) -> bool {
+        self.agents.get(parent).is_some_and(|agent| !agent.finished)
+    }
+    fn observe_tool(&mut self, id: &str, parent: Option<&str>) -> Result<bool, Error> {
+        if let Some(previous) = self.tools.get(id) {
+            return if previous.as_deref() == parent {
+                Ok(false)
+            } else {
+                Err(Error::Invalid)
+            };
+        }
+        if self.tools.len() >= self.limits.tool_ids {
+            return Err(Error::Capacity);
+        }
+        self.tools.insert(id.to_owned(), parent.map(str::to_owned));
+        Ok(true)
+    }
+
+    pub fn pending_background(&self) -> bool {
+        !self.active_tasks.is_empty()
+            || self.tasks.values().any(|task| !task.terminal)
+            || self.agents.values().any(|agent| !agent.finished)
+            || self.background_report_unmatched()
+    }
+    fn background_report_unmatched(&self) -> bool {
+        self.reported_background_agents
+            > self
+                .agents
+                .values()
+                .filter(|agent| agent.background)
+                .count() as f64
+    }
+    pub fn awaiting_background_evidence(&self) -> bool {
+        self.background_report_unmatched()
+            || self
+                .tasks
+                .values()
+                .any(|task| !task.announced && !task.terminal)
+            || self.agents.iter().any(|(id, agent)| {
+                !agent.finished
+                    && !self
+                        .tasks
+                        .values()
+                        .any(|task| task.tool.as_ref() == Some(id))
+            })
+    }
+
     fn safe_value(&mut self, value: &Value) -> Result<Value, Error> {
         let safe =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.redactor.redact(value)))
@@ -330,6 +422,15 @@ impl Normalizer {
             .map(|v| v.unwrap_or(Value::Null))
     }
     fn draft(&self, out: &mut Batch, kind: Kind, data: Value) -> Result<(), Error> {
+        self.scoped_draft(out, kind, data, None)
+    }
+    fn scoped_draft(
+        &self,
+        out: &mut Batch,
+        kind: Kind,
+        data: Value,
+        parent: Option<&str>,
+    ) -> Result<(), Error> {
         if out.drafts.len() >= self.limits.events || !fits(&data, self.limits.event_bytes) {
             return Err(Error::Capacity);
         }
@@ -337,6 +438,7 @@ impl Normalizer {
             session_id: self.binding.session.name.clone(),
             provider: "claude",
             kind,
+            parent_id: parent.map(str::to_owned),
             data,
         });
         if !fits(&out.drafts, self.limits.batch_bytes) {
@@ -348,6 +450,9 @@ impl Normalizer {
         self.settled = true;
         self.tools.clear();
         self.agents.clear();
+        self.tasks.clear();
+        self.active_tasks.clear();
+        self.reported_background_agents = 0.0;
         self.context_model = None;
         Batch {
             fault: Some(error),
@@ -383,7 +488,13 @@ impl Normalizer {
             json!({"used":jsnum(Some(used)),"window":jsnum(self.context_window),"model":model}),
         )
     }
-    fn apply(&mut self, kind: &str, event: &Value, out: &mut Batch) -> Result<(), Error> {
+    fn apply(
+        &mut self,
+        kind: &str,
+        event: &Value,
+        parent: Option<&str>,
+        out: &mut Batch,
+    ) -> Result<(), Error> {
         match kind {
             "system" => match event["subtype"].as_str() {
                 Some("init") => {
@@ -423,49 +534,50 @@ impl Normalizer {
                         self.retries = 0;
                     }
                 }
-                Some("task_notification") => {
-                    self.pending_notices =
-                        self.pending_notices.checked_add(1).ok_or(Error::Capacity)?;
-                    out.signals.push(Signal::Deferred(Deferred::Background));
+                Some("task_notification") => self.task_notification(event, out)?,
+                Some("background_tasks_changed") => self.background_snapshot(event, out)?,
+                Some("task_started") if event["is_backgrounded"] == true => {
+                    self.task_started(event, out)?
                 }
-                Some(
-                    "background_tasks_changed" | "task_started" | "task_progress" | "task_updated",
-                ) => out.signals.push(Signal::Deferred(Deferred::Background)),
                 _ => {}
             },
             "stream_event" => {
                 let inner = &event["event"];
                 match inner["type"].as_str() {
-                    Some("message_start") => out.live.push(Live::Request),
+                    Some("message_start") if parent.is_none() => out.live.push(Live::Request),
                     Some("content_block_start")
-                        if matches!(
-                            inner["content_block"]["type"].as_str(),
-                            Some("thinking" | "redacted_thinking")
-                        ) =>
+                        if parent.is_none()
+                            && matches!(
+                                inner["content_block"]["type"].as_str(),
+                                Some("thinking" | "redacted_thinking")
+                            ) =>
                     {
                         out.live.push(Live::Thinking)
                     }
                     Some("content_block_delta") => {
                         if inner["delta"]["type"] == "thinking_delta" {
-                            if let Some(thought) = nonempty(text(&inner["delta"], "thinking")) {
+                            if parent.is_none()
+                                && let Some(thought) = nonempty(text(&inner["delta"], "thinking"))
+                            {
                                 out.live.push(Live::Reasoning(self.safe_text(&thought)?));
                             }
                         } else if inner["delta"]["type"] == "text_delta"
                             && let Some(text) = text(&inner["delta"], "text")
                         {
                             let text = self.safe_text(&text)?;
-                            self.draft(
+                            self.scoped_draft(
                                 out,
                                 Kind::MessageDelta,
                                 json!({"text":text,"index":jsnum(number(inner,"index"))}),
+                                parent,
                             )?;
                         }
                     }
                     _ => {}
                 }
             }
-            "assistant" => self.assistant(event, out)?,
-            "user" => self.tool_results(event, out)?,
+            "assistant" => self.assistant(event, parent, out)?,
+            "user" => self.tool_results(event, parent, out)?,
             "rate_limit_event" => self.limit(event, out)?,
             "result" => self.result(event, out)?,
             "command_lifecycle"
@@ -486,7 +598,12 @@ impl Normalizer {
         }
         Ok(())
     }
-    fn assistant(&mut self, event: &Value, out: &mut Batch) -> Result<(), Error> {
+    fn assistant(
+        &mut self,
+        event: &Value,
+        parent: Option<&str>,
+        out: &mut Batch,
+    ) -> Result<(), Error> {
         let msg = &event["message"];
         let model = text(msg, "model");
         let block_error = event.get("error").and_then(Value::as_str).is_some()
@@ -497,7 +614,7 @@ impl Normalizer {
                 Some("text") => {
                     let raw = text(block, "text").unwrap_or_default();
                     let safe = self.safe_text(&raw)?;
-                    if block_error && account_block(&raw) {
+                    if parent.is_none() && block_error && account_block(&raw) {
                         out.signals
                             .push(Signal::ProviderBlocked { text: safe.clone() });
                     }
@@ -508,7 +625,7 @@ impl Normalizer {
                     if let Some(error) = nonempty(text(event, "error")) {
                         data["error"] = json!(self.safe_text(&error)?);
                     }
-                    self.draft(out, Kind::MessageDone, data)?;
+                    self.scoped_draft(out, Kind::MessageDone, data, parent)?;
                 }
                 Some("tool_use") => {
                     let Some(id) = text(block, "id") else {
@@ -517,18 +634,37 @@ impl Normalizer {
                     if !id_ok(&id) {
                         return Err(Error::Capacity);
                     }
-                    if !self.tools.contains(&id) && self.tools.len() >= self.limits.tool_ids {
-                        return Err(Error::Capacity);
-                    }
-                    self.tools.insert(id.clone());
+                    let first_seen = self.observe_tool(&id, parent)?;
                     let name = text(block, "name").unwrap_or_else(|| "tool".into());
                     if name == "Agent" || name == "Task" {
-                        self.agents.insert(id);
-                        if out.signals.len() >= self.limits.events {
-                            return Err(Error::Capacity);
+                        if !first_seen {
+                            if !self.agents.contains_key(&id) {
+                                return Err(Error::Invalid);
+                            }
+                            continue;
                         }
-                        out.signals.push(Signal::Deferred(Deferred::Subagent));
+                        let input = &block["input"];
+                        let mut data = json!({
+                            "toolUseId":id, "name":name,
+                            "subagentType":self.optional_text(text(input, "subagent_type"))?,
+                            "description":self.optional_text(text(input, "description"))?
+                        });
+                        if let Some(model) = nonempty(model.clone()) {
+                            data["model"] = json!(self.safe_text(&model)?);
+                        }
+                        self.agents.insert(
+                            id,
+                            Agent {
+                                parent: parent.map(str::to_owned),
+                                background: input["run_in_background"] == true,
+                                finished: false,
+                            },
+                        );
+                        self.scoped_draft(out, Kind::AgentSpawned, data, parent)?;
                         continue;
+                    }
+                    if self.agents.contains_key(&id) {
+                        return Err(Error::Invalid);
                     }
                     let input = block
                         .get("input")
@@ -539,16 +675,19 @@ impl Normalizer {
                     let name = self.safe_text(&name)?;
                     // Structural opaque IDs correlate tool calls/results; filtering
                     // them can alias distinct hex IDs into the same token marker.
-                    self.draft(
+                    self.scoped_draft(
                         out,
                         Kind::ToolCalled,
                         json!({"toolUseId":id,"name":name,"input":input}),
+                        parent,
                     )?;
                 }
                 _ => {}
             }
         }
-        if let Some(usage) = msg.get("usage").filter(|v| v.is_object()) {
+        if parent.is_none()
+            && let Some(usage) = msg.get("usage").filter(|v| v.is_object())
+        {
             let used = number(usage, "input_tokens").unwrap_or(0.0)
                 + number(usage, "cache_creation_input_tokens").unwrap_or(0.0)
                 + number(usage, "cache_read_input_tokens").unwrap_or(0.0);
@@ -571,7 +710,12 @@ impl Normalizer {
         }
         Ok(())
     }
-    fn tool_results(&mut self, event: &Value, out: &mut Batch) -> Result<(), Error> {
+    fn tool_results(
+        &mut self,
+        event: &Value,
+        parent: Option<&str>,
+        out: &mut Batch,
+    ) -> Result<(), Error> {
         let blocks = event["message"]["content"]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
@@ -585,18 +729,149 @@ impl Normalizer {
             if !id_ok(&id) {
                 return Err(Error::Capacity);
             }
-            if self.agents.contains(&id) {
-                if out.signals.len() >= self.limits.events {
-                    return Err(Error::Capacity);
-                }
-                out.signals.push(Signal::Deferred(Deferred::Subagent));
-                continue;
+            match self.tools.get(&id) {
+                Some(owner) if owner.as_deref() != parent => return Err(Error::Invalid),
+                None if parent.is_some() => return Err(Error::Invalid),
+                _ => {}
             }
-            let mut data = json!({"toolUseId":id,"isError":block["is_error"]==true});
+            let is_error = block["is_error"] == true;
+            let kind = if let Some(agent) = self.agents.get_mut(&id) {
+                if agent.finished {
+                    continue;
+                }
+                if !is_error && (agent.background || async_agent_launch(&block["content"])) {
+                    agent.background = true;
+                    continue;
+                }
+                agent.finished = true;
+                Kind::AgentFinished
+            } else {
+                Kind::ToolFinished
+            };
+            let mut data = json!({"toolUseId":id,"isError":is_error});
             if let Some(content) = block.get("content") {
                 data["content"] = self.safe_value(&strip_blobs(content, 0)?)?;
             }
-            self.draft(out, Kind::ToolFinished, data)?;
+            self.scoped_draft(out, kind, data, parent)?;
+        }
+        Ok(())
+    }
+    fn task(&mut self, id: &str) -> Result<&mut BackgroundTask, Error> {
+        if !self.tasks.contains_key(id) && self.tasks.len() >= self.limits.tool_ids {
+            return Err(Error::Capacity);
+        }
+        Ok(self.tasks.entry(id.to_owned()).or_default())
+    }
+    fn background_snapshot(&mut self, event: &Value, out: &mut Batch) -> Result<(), Error> {
+        let tasks = event["tasks"].as_array().ok_or(Error::Invalid)?;
+        if tasks.len() > self.limits.tool_ids {
+            return Err(Error::Capacity);
+        }
+        let mut active = HashSet::new();
+        let mut details = Vec::new();
+        for entry in tasks {
+            let id = structural_id(entry, "task_id")?;
+            if self.task(id)?.terminal || !active.insert(id.to_owned()) {
+                return Err(Error::Invalid);
+            }
+            details.push(
+                json!({"id":id, "type":self.optional_text(text(entry, "task_type"))?,
+                "description":self.optional_text(text(entry, "description"))?}),
+            );
+        }
+        self.active_tasks = active;
+        self.draft(
+            out,
+            Kind::BackgroundChanged,
+            json!({"count":details.len(),"tasks":details}),
+        )
+    }
+    fn task_started(&mut self, event: &Value, out: &mut Batch) -> Result<(), Error> {
+        let id = structural_id(event, "task_id")?;
+        let tool = optional_structural_id(event, "tool_use_id")?;
+        if let Some(tool) = tool {
+            if !self.tools.contains_key(tool) {
+                return Err(Error::Invalid);
+            }
+            if let Some(agent) = self.agents.get_mut(tool) {
+                agent.background = true;
+            }
+        }
+        let task = self.task(id)?;
+        if task.terminal {
+            return Err(Error::Invalid);
+        }
+        if task.announced {
+            return if task.tool.as_deref() == tool {
+                Ok(())
+            } else {
+                Err(Error::Invalid)
+            };
+        }
+        task.tool = tool.map(str::to_owned);
+        task.announced = true;
+        let mut data = json!({"id":id,"status":"running"});
+        if let Some(tool) = tool {
+            data["toolUseId"] = json!(tool);
+        }
+        if let Some(task_type) = nonempty(text(event, "task_type")) {
+            data["type"] = json!(self.safe_text(&task_type)?);
+        }
+        if let Some(description) = nonempty(text(event, "description")) {
+            data["description"] = json!(self.safe_text(&description)?);
+        }
+        self.draft(out, Kind::BackgroundTask, data)
+    }
+    fn task_notification(&mut self, event: &Value, out: &mut Batch) -> Result<(), Error> {
+        self.pending_notices = self.pending_notices.checked_add(1).ok_or(Error::Capacity)?;
+        let Some(status @ ("completed" | "failed" | "stopped")) = event["status"].as_str() else {
+            return Ok(());
+        };
+        let Some(id) = optional_structural_id(event, "task_id")? else {
+            return Ok(());
+        };
+        let tool = optional_structural_id(event, "tool_use_id")?;
+        let verified_tool = if let Some(task) = self.tasks.get_mut(id) {
+            if task.announced && tool.is_some() && task.tool.as_deref() != tool {
+                return Err(Error::Invalid);
+            }
+            if task.terminal {
+                return Ok(());
+            }
+            task.terminal = true;
+            task.tool.clone()
+        } else {
+            // Resume can replay a notice from an older process. A notice
+            // claiming a current tool without its task binding is ambiguous.
+            if tool.is_some_and(|tool| self.tools.contains_key(tool)) {
+                return Err(Error::Invalid);
+            }
+            None
+        };
+        let summary = self.optional_text(text(event, "summary"))?;
+        let mut data = json!({"id":id, "status":status});
+        if let Some(tool) = tool.or(verified_tool.as_deref()) {
+            data["toolUseId"] = json!(tool);
+        }
+        if summary.as_str().is_some_and(|text| !text.is_empty()) {
+            data["summary"] = summary.clone();
+        }
+        self.draft(out, Kind::BackgroundTask, data)?;
+        if let Some(tool) = verified_tool
+            && let Some(agent) = self.agents.get_mut(&tool)
+            && !agent.finished
+        {
+            agent.finished = true;
+            let parent = agent.parent.clone();
+            self.scoped_draft(
+                out,
+                Kind::AgentFinished,
+                json!({
+                    "toolUseId":tool, "status":status, "isError":status != "completed",
+                    "content":summary.as_str().unwrap_or("")
+                }),
+                parent.as_deref(),
+            )?;
         }
         Ok(())
     }
@@ -714,9 +989,8 @@ impl Normalizer {
             .or(fallback)
             .map(|s| self.safe_text(&s))
             .transpose()?;
-        if number(&event["subagent_stats"], "started_in_background").is_some_and(|n| n > 0.0) {
-            out.signals.push(Signal::Deferred(Deferred::Background));
-        }
+        self.reported_background_agents =
+            number(&event["subagent_stats"], "started_in_background").unwrap_or(0.0);
         let error_code = if ok {
             None
         } else if reason.as_deref() == Some("api_error") {
@@ -744,11 +1018,37 @@ impl Normalizer {
             text: message.filter(|s| !s.is_empty()),
         });
         self.settled = true;
-        self.tools.clear();
-        self.agents.clear();
-        self.context_model = None;
         Ok(())
     }
+}
+fn structural_id<'a>(event: &'a Value, field: &str) -> Result<&'a str, Error> {
+    event[field]
+        .as_str()
+        .filter(|value| id_ok(value))
+        .ok_or(Error::Invalid)
+}
+fn optional_structural_id<'a>(event: &'a Value, field: &str) -> Result<Option<&'a str>, Error> {
+    match event.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        _ => structural_id(event, field).map(Some),
+    }
+}
+fn async_agent_launch(content: &Value) -> bool {
+    let async_marker = |block: &Value| {
+        block
+            .as_str()
+            .is_some_and(|text| text.contains("Async agent launched"))
+    };
+    async_marker(content)
+        || content
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|block| async_marker(&block["text"])))
+}
+fn is_background_notice(subtype: &Value) -> bool {
+    matches!(
+        subtype.as_str(),
+        Some("task_started" | "task_notification" | "background_tasks_changed")
+    )
 }
 fn window_from_usage(usage: &Value, model: Option<&str>) -> Result<Option<f64>, Error> {
     let Some(values) = usage.as_object() else {

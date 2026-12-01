@@ -73,4 +73,21 @@ for line in sys.stdin:
         finally:
             helper.stdin.close()
             helper.wait(timeout=5)
+    if "background-provider" in literal:
+        emit({"type":"assistant","message":{"content":[{"type":"tool_use","id":"fixture-agent","name":"Agent",
+            "input":{"run_in_background":True,"subagent_type":"Explore","description":"fixture subagent"}}]}})
+        emit({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"fixture-task","task_type":"local_agent"}]})
+        emit({"type":"system","subtype":"task_started","task_id":"fixture-task","tool_use_id":"fixture-agent","is_backgrounded":True})
+        emit({"type":"result","terminal_reason":"completed","is_error":False,"result":"root result","num_turns":1,
+            "user_message_uuids":[request["uuid"]],"subagent_stats":{"started_in_background":1}})
+        release = native / ("release-" + name)
+        while not release.exists():
+            threading.Event().wait(0.01)
+        release.unlink()
+        emit({"type":"assistant","parent_tool_use_id":"fixture-agent",
+            "message":{"content":[{"type":"text","text":"child result"}]}})
+        emit({"type":"system","subtype":"background_tasks_changed","tasks":[]})
+        emit({"type":"system","subtype":"task_notification","task_id":"fixture-task","status":"completed",
+            "tool_use_id":"fixture-agent","summary":"child completed"})
+        continue
     emit({"type": "result", "terminal_reason": "completed", "is_error": False, "result": "synthetic Claude result", "num_turns": 1, "user_message_uuids": [request["uuid"]]})
