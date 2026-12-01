@@ -24,10 +24,17 @@ def wait(name):
     (home/(name+'.entered')).touch()
     while not (home/(name+'.release')).exists():time.sleep(.005)
 sid=None;workspace=None;native_mode='plan';seq=0
+plan_case=mode.startswith('plan-v4-'); plan_enabled=False; revision=7; plan_connection=None
 while True:
     r=read(); method=r.get('method');p=r.get('params',{});proof(method=method)
     if method in ('session/create','session/resume'):
         sid=p['sessionId'];workspace=p['workspace'];native_mode=p.get('mode','plan')
+        if plan_case:
+            if method=='session/create':
+                assert native_mode=='plan'
+                native_mode='build'; plan_enabled=True; revision=0
+            else:
+                native_mode='guarded' if mode=='plan-v4-guarded-resume' else 'build'
         servers=p['mcpServers'];assert servers and servers[0]['command'].endswith('pult-memory-mcp')
         assert servers[0]['isolation']=='session';assert isinstance(servers[0]['env'],list)
         private_key=next(e['value'] for e in servers[0]['env'] if e['name']=='PULT_MEMORY_KEY')
@@ -50,13 +57,46 @@ while True:
             out({'method':'startup/storageState','params':{'schemaVersion':1,'attemptId':'fixture-bootstrap','sequence':1,'databaseId':'test-db','databaseKind':'session','phase':'ready','elapsedMs':1}})
             out({'method':'session/lifecycle/changed','params':{'sessionId':sid,'state':'ready','generation':1,'revision':1,'lastError':None}})
     elif method=='session/setMode':
-        native_mode=p['mode']
-        proof(set_mode=native_mode)
+        proof(set_mode=p['mode'])
+        if plan_case:
+            assert mode in ('plan-v4-resume','plan-v4-guarded-resume') and p['mode']=='plan' and p['expectedRevision']==revision
+            plan_enabled=True; revision+=1; seq+=1
+        else:
+            native_mode=p['mode']
+    elif method=='v4/conversation/subscribe':
+        assert plan_case and p['topic']=='conversation/'+sid and p['clientMode']=='desktop-continuous'
+        plan_connection=p['connectionId']
+        if mode=='plan-v4-replaced-bundle': wait('plan-proof')
+        out({'id':r['id'],'result':{'ack':{'subscriptionId':'sub-1','mode':'snapshot','logEpoch':'epoch-1'}}})
+        if mode=='plan-v4-missing': continue
+        active_sid='foreign' if mode=='plan-v4-foreign-session' else sid
+        topic='conversation/'+active_sid
+        epoch='foreign-epoch' if mode=='plan-v4-foreign-epoch' else 'epoch-1'
+        subscription='foreign-sub' if mode=='plan-v4-foreign-sub' else 'sub-1'
+        snapshot={'protocolVersion':1,'sessionId':active_sid,'logEpoch':epoch,'seq':seq,'revision':1 if mode=='plan-v4-stale-frame' else 0,
+                  'config':{'mode':native_mode,'planEnabled':plan_enabled and mode!='plan-v4-disabled'}}
+        frame={'topic':topic,'subscriptionId':subscription,'sentAt':1,'fromSeq':seq,'toSeq':seq,
+               'payload':{'kind':'snapshot','snapshot':snapshot}}
+        out({'method':'v4/conversation/frame','params':{'wireVersion':3,'kind':'complete','deliveryKind':'initial',
+             'logicalFrameId':subscription+'-lf-1','logicalFrameOrdinal':1,'topic':topic,'subscriptionId':subscription,'frame':frame}})
+        continue
+    elif method=='v4/conversation/unsubscribe':
+        assert p=={'topic':'conversation/'+sid,'subscriptionId':'sub-1','connectionId':plan_connection}
+        out({'id':r['id'],'result':{}})
+        continue
+    elif method=='session/read':
+        assert plan_case and p=={'sessionId':sid}
+        if mode=='plan-v4-changed-revision': revision+=1
+
     elif method=='session/subscribe':
+        if mode=='plan-v4-new-legacy-event': seq+=1
         out({'id':r['id'],'result':{'sessionId':sid,'eventSeq':seq,'events':[]}})
         if mode=='blocked-input':wait('write')
         continue
     elif method=='session/send':
+        if plan_case:
+            assert plan_enabled and p['expectedRevision']==revision
+            proof(send_revision=p['expectedRevision'])
         record=json.loads((home/'sessions.json').read_text())['sessions'][0]
         proof(send_marker_present='zcodePendingInput' in record,sid_durable=record.get('providerSessionId')==sid,content_ok=p['content'].startswith('literal user input'),native_mode=native_mode)
         started={'turnNumber':1,'input':p['content'],'inputId':p['inputId'],'queryId':p['queryId']}
@@ -94,6 +134,6 @@ while True:
     elif method=='session/close':(home/'closed.entered').touch();out({'id':r['id'],'result':{'closed':True}});sys.exit(0)
     else:raise AssertionError('unexpected host method')
     projection={'sessionId':sid}
-    if mode.startswith('native-018-') and (method=='session/create' or mode=='native-018-stale-projection'):
+    if (mode.startswith('native-018-') and (method=='session/create' or mode=='native-018-stale-projection')) or (plan_case and not mode.endswith('-resume')):
         projection={'sessionId':'unknown','status':'idle','turnCount':0,'pendingPermissions':[],'activeToolCalls':[],'backgroundJobs':[]}
-    out({'id':r['id'],'result':{'protocol':{'name':'ZCode Protocol','version':1},'session':{'sessionId':sid,'workspace':workspace,'sessionKind':'interactive','title':'','mode':native_mode,'status':'idle','createdAt':1,'updatedAt':2},'settings':{},'projection':projection,'runtime':{'eventSeq':seq,'stateRevision':7,'pendingRequestIds':[]},'messages':([{'opaqueHistory':'h'*(3*1024*1024)}] if mode=='large-snapshot' else [])}})
+    out({'id':r['id'],'result':{'protocol':{'name':'ZCode Protocol','version':1},'session':{'sessionId':sid,'workspace':workspace,'sessionKind':'interactive','title':'','mode':native_mode,'status':'idle','createdAt':1,'updatedAt':2},'settings':{},'projection':projection,'runtime':{'eventSeq':seq,'stateRevision':revision,'pendingRequestIds':['background-request'] if mode=='plan-v4-pending-read' and method=='session/read' else []},'messages':([{'opaqueHistory':'h'*(3*1024*1024)}] if mode=='large-snapshot' else [])}})

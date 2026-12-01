@@ -39,6 +39,30 @@ It passes unchanged to Worker and final input admission. Deadline expiration doe
 not detach owned IO or reset the timeout. Legacy Route A start_timeout semantics
 remain unchanged.
 
+## Installed ZCode ReadOnly
+
+ZCode 0.18.3 keeps Plan separate from the legacy mode field. On the audited
+bundled CLI, a fresh ReadOnly session starts directly in Plan and the V4
+conversation snapshot confirms `mode: build` and `planEnabled: true`. For a
+cold session on the Build base, the worker applies Plan with the current
+legacy revision before requesting that proof. V4 subscription ID, epoch, exact
+session and event sequence must match. The worker unsubscribes, confirms an
+unchanged idle legacy revision with no pending requests, and pins the same
+revision on the first input.
+
+This path requires the exact audited vendor `zcode.cjs` bundle with SHA-256
+`4d21a0e0fce9d961c80de5f11045cf56d7ccc890aae76f513f3437901e284b1d`.
+The worker checks the selected executable's contents and confirms the same
+regular file identity before admitting input. Other builds must prove Plan via
+an exact legacy `mode: plan`. A modern Guarded or Yolo base under Plan can
+still auto-approve some non-read-only MCP calls. Modern ReadOnly refuses those
+bases and other unaudited configurations before sending input.
+
+An offline scratch probe verified the installed bundle's fresh Plan snapshot
+and Rust's first revision-pinned send at the process boundary. The probe
+intercepted that send and denied network access for the CLI. This leaves live
+model and account qualification open.
+
 ## Guard order
 
 Final Route A spawn acquires Registry before RuntimeState, checks exact current

@@ -26,10 +26,14 @@ use crate::{
     zcode_worker::SpawnGateFactory,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    fs::{self, Metadata, OpenOptions},
     future::Future,
-    path::PathBuf,
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
@@ -40,6 +44,61 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 const QUEUE: usize = 16;
 const EARLY_BYTES: usize = 2 * 1024 * 1024;
+// Installed ZCode 0.18.3 vendor CLI whose Build+Plan behavior was audited.
+const ZCODE_PLAN_BUNDLE_SHA256: [u8; 32] = [
+    0x4d, 0x21, 0xa0, 0xe0, 0xfc, 0xe9, 0xd9, 0x61, 0xc8, 0x0d, 0xe5, 0xf1, 0x10, 0x45, 0xcf, 0x56,
+    0xd7, 0xcc, 0xc8, 0x90, 0xaa, 0xe7, 0x6f, 0x51, 0x3f, 0x34, 0x37, 0x90, 0x1e, 0x28, 0x4b, 0x1d,
+];
+const MAX_ZCODE_PLAN_BUNDLE_BYTES: u64 = 20 * 1024 * 1024;
+
+#[derive(PartialEq, Eq)]
+struct PlanProgramIdentity {
+    device: u64,
+    inode: u64,
+    len: u64,
+    mode: u32,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+impl PlanProgramIdentity {
+    fn of(file: &Metadata) -> Option<Self> {
+        (file.is_file() && file.mode() & 0o111 != 0 && file.len() <= MAX_ZCODE_PLAN_BUNDLE_BYTES)
+            .then(|| Self {
+                device: file.dev(),
+                inode: file.ino(),
+                len: file.len(),
+                mode: file.mode(),
+                modified: (file.mtime(), file.mtime_nsec()),
+                changed: (file.ctime(), file.ctime_nsec()),
+            })
+    }
+    fn matches_path(&self, path: &Path) -> bool {
+        fs::symlink_metadata(path)
+            .ok()
+            .and_then(|m| Self::of(&m))
+            .as_ref()
+            == Some(self)
+    }
+    fn audit(path: &Path, expected: &[u8; 32]) -> Option<Self> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        let identity = Self::of(&file.metadata().ok()?)?;
+        if !identity.matches_path(path) {
+            return None;
+        }
+        let mut digest = Sha256::new();
+        let bytes = io::copy(&mut (&mut file).take(identity.len + 1), &mut digest).ok()?;
+        let actual: [u8; 32] = digest.finalize().into();
+        (bytes == identity.len
+            && actual == *expected
+            && Self::of(&file.metadata().ok()?).as_ref() == Some(&identity)
+            && identity.matches_path(path))
+        .then_some(identity)
+    }
+}
 fn error(code: &str) -> WorkerError {
     WorkerError {
         code: code.into(),
@@ -326,6 +385,7 @@ struct State {
 struct Inner {
     config: Config,
     services: Services,
+    plan_bundle_digest: [u8; 32],
     state: Mutex<State>,
 }
 struct Vault {
@@ -343,6 +403,7 @@ enum Pending {
 struct Wire {
     pending: HashMap<String, Pending>,
     observer: AppServerNativeObserver,
+    plan_projection: Option<oneshot::Sender<codec::PlanProjection>>,
     sid: String,
     reverse_ids: Vec<RequestId>,
     interaction_announcements: HashMap<String, [u8; 32]>,
@@ -582,6 +643,16 @@ impl Job {
 pub struct ZcodeAppServerWorker(Arc<Inner>);
 impl ZcodeAppServerWorker {
     pub fn new(config: Config, services: Services) -> Result<Arc<Self>, WorkerError> {
+        Self::new_with_plan_bundle(config, services, ZCODE_PLAN_BUNDLE_SHA256)
+    }
+    /// A trusted embedding test can supply the digest of its controlled native
+    /// peer. The daemon always uses the built-in pin through `new`.
+    #[doc(hidden)]
+    pub fn new_with_plan_bundle(
+        config: Config,
+        services: Services,
+        plan_bundle_digest: [u8; 32],
+    ) -> Result<Arc<Self>, WorkerError> {
         if !config.home.is_absolute()
             || config.session.validate().is_err()
             || !config.launch.args.is_empty()
@@ -604,6 +675,7 @@ impl ZcodeAppServerWorker {
         Ok(Arc::new(Self(Arc::new(Inner {
             config,
             services,
+            plan_bundle_digest,
             state: Mutex::new(State {
                 used: false,
                 closed: false,
@@ -1160,6 +1232,74 @@ async fn set_mode(
     Ok(reply)
 }
 
+/// ZCode 0.18.3's legacy mode is only the base permission profile. Prove the
+/// separate Plan flag through the private worker's initial V4 snapshot, then
+/// verify that the legacy state used to admit input stayed at the same revision.
+async fn verify_plan(
+    inner: &Inner,
+    job: &Job,
+    wire: &Mutex<Wire>,
+    writes: &mpsc::Sender<Write>,
+    prior: &SnapshotAcknowledgement,
+) -> Result<(), WorkerError> {
+    // On Guarded/Yolo the native Plan overlay can still auto-approve some
+    // non-read-only MCP calls. Only the audited Build+Plan profile qualifies.
+    if prior.session_mode != SessionMode::Build || prior.has_pending_requests {
+        return Err(protocol());
+    }
+    if !prior.projection_ready && (prior.state_revision != 0 || prior.event_seq != 0) {
+        return Err(protocol());
+    }
+    let (send, receive) = oneshot::channel();
+    wire.lock().map_err(|_| protocol())?.plan_projection = Some(send);
+    let sid = &prior.session_id;
+    let connection = random("pult-plan-")?;
+    let id = RequestId::string("plan-proof-subscribe").map_err(|_| protocol())?;
+    let request =
+        OutboundRequest::plan_subscribe(id.clone(), sid, &connection).map_err(|_| protocol())?;
+    let sub = rpc(inner, job, wire, writes, request, "plan-proof-subscribe")
+        .await?
+        .plan_subscribe_ack(&id)
+        .map_err(|_| protocol())?;
+    let mut cancel = job.cancel.subscribe();
+    let mut failure = job.failure.subscribe();
+    live(inner, job)?;
+    let projection = tokio::select! {
+        result = receive => result.map_err(|_| protocol()),
+        _ = cancel.changed() => Err(interrupted()),
+        _ = failure.changed() => Err(failure.borrow().clone().unwrap_or_else(protocol)),
+        _ = tokio::time::sleep_until(inner.config.start_deadline.into()) => Err(error("start_unknown")),
+    }?;
+    if !projection.verifies(&sub, prior) {
+        return Err(protocol());
+    }
+    let id = RequestId::string("plan-proof-unsubscribe").map_err(|_| protocol())?;
+    let request = OutboundRequest::plan_unsubscribe(id.clone(), sid, &connection, &sub)
+        .map_err(|_| protocol())?;
+    rpc(inner, job, wire, writes, request, "plan-proof-unsubscribe")
+        .await?
+        .plan_unsubscribe_ack(&id)
+        .map_err(|_| protocol())?;
+    let id = RequestId::string("plan-proof-read").map_err(|_| protocol())?;
+    let request = OutboundRequest::plan_read(id.clone(), sid).map_err(|_| protocol())?;
+    let ready = rpc(inner, job, wire, writes, request, "plan-proof-read")
+        .await?
+        .snapshot_ack(&id, sid, SnapshotMethod::VerifyPlan)
+        .map_err(|_| protocol())?;
+    if ready.workspace_path != prior.workspace_path
+        || ready.workspace_key != prior.workspace_key
+        || ready.active_turn_id.is_some()
+        || ready.has_pending_requests
+        || ready.session_mode != prior.session_mode
+        || ready.projection_ready != prior.projection_ready
+        || ready.state_revision != prior.state_revision
+        || ready.event_seq != prior.event_seq
+    {
+        return Err(protocol());
+    }
+    Ok(())
+}
+
 async fn owned_blocking<T: Send + 'static>(
     inner: &Arc<Inner>,
     job: &Arc<Job>,
@@ -1483,6 +1623,15 @@ fn reader(
                 let incoming = codec::decode_frame(frame.as_bytes()).map_err(|_| protocol())?;
                 match incoming {
                     Incoming::Advisory => {}
+                    Incoming::PlanProjection(projection) => {
+                        wire.lock()
+                            .map_err(|_| protocol())?
+                            .plan_projection
+                            .take()
+                            .ok_or_else(protocol)?
+                            .send(projection)
+                            .map_err(|_| protocol())?;
+                    }
                     Incoming::Response(response) => {
                         let key = match response.id() {
                             RequestId::String(s) => s.clone(),
@@ -1694,6 +1843,16 @@ async fn turn(
     launch
         .args
         .extend(codec::APP_SERVER_ARGV.into_iter().map(Into::into));
+    let plan_program = if inner.config.native_mode == SessionMode::Plan {
+        let program = launch.program.clone();
+        let expected = inner.plan_bundle_digest;
+        owned_blocking(&inner, &job, move || {
+            Ok(PlanProgramIdentity::audit(&program, &expected))
+        })
+        .await?
+    } else {
+        None
+    };
     let prepared_launch = Process::prepare_launch(launch, framing()?, StderrPolicy::CountOnly)
         .await
         .map_err(|_| unavailable())?;
@@ -1756,6 +1915,7 @@ async fn turn(
     let wire = Arc::new(Mutex::new(Wire {
         pending: HashMap::new(),
         observer,
+        plan_projection: None,
         sid: native_sid.clone(),
         reverse_ids: Vec::new(),
         interaction_announcements: HashMap::new(),
@@ -1822,7 +1982,34 @@ async fn turn(
     }
     let mut ready = ack;
     let desired_mode = inner.config.native_mode;
-    if !ready.projection_ready {
+    let mut plan_revision = None;
+    if desired_mode == SessionMode::Plan {
+        if method == SnapshotMethod::Resume && ready.session_mode != desired_mode {
+            let revision = ready.state_revision;
+            ready = set_mode(
+                &inner,
+                &job,
+                &wire,
+                &writes,
+                &ready,
+                desired_mode,
+                "set-mode",
+            )
+            .await?;
+            if ready.session_mode != desired_mode && ready.state_revision <= revision {
+                return Err(protocol());
+            }
+        }
+        if !ready.projection_ready || ready.session_mode != desired_mode {
+            let identity = plan_program.ok_or_else(unavailable)?;
+            verify_plan(&inner, &job, &wire, &writes, &ready).await?;
+            let program = inner.config.launch.program.clone();
+            if !owned_blocking(&inner, &job, move || Ok(identity.matches_path(&program))).await? {
+                return Err(unavailable());
+            }
+            plan_revision = Some(ready.state_revision);
+        }
+    } else if !ready.projection_ready {
         // With the installed CLI, repeating the initial mode does not produce
         // a projection. Ask for a narrower mode to materialize it without
         // raising authority. Some versions report the pre-transition mode.
@@ -1869,7 +2056,7 @@ async fn turn(
         )
         .await?;
     }
-    if ready.session_mode != desired_mode {
+    if ready.session_mode != desired_mode && plan_revision.is_none() {
         return Err(protocol());
     }
     let service = inner.services.store.clone();
@@ -1893,6 +2080,9 @@ async fn turn(
         .await?
         .subscribe_ack(&id, &native_sid)
         .map_err(|_| protocol())?;
+    if plan_revision.is_some() && subscribed.event_seq != ready.event_seq {
+        return Err(protocol());
+    }
     // Replay cannot acknowledge this not-yet-enqueued host input. Validate it
     // strictly nevertheless; unsupported replay data fails closed.
     for event in subscribed.untrusted_events() {
@@ -1929,16 +2119,18 @@ async fn turn(
     .await
     .map_err(|_| unavailable())??;
     let send_id = RequestId::string("first-send").map_err(|_| protocol())?;
-    let frame = prepared(
-        OutboundRequest::send(
-            send_id.clone(),
-            &native_sid,
-            attempt.host_input_id(),
-            attempt.host_query_id(),
-            &content,
-        )
-        .map_err(|_| protocol())?,
-    )?;
+    let mut request = OutboundRequest::send(
+        send_id.clone(),
+        &native_sid,
+        attempt.host_input_id(),
+        attempt.host_query_id(),
+        &content,
+    )
+    .map_err(|_| protocol())?;
+    if let Some(revision) = plan_revision {
+        request = request.at_revision(revision).map_err(|_| protocol())?;
+    }
+    let frame = prepared(request)?;
     let factory = inner.services.input_gate.clone();
     let a = attempt.clone();
     let initial = snapshot.clone();

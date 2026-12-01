@@ -297,6 +297,37 @@ impl OutboundRequest {
             params,
         })
     }
+    pub fn plan_subscribe(id: RequestId, session_id: &str, connection: &str) -> Result<Self> {
+        let topic = conversation_topic(session_id)?;
+        identifier(connection)?;
+        Ok(Self {
+            id,
+            method: "v4/conversation/subscribe",
+            params: json!({"topic":topic,"clientMode":"desktop-continuous","connectionId":connection}),
+        })
+    }
+    pub fn plan_unsubscribe(
+        id: RequestId,
+        session_id: &str,
+        connection: &str,
+        subscription: &PlanSubscription,
+    ) -> Result<Self> {
+        let topic = conversation_topic(session_id)?;
+        identifier(connection)?;
+        Ok(Self {
+            id,
+            method: "v4/conversation/unsubscribe",
+            params: json!({"topic":topic,"connectionId":connection,"subscriptionId":subscription.id}),
+        })
+    }
+    pub fn plan_read(id: RequestId, session_id: &str) -> Result<Self> {
+        identifier(session_id)?;
+        Ok(Self {
+            id,
+            method: "session/read",
+            params: json!({"sessionId":session_id}),
+        })
+    }
     /// Encoding does not mean delivery. Unknown send outcomes must never be automatically replayed.
     pub fn send(
         id: RequestId,
@@ -314,6 +345,13 @@ impl OutboundRequest {
             method: "session/send",
             params: json!({"sessionId":session_id,"inputId":input_id,"queryId":query_id,"content":content}),
         })
+    }
+    pub fn at_revision(mut self, revision: u64) -> Result<Self> {
+        if self.method != "session/send" || revision > JS_SAFE_INTEGER {
+            return Err(ProtocolError::Unsupported);
+        }
+        self.params["expectedRevision"] = json!(revision);
+        Ok(self)
     }
     pub fn close(id: RequestId, session_id: &str) -> Result<Self> {
         identifier(session_id)?;
@@ -361,6 +399,7 @@ pub enum Incoming {
     Reverse(ReverseRequest),
     Notification(BoundedNotification),
     Advisory,
+    PlanProjection(PlanProjection),
 }
 /// Recognized, bounded observability only. It must never mint Driver or owner authority.
 pub struct BoundedNotification {
@@ -411,6 +450,7 @@ pub enum SnapshotMethod {
     Create,
     Resume,
     SetMode,
+    VerifyPlan,
 }
 /// Pinned identity/header extraction only; opaque sections are NOT fully schema validated.
 pub struct SnapshotAcknowledgement {
@@ -422,6 +462,7 @@ pub struct SnapshotAcknowledgement {
     pub state_revision: u64,
     pub event_seq: u64,
     pub active_turn_id: Option<String>,
+    pub has_pending_requests: bool,
     pub projection_ready: bool,
     opaque_snapshot: Value,
 }
@@ -429,6 +470,35 @@ impl SnapshotAcknowledgement {
     /// Untrusted bounded data for a future projection parser. It conveys no execution authority.
     pub fn untrusted_snapshot(&self) -> &Value {
         &self.opaque_snapshot
+    }
+}
+pub struct PlanSubscription {
+    id: String,
+    epoch: String,
+}
+/// Initial, complete V4 conversation snapshot carrying the separate native Plan flag.
+pub struct PlanProjection {
+    session_id: String,
+    subscription_id: String,
+    epoch: String,
+    mode: SessionMode,
+    plan_enabled: bool,
+    seq: u64,
+    revision: u64,
+}
+impl PlanProjection {
+    pub fn verifies(
+        &self,
+        subscription: &PlanSubscription,
+        prior: &SnapshotAcknowledgement,
+    ) -> bool {
+        self.session_id == prior.session_id
+            && self.subscription_id == subscription.id
+            && self.epoch == subscription.epoch
+            && self.mode == prior.session_mode
+            && self.plan_enabled
+            && self.seq == prior.event_seq
+            && self.revision == 0
     }
 }
 impl Response {
@@ -513,6 +583,30 @@ impl Response {
                 .map(|v| v.as_bool().ok_or(ProtocolError::InvalidShape))
                 .transpose()?,
         })
+    }
+    pub fn plan_subscribe_ack(self, expected: &RequestId) -> Result<PlanSubscription> {
+        let v = self.result(expected)?;
+        let o = object(&v)?;
+        fields(o, &["ack"], &[])?;
+        let ack = object(&o["ack"])?;
+        fields(
+            ack,
+            &["subscriptionId", "mode", "logEpoch"],
+            &["openTiming"],
+        )?;
+        if ack["mode"] != "snapshot" {
+            return Err(ProtocolError::Unsupported);
+        }
+        if let Some(timing) = ack.get("openTiming") {
+            object(timing)?;
+        }
+        Ok(PlanSubscription {
+            id: id_field(ack, "subscriptionId")?.into(),
+            epoch: id_field(ack, "logEpoch")?.into(),
+        })
+    }
+    pub fn plan_unsubscribe_ack(self, expected: &RequestId) -> Result<()> {
+        fields(object(&self.result(expected)?)?, &[], &[])
     }
     /// The caller supplies the pending request method, never a peer-provided authorization tag.
     pub fn snapshot_ack(
@@ -624,7 +718,8 @@ impl Response {
         if let Some(v) = runtime.get("activeTurnKind") {
             enum_string(v, &["regular", "compact", "rewind"])?;
         }
-        for id in array(&runtime["pendingRequestIds"], 0, MAX_NODES)? {
+        let pending_requests = array(&runtime["pendingRequestIds"], 0, MAX_NODES)?;
+        for id in pending_requests {
             identifier(id.as_str().ok_or(ProtocolError::InvalidShape)?)?;
         }
         let messages = o["messages"]
@@ -632,15 +727,14 @@ impl Response {
             .ok_or(ProtocolError::InvalidShape)?;
         // Installed ZCode 0.18.3 initially returns a blank projection while
         // the authoritative create header already matches. Only a pristine
-        // create may defer projection correlation to a follow-up setMode.
+        // create may defer projection correlation. Plan also brackets its V4
+        // proof with a read of that same pristine legacy state.
         if !(projection_ready
-            || (method == SnapshotMethod::Create
+            || (matches!(method, SnapshotMethod::Create | SnapshotMethod::VerifyPlan)
                 && projection_id == "unknown"
                 && session["status"] == "idle"
                 && active_turn_id.is_none()
-                && runtime["pendingRequestIds"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty)
+                && pending_requests.is_empty()
                 && messages.is_empty()
                 && projection.get("status").is_some_and(|v| v == "idle")
                 && projection.get("turnCount").and_then(Value::as_u64) == Some(0)
@@ -674,6 +768,7 @@ impl Response {
             state_revision,
             event_seq,
             active_turn_id,
+            has_pending_requests: !pending_requests.is_empty(),
             projection_ready,
             opaque_snapshot: v,
         })
@@ -1099,6 +1194,7 @@ pub fn decode_frame_with_limits(frame: &[u8], limits: DecodeLimits) -> Result<In
     let method = string_field(o, "method", 128, true)?;
     if !o.contains_key("id") {
         return match method {
+            "v4/conversation/frame" => plan_projection(&o["params"]).map(Incoming::PlanProjection),
             "session/event" => {
                 session_event_envelope(&o["params"])?;
                 if o["params"]["type"] == "turn.started" {
@@ -1141,6 +1237,87 @@ pub fn decode_frame_with_limits(frame: &[u8], limits: DecodeLimits) -> Result<In
     }
     let id = RequestId::parse(o.get("id").ok_or(ProtocolError::Unsupported)?)?;
     reverse(id, method, &o["params"], body).map(Incoming::Reverse)
+}
+fn conversation_topic(session_id: &str) -> Result<String> {
+    identifier(session_id)?;
+    if session_id.contains('/') {
+        return Err(ProtocolError::InvalidShape);
+    }
+    Ok(format!("conversation/{session_id}"))
+}
+fn plan_projection(value: &Value) -> Result<PlanProjection> {
+    let outer = object(value)?;
+    fields(
+        outer,
+        &[
+            "wireVersion",
+            "kind",
+            "deliveryKind",
+            "logicalFrameId",
+            "logicalFrameOrdinal",
+            "topic",
+            "subscriptionId",
+            "frame",
+        ],
+        &[],
+    )?;
+    if outer["wireVersion"] != 3
+        || outer["kind"] != "complete"
+        || outer["deliveryKind"] != "initial"
+        || outer["logicalFrameOrdinal"] != 1
+    {
+        return Err(ProtocolError::Unsupported);
+    }
+    let subscription_id = id_field(outer, "subscriptionId")?;
+    if id_field(outer, "logicalFrameId")? != format!("{subscription_id}-lf-1") {
+        return Err(ProtocolError::CorrelationMismatch);
+    }
+    let frame = object(&outer["frame"])?;
+    fields(
+        frame,
+        &[
+            "topic",
+            "subscriptionId",
+            "sentAt",
+            "fromSeq",
+            "toSeq",
+            "payload",
+        ],
+        &[],
+    )?;
+    let seq = uint(&frame["toSeq"])?;
+    uint(&frame["sentAt"])?;
+    let payload = object(&frame["payload"])?;
+    fields(payload, &["kind", "snapshot"], &[])?;
+    if payload["kind"] != "snapshot" {
+        return Err(ProtocolError::Unsupported);
+    }
+    let snapshot = object(&payload["snapshot"])?;
+    let session_id = id_field(snapshot, "sessionId")?;
+    let topic = conversation_topic(session_id)?;
+    if outer["topic"] != topic
+        || frame["topic"] != topic
+        || id_field(frame, "subscriptionId")? != subscription_id
+        || uint(&frame["fromSeq"])? != seq
+        || uint(&snapshot["seq"])? != seq
+    {
+        return Err(ProtocolError::CorrelationMismatch);
+    }
+    if snapshot["protocolVersion"] != 1 {
+        return Err(ProtocolError::Unsupported);
+    }
+    let config = object(&snapshot["config"])?;
+    Ok(PlanProjection {
+        session_id: session_id.into(),
+        subscription_id: subscription_id.into(),
+        epoch: id_field(snapshot, "logEpoch")?.into(),
+        mode: SessionMode::parse(&config["mode"])?,
+        plan_enabled: config["planEnabled"]
+            .as_bool()
+            .ok_or(ProtocolError::InvalidShape)?,
+        seq,
+        revision: uint(&snapshot["revision"])?,
+    })
 }
 // Observed v1 notifications are discarded after bounded validation. Even a
 // ready/unloaded state carries no creation, routing or process-cleanup proof.
