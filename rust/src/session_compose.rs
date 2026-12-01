@@ -79,6 +79,11 @@ pub(crate) async fn start(
         .to_owned();
     let body = params.as_object_mut().ok_or_else(invalid)?;
     let claim = body.remove("draft");
+    let remember = body
+        .remove("rememberAccess")
+        .map(|value| value.as_bool().ok_or_else(invalid))
+        .transpose()?
+        .unwrap_or(false);
     let reserve = body
         .remove("reserveOnly")
         .map(|value| value.as_bool().ok_or_else(invalid))
@@ -113,11 +118,17 @@ pub(crate) async fn start(
         .then(|| prompt_hash(&text, attachments.as_ref()))
         .transpose()?;
     let copy = request.clone();
-    let lease = blocking(&state, move |state| {
-        state
+    let remember_params =
+        (remember && !reserve && has_prompt && client == ClientKind::Shell).then(|| params.clone());
+    let (lease, remember) = blocking(&state, move |state| {
+        let lease = state
             .session_commands
             .drafts
-            .begin(&state.home, &copy, claim.as_ref())
+            .begin(&state.home, &copy, claim.as_ref())?;
+        let remember = remember_params
+            .as_ref()
+            .and_then(crate::session_folder::RememberAccess::capture);
+        Ok((lease, remember))
     })
     .await?;
     let record =
@@ -158,7 +169,7 @@ pub(crate) async fn start(
         ));
     }
     let Some(digest) = dispatch else {
-        return finish(state, lease, reply).await;
+        return finish(state, lease, reply, None).await;
     };
     let (key, _) = api::lookup(state.clone(), api::name(&reply)?).await?;
     let command = state.session_commands.reserve(&key.name, false)?;
@@ -190,7 +201,7 @@ pub(crate) async fn start(
             write(&state, receipt).await?;
             reply["phase"] = json!("running");
             reply["promptSent"] = json!(true);
-            finish(state, lease, reply).await
+            finish(state, lease, reply, remember).await
         }
         Err(problem) if matches!(problem.code, "runtime_unavailable" | "network_denied") => {
             // These errors arise from initialization and network admission,
@@ -213,9 +224,17 @@ async fn finish(
     state: Arc<State>,
     lease: crate::drafts::Lease,
     reply: Value,
+    remember: Option<crate::session_folder::RememberAccess>,
 ) -> Result<Box<RawValue>> {
-    // The durable reply remains authoritative if draft cleanup fails. A
-    // retry will report the same outcome, and cannot delete a newer draft.
-    let _ = blocking(&state, move |state| lease.consume(&state.home)).await;
+    // A preference write or draft cleanup cannot undo native acceptance.
+    let _ = blocking(&state, move |state| {
+        if let Some(remember) = remember
+            && remember.save(&state).is_err()
+        {
+            eprintln!("accepted chat could not preserve folder access preference");
+        }
+        lease.consume(&state.home)
+    })
+    .await;
     raw(reply)
 }

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectClient } from '../../dist/cli/client.js'
 import { createDraftStore } from '../../dist/core/drafts.js'
+import { createFolderStore } from '../../dist/core/folders.js'
 import { createStartJournal } from '../../dist/core/startJournal.js'
 import { defaultConfig } from '../../dist/core/config.js'
 import { createLogger } from '../../dist/core/log.js'
@@ -57,6 +58,7 @@ const firstSent = text => frames().filter(frame => frame.method === 'turn/start'
 const userEvents = name => readCompleteJsonl(join(home, 'events/journal.jsonl')).filter(e => e.sessionId === name && e.kind === 'message.user')
 const journal = createStartJournal(join(home, 'start'))
 const draftStore = createDraftStore(paths.drafts)
+const recalled = () => createFolderStore(paths.folders).recall(project)
 const owner = 'first-window'
 const base = { kind: 'codex', cwd: project, approval: 'read-only', origin: 'user' }
 
@@ -79,10 +81,13 @@ try {
 
   const folder = (await client.request('agent.preflight', { cwd: project })).folder
   const stamp = { key: folder.key, dev: folder.dev, ino: folder.ino }
-  const compose = { ...base, requestId, folder: stamp, prompt: 'first prompt', draft: { id: requestId, rev: 2, owner } }
+  const compose = {
+    ...base, requestId, folder: stamp, prompt: 'first prompt', rememberAccess: true, approvalOrigin: 'explicit',
+    draft: { id: requestId, rev: 2, owner },
+  }
   await assert.rejects(client.request('agent.start', { ...compose, draft: { ...compose.draft, rev: 1 } }), code('draft_conflict'))
   await assert.rejects(client.request('agent.start', { ...compose, draft: { ...compose.draft, owner: 'other' } }), code('draft_owned'))
-  await assert.rejects(client.request('agent.start', { ...compose, origin: 'link', approval: 'full', confirm: true }), code('link_full_refused'))
+  await assert.rejects(client.request('agent.start', { ...compose, origin: 'link', approval: 'full', approvalOrigin: undefined, confirm: true }), code('link_full_refused'))
   assert.equal(journal.get(requestId), null)
 
   writeFileSync(join(native, 'block-probe'), '')
@@ -95,6 +100,7 @@ try {
   try {
     assert.equal(journal.get(requestId).error.code, 'send_unknown')
     assert.ok(!existsSync(join(native, 'messages.jsonl')))
+    assert.equal(recalled().access, undefined)
     await assert.rejects(client.request('draft.claim', { id: requestId, owner: 'other' }), code('draft_starting'))
     await assert.rejects(client.request('draft.remove', { id: requestId, owner }), code('draft_starting'))
     await assert.rejects(client.request('agent.start', compose), code('draft_starting'))
@@ -104,6 +110,7 @@ try {
   assert.equal(sent.promptSent, true)
   assert.equal(journal.get(requestId).phase, 'running')
   assert.equal(draftStore.get(requestId), null)
+  assert.equal(recalled().access, 'read-only')
   await assert.rejects(client.request('draft.put', { id: requestId, baseRev: 0, owner, data: { text: 'late save' } }), code('draft_conflict'))
   const retry = await client.request('agent.start', { ...compose, prompt: 'different text' })
   assert.deepEqual([retry.name, retry.promptSent, retry.duplicate, retry.promptDiffers], [sent.name, true, true, true])
@@ -111,10 +118,14 @@ try {
   assert.equal(userEvents(sent.name).length, 1)
 
   const attachmentId = randomUUID()
-  const attachClaim = { ...base, requestId: attachmentId, draft: { id: attachmentId, rev: 1, owner } }
+  const attachClaim = {
+    ...base, approval: 'workspace', requestId: attachmentId, rememberAccess: true, approvalOrigin: 'explicit',
+    draft: { id: attachmentId, rev: 1, owner },
+  }
   await client.request('draft.put', { id: attachmentId, baseRev: 0, data: { text: '' }, owner })
   const reservation = await client.request('agent.start', { ...attachClaim, reserveOnly: true })
   assert.equal(reservation.phase, 'name-reserved')
+  assert.equal(recalled().access, 'read-only')
   assert.equal(reservation.requestId, attachmentId)
   assert.equal(draftStore.get(attachmentId).rev, 1)
   assert.equal((await client.request('agent.list')).sessions.some(row => row.name === reservation.name), false)
@@ -133,6 +144,7 @@ try {
   const badPath = { ...attachment, path: storedPath('another-owner') }
   await assert.rejects(client.request('agent.start', { ...attached, attachments: [badPath] }), code('invalid_params'))
   assert.equal((await client.request('agent.startStatus', { requestId: attachmentId })).phase, 'name-reserved')
+  assert.equal(recalled().access, 'read-only')
 
   await stopRust()
   await startRust()
@@ -141,6 +153,7 @@ try {
   const sentAttachment = await client.request('agent.start', attached)
   assert.equal(sentAttachment.name, reservation.name)
   assert.equal(sentAttachment.promptSent, true)
+  assert.equal(recalled().access, 'workspace')
   assert.equal(draftStore.get(attachmentId), null)
   const nativeImage = frames().filter(frame => frame.method === 'turn/start'
     && frame.params.input.some(item => item.type === 'localImage' && item.path === attachment.path))
@@ -164,16 +177,30 @@ try {
   assert.equal((await client.request('agent.start', { ...base, name: discarded.name })).name, discarded.name)
 
   const unknownId = randomUUID()
-  const unknown = { ...base, requestId: unknownId, prompt: 'lost-ack', draft: { id: unknownId, rev: 1, owner } }
+  const unknown = {
+    ...base, approval: 'ask', requestId: unknownId, prompt: 'lost-ack', rememberAccess: true, approvalOrigin: 'explicit',
+    draft: { id: unknownId, rev: 1, owner },
+  }
   await client.request('draft.put', { id: unknownId, baseRev: 0, data: { text: unknown.prompt }, owner })
   const withheld = await client.request('agent.start', unknown)
   assert.equal(withheld.promptError.code, 'send_unknown')
   assert.equal(withheld.promptSent, false)
   assert.equal(firstSent(unknown.prompt).length, 1)
   assert.equal(draftStore.get(unknownId).rev, 1)
+  assert.equal(recalled().access, 'workspace')
   await stopRust()
   await startRust()
   const duplicate = await client.request('agent.start', compose)
+  assert.equal(recalled().access, 'workspace', 'known duplicate did not reapply its old preference')
+  const cli = await connectClient(paths, { client: 'cli', timeoutMs: 12000 })
+  try {
+    const accepted = await cli.request('agent.start', {
+      ...base, approval: 'read-only', requestId: randomUUID(), prompt: 'CLI does not remember folder access',
+      rememberAccess: true, approvalOrigin: 'explicit',
+    })
+    assert.equal(accepted.promptSent, true)
+    assert.equal(recalled().access, 'workspace')
+  } finally { cli.close() }
   assert.equal(duplicate.name, sent.name)
   assert.equal(duplicate.duplicate, true)
   const recovered = await client.request('agent.start', unknown)

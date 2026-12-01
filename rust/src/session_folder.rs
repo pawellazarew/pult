@@ -7,7 +7,8 @@ use crate::session_runtime_api::{Result, error, invalid, raw};
 use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +16,20 @@ use std::sync::Arc;
 // Node writes at most 500 ordinary entries. Allow sizable paths and preserve
 // the read-only fallback for legacy, malformed or oversized preference files.
 const MAX_FOLDERS_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_FOLDER_HISTORY: usize = 500;
+
+fn folder_bytes(
+    home: &Path,
+) -> std::result::Result<Option<Vec<u8>>, crate::registry::owner_private_file::ReadError> {
+    read(
+        home,
+        Path::new("folders.json"),
+        MAX_FOLDERS_BYTES,
+        Policy {
+            private_config: true,
+        },
+    )
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Folder {
@@ -102,17 +117,10 @@ impl Folder {
         if mapped {
             view["mapped"] = json!(true);
         }
-        let stored = read(
-            home,
-            Path::new("folders.json"),
-            MAX_FOLDERS_BYTES,
-            Policy {
-                private_config: true,
-            },
-        )
-        .ok()
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let stored = folder_bytes(home)
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let Some(stored) = stored else {
             return view;
         };
@@ -149,6 +157,155 @@ fn copy_date(view: &mut Value, row: &Value, key: &str) {
         .filter(|text| crate::session_model::date_millis(text).is_some())
     {
         view[key] = json!(date);
+    }
+}
+
+/// A start may remember only the exact folder incarnation it originally saw.
+pub(crate) struct RememberAccess {
+    path: PathBuf,
+    folder: Folder,
+    approval: String,
+    provider: crate::turn_snapshot::Provider,
+    consent_rev: Option<u64>,
+}
+
+impl RememberAccess {
+    pub(crate) fn capture(params: &Value) -> Option<Self> {
+        use crate::turn_snapshot::Provider;
+        if params["scope"] == "general" || params["approvalOrigin"] != "explicit" {
+            return None;
+        }
+        let approval = params["approval"].as_str()?;
+        if !matches!(
+            approval,
+            "read-only" | "ask" | "workspace" | "full" | "inherit"
+        ) {
+            return None;
+        }
+        let is_wide = matches!(approval, "full" | "inherit");
+        if params["origin"] == "link" && is_wide {
+            return None;
+        }
+        let path = PathBuf::from(params["cwd"].as_str()?);
+        if !path.is_absolute() {
+            return None;
+        }
+        let folder = Folder::inspect(&path, true)?;
+        if is_wide && Path::new(&folder.stamp.key) != folder.cwd {
+            return None;
+        }
+        if let Some(stamp) = params.get("folder")
+            && !Stamp::parse(stamp).is_some_and(|stamp| folder.matches(&stamp))
+        {
+            return None;
+        }
+        let provider = match params["kind"].as_str() {
+            Some("codex") => Provider::Codex,
+            Some("zcode") => Provider::Zcode,
+            _ => Provider::Claude,
+        };
+        Some(Self {
+            path,
+            folder,
+            approval: approval.into(),
+            provider,
+            consent_rev: params["consentRev"].as_u64(),
+        })
+    }
+
+    pub(crate) fn save(self, state: &State) -> anyhow::Result<()> {
+        let home = &state.home;
+        let _owner = state
+            .session_commands
+            .folder_access
+            .lock()
+            .map_err(|_| anyhow::anyhow!("folder store lock"))?;
+        if Folder::inspect(&self.path, true).as_ref() != Some(&self.folder) {
+            return Ok(());
+        }
+        let full = self.approval == "full"
+            || self.approval == "inherit"
+                && settings(home, state.test_mode)
+                    .map_err(|_| anyhow::anyhow!("Claude settings are unavailable"))?
+                    .effective_mode(&self.folder.cwd, None)
+                    .map_err(|_| anyhow::anyhow!("Claude settings are unavailable"))?
+                    == "bypassPermissions";
+        if full {
+            let consent = crate::runtime_state::consent(state)
+                .map_err(|_| anyhow::anyhow!("consent is unavailable"))?;
+            let facts = consent
+                .lock()
+                .map_err(|_| anyhow::anyhow!("consent lock"))?
+                .read()?
+                .facts();
+            if !facts.covers(self.provider) || self.consent_rev.is_some_and(|rev| rev != facts.rev)
+            {
+                return Ok(());
+            }
+        }
+        let previous = folder_bytes(home)?;
+        let mut document = if let Some(bytes) = &previous {
+            serde_json::from_slice::<Value>(bytes)?
+        } else {
+            json!({"version":1,"rev":0,"folders":{}})
+        };
+        let rev = document["rev"].as_u64().unwrap_or(0);
+        anyhow::ensure!(
+            document["version"] == 1 && rev < crate::journal::MAX_EVENT_ID,
+            "folder store profile changed"
+        );
+        let records = document["folders"]
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("folder store rows are invalid"))?;
+        let key = self.folder.stamp.key;
+        let mut record = records
+            .remove(&key)
+            .filter(|row| {
+                row["dev"] == self.folder.stamp.dev && row["ino"] == self.folder.stamp.ino
+            })
+            .unwrap_or_else(|| json!({}));
+        let time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        record["display"] = json!(crate::host_paths::lexical_absolute(&self.path));
+        record["dev"] = json!(self.folder.stamp.dev);
+        record["ino"] = json!(self.folder.stamp.ino);
+        record["access"] = json!(self.approval);
+        record["accessSetAt"] = json!(time);
+        record["lastUsedAt"] = json!(time);
+        records.insert(key, record);
+        let excess = records.len().saturating_sub(MAX_FOLDER_HISTORY);
+        if excess != 0 {
+            let mut plain: Vec<_> = records
+                .iter()
+                .filter(|(_, row)| row["access"].as_str().is_none())
+                .map(|(key, row)| (row["lastUsedAt"].as_str().unwrap_or_default(), key))
+                .collect();
+            plain.sort_unstable();
+            let remove: Vec<_> = plain
+                .into_iter()
+                .take(excess)
+                .map(|(_, key)| key.clone())
+                .collect();
+            for key in remove {
+                records.remove(&key);
+            }
+        }
+        document["rev"] = json!(rev + 1);
+        let bytes = serde_json::to_vec(&document)?;
+        anyhow::ensure!(
+            bytes.len() as u64 + 1 <= MAX_FOLDERS_BYTES,
+            "folder store capacity"
+        );
+        let mut temporary = tempfile::NamedTempFile::new_in(home)?;
+        temporary.write_all(&bytes)?;
+        temporary.write_all(b"\n")?;
+        temporary.as_file().sync_all()?;
+        anyhow::ensure!(
+            folder_bytes(home)? == previous,
+            "folder store changed before commit"
+        );
+        temporary.persist(home.join("folders.json"))?;
+        File::open(home)?.sync_all()?;
+        Ok(())
     }
 }
 
