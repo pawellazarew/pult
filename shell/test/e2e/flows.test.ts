@@ -835,10 +835,20 @@ it('редактор флоу запускает параллельные вет
 
     const target = path.join(h.home, 'export.json')
     await h.app.evaluate(({ session }, dest) => {
-      session.defaultSession.once('will-download', (_event, item) => item.setSavePath(dest))
+      session.defaultSession.once('will-download', (_event, item) => {
+        item.setSavePath(dest)
+        item.once('done', (_event, state) => {
+          Reflect.set(globalThis, 'pultFlowExportState', state)
+        })
+      })
     }, target)
     await editor.getByRole('button', { name: 'Экспорт' }).click()
-    assert.ok(await waitFor(async () => existsSync(target)), 'Экспорт не создал JSON-файл')
+    let exportState: string | undefined
+    assert.ok(await waitFor(async () => {
+      exportState = await h.app.evaluate(() => Reflect.get(globalThis, 'pultFlowExportState') as string | undefined)
+      return exportState !== undefined
+    }), 'Electron не сообщил о завершении экспорта')
+    assert.equal(exportState, 'completed')
     const saved = JSON.parse(readFileSync(target, 'utf8'))
     assert.ok(saved.edges.some((e: { on: string; to: string }) => e.on === 'error' && e.to === 'recover'))
     assert.deepEqual(saved.nodes.find((n: { kind: string }) => n.kind === 'parallel').config.branches, ['alpha', 'broken'])
