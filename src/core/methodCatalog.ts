@@ -108,12 +108,80 @@ export const RPC_CATALOG = {
     {
       "name": "agent.configure",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.configure.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Owner changes to model, effort, service tier and explicitly selected access take effect on the next turn. Browser and inherited access configuration and folder preferences are partial.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "serviceTier": {
+            "type": "string",
+            "enum": [
+              "default",
+              "fast"
+            ]
+          },
+          "approval": {
+            "type": "string",
+            "enum": [
+              "read-only",
+              "ask",
+              "workspace",
+              "full"
+            ]
+          },
+          "confirm": {
+            "type": "boolean"
+          },
+          "consentRev": {
+            "type": "integer"
+          },
+          "grant": {
+            "type": "string",
+            "enum": [
+              "cli-once"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "changes": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "when": {
+            "type": "string",
+            "enum": [
+              "next_turn"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "changes",
+          "when"
+        ],
+        "additionalProperties": true
+      }
     },
     {
       "name": "agent.export",
@@ -5589,9 +5657,10 @@ export interface RustFoundationResults {
   "usage.get": { "usage": Array<{ "session": string; "provider": string; "totalCostUsd": number | null; "inputTokens": number | null; "outputTokens": number | null; "cacheReadTokens": number | null; "turns": number; "rateLimit": { [key: string]: unknown } | null }> }
 }
 
-export type RustPartialMethod = "agent.list" | "agent.prompt" | "agent.question.answer" | "agent.queue.move" | "agent.queue.remove" | "agent.queue.resume" | "agent.queue.send" | "agent.retry" | "agent.start" | "agent.stop" | "agent.wait" | "folders.recent" | "perm.list" | "perm.request" | "perm.resolve"
+export type RustPartialMethod = "agent.configure" | "agent.list" | "agent.prompt" | "agent.question.answer" | "agent.queue.move" | "agent.queue.remove" | "agent.queue.resume" | "agent.queue.send" | "agent.retry" | "agent.start" | "agent.stop" | "agent.wait" | "folders.recent" | "perm.list" | "perm.request" | "perm.resolve"
 
 export interface RustPartialParams {
+  "agent.configure": { "name": string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once" }
   "agent.list": Record<string, never>
   "agent.prompt": { "name": string; "text": string; "attachments"?: Array<{ "path": string; "name": string; "mime": string; "bytes": number; "kind": "file" | "directory" | "file-reference" }>; "queue"?: boolean; "interrupt"?: boolean; "steer"?: boolean }
   "agent.question.answer": { "name": string; "questionId": number; "answers": Array<string> }
@@ -5610,6 +5679,7 @@ export interface RustPartialParams {
 }
 
 export interface RustPartialResults {
+  "agent.configure": { "name": string; "changes": { [key: string]: unknown }; "when": "next_turn"; [key: string]: unknown }
   "agent.list": { "sessions": Array<{ "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; "status": "cold" | "idle" | "working" | "blocked_permission" | "blocked_question" | "limited" | "interrupted" | "failed" | "done"; "pendingPermissions": number; "liveApproval": "read-only" | "ask" | "workspace" | "full" | "inherit" | null; [key: string]: unknown }> }
   "agent.prompt": { "turnId": string } | { "queued": true; "id": string }
   "agent.question.answer": { "turnId": string }

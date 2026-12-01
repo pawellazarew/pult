@@ -105,12 +105,35 @@
     {
       "name": "agent.configure",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.configure.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Owner changes to model, effort, service tier and explicitly selected access take effect on the next turn. Browser and inherited access configuration and folder preferences are partial.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "model": { "type": "string" },
+          "effort": { "type": "string" },
+          "serviceTier": { "type": "string", "enum": ["default", "fast"] },
+          "approval": { "type": "string", "enum": ["read-only", "ask", "workspace", "full"] },
+          "confirm": { "type": "boolean" },
+          "consentRev": { "type": "integer" },
+          "grant": { "type": "string", "enum": ["cli-once"] }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "changes": { "type": "object", "additionalProperties": true },
+          "when": { "type": "string", "enum": ["next_turn"] }
+        },
+        "required": ["name", "changes", "when"],
+        "additionalProperties": true
+      }
     },
     {
       "name": "agent.export",

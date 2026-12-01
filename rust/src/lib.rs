@@ -65,6 +65,7 @@ mod runtime_state;
 mod schedules;
 mod session_api;
 mod session_compose;
+mod session_configuration;
 pub mod session_create;
 mod session_folder;
 pub mod session_live;
@@ -133,7 +134,8 @@ pub const PROTOCOL: u64 = 1;
 pub const MAX_LINE: usize = 1024 * 1024;
 // Catalog inventory spans roles. Owner transport rejects ask-only methods
 // before ordinary session dispatch; scoped hello advertises its own methods.
-pub const PARTIAL: [&str; 15] = [
+pub const PARTIAL: [&str; 16] = [
+    "agent.configure",
     "agent.start",
     "agent.list",
     "agent.prompt",

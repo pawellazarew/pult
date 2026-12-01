@@ -13,7 +13,8 @@ use std::sync::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-pub(crate) const METHODS: [&str; 15] = [
+pub(crate) const METHODS: [&str; 16] = [
+    "agent.configure",
     "agent.preflight",
     "agent.start",
     "agent.list",
@@ -746,6 +747,7 @@ async fn execute_owned(
 ) -> Result<Box<RawValue>> {
     method_available(&state, method)?;
     match method {
+        "agent.configure" => crate::session_configuration::execute(state, params, client).await,
         "agent.preflight" => crate::session_folder::execute(state, params).await,
         "agent.start"
             if [

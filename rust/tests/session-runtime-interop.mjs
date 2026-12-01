@@ -200,6 +200,25 @@ try {
     assert.equal(background().at(-1).data.count, 0)
     assert.ok(journal().some(row => row.sessionId === 'one' && row.parentId && row.data?.text === 'background child text'))
   })
+  await check('Rust configuration applies settings on the next native dispatch', async () => {
+    await client.request('agent.start', { kind: 'codex', name: 'configured', cwd: project })
+    await assert.rejects(client.request('agent.configure', { name: 'configured', approval: 'full', confirm: true }), error => error.code === 'consent_required')
+    const result = await client.request('agent.configure', { name: 'configured', model: 'next-model', effort: 'high', serviceTier: 'fast', approval: 'read-only' })
+    assert.deepEqual(result.changes, {
+      approval: { from: 'ask', to: 'read-only' }, effort: { from: null, to: 'high' },
+      model: { from: null, to: 'next-model' }, serviceTier: { from: 'default', to: 'fast' },
+    })
+    assert.equal(result.when, 'next_turn')
+    assert.deepEqual((await client.request('agent.configure', { name: 'configured', effort: 'high' })).changes, {})
+    await client.request('agent.prompt', { name: 'configured', text: 'configured prompt' })
+    await until(async () => (await client.request('agent.list')).sessions.find(row => row.name === 'configured').status === 'idle', 'configured turn did not finish')
+    const nativeTurns = readCompleteJsonl(join(native, 'messages.jsonl'))
+    const turn = nativeTurns.find(frame => frame.method === 'turn/start' && frame.params.input.some(item => item.text === 'configured prompt'))
+    assert.equal(turn.params.model, 'next-model')
+    assert.equal(turn.params.effort, 'high')
+    assert.equal(turn.params.serviceTier, 'fast')
+    assert.equal(turn.params.sandboxPolicy.type, 'readOnly')
+  })
   await check('permission resolution is durable and rejects input rewriting', async () => {
     await client.request('agent.prompt', { name: 'ask', text: 'permit' })
     let card
