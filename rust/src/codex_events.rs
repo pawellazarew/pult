@@ -771,7 +771,7 @@ fn selected(item: &Value, keys: &[&str]) -> Value {
 fn js_space(c: char) -> bool {
     matches!(c,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}')
 }
-fn questions(value: Option<&Value>) -> Option<Value> {
+pub(crate) fn questions(value: Option<&Value>) -> Option<Value> {
     let values = value?.as_array()?;
     if values.is_empty() || values.len() > 8 {
         return None;

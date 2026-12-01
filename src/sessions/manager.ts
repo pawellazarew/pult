@@ -1385,6 +1385,11 @@ export function createManager(opts: ManagerOptions): SessionManager {
     async answerQuestion(name, questionId, answers) {
       const rec = needRec(name)
       if (rec.provider !== 'codex' || !Number.isSafeInteger(questionId) || questionId <= 0) throw new ManagerError('invalid_params', 'некорректный вопрос Codex')
+      if (Object.hasOwn(rec, 'lastQuestionDispatchId') &&
+          (typeof rec.lastQuestionDispatchId !== 'number' || !Number.isSafeInteger(rec.lastQuestionDispatchId) ||
+           rec.lastQuestionDispatchId < 1 || questionId <= rec.lastQuestionDispatchId)) {
+        throw new ManagerError('invalid_params', 'попытка отправки ответа уже записана')
+      }
       const key = `${name}:${questionId}`
       if (answeringQuestions.has(key)) throw new ManagerError('invalid_params', 'ответ уже отправляется')
       const events = opts.store.readSession(name)

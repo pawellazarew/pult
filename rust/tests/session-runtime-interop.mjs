@@ -8,6 +8,7 @@ import net from 'node:net'
 const { connectClient } = await import('../../dist/cli/client.js')
 const { layout } = await import('../../dist/core/paths.js')
 const { createScheduleService } = await import('../../dist/schedules/service.js')
+const { createRegistry } = await import('../../dist/sessions/registry.js')
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const binary = resolve(process.argv[2])
 const temp = mkdtempSync('/tmp/r3-session-')
@@ -150,6 +151,50 @@ try {
   await until(async () => (await client.request('daemon.status')).nativeRuntime.activeTurns === 0, 'previous stop cleanup')
   const row = async name => (await client.request('agent.list')).sessions.find(row => row.name === name)
   const done = name => until(async () => ['idle', 'done', 'failed', 'interrupted'].includes((await row(name)).status) && (await client.request('daemon.status')).nativeRuntime.activeTurns === 0, `${name}: terminal`)
+  await check('Codex question answers bind the active turn or continue a completed one', async () => {
+    const name = 'question-fixture'
+    await client.request('agent.start', { name, kind: 'codex', cwd: project, approval: 'ask' })
+    const prompt = text => client.request('agent.prompt', { name, text })
+    const card = async after => {
+      let found
+      await until(() => {
+        found = journal().find(e => e.sessionId === name && e.id > after && e.data?.questions)
+        return !!found
+      }, 'question did not reach the journal')
+      return found
+    }
+    const reply = (questionId, answers) => client.request('agent.question.answer', { name, questionId, answers })
+    const active = await prompt('ask-active')
+    const live = await card(0)
+    await assert.rejects(client.request('agent.question.answer', {
+      name: 'one', questionId: live.id, answers: ['Blue'],
+    }), e => e.code === 'not_found')
+    await assert.rejects(reply(live.id, ['Reject']), e => e.code === 'invalid_params')
+    assert.ok(!journal().some(e => e.data?.questionId === live.id))
+    const parallel = await Promise.allSettled([reply(live.id, [' Blue ']), reply(live.id, [' Blue '])])
+    assert.deepEqual(parallel.flatMap(result => result.status === 'fulfilled' ? [result.value.turnId] : []), [active.turnId])
+    await done(name)
+    const first = journal().filter(e => e.kind === 'message.user' && e.data?.questionId === live.id)
+    assert.deepEqual(first.map(e => [e.data.text, e.data.steering]), [['Which color?\nBlue', true]])
+    await assert.rejects(reply(live.id, ['Green']), e => e.code === 'invalid_params')
+
+    const completed = await prompt('ask-completed')
+    const later = await card(live.id)
+    await done(name)
+    const continuation = await reply(later.id, ['Green'])
+    assert.notEqual(continuation.turnId, completed.turnId)
+    await done(name)
+    const second = journal().filter(e => e.kind === 'message.user' && e.data?.questionId === later.id)
+    assert.deepEqual(second.map(e => [e.data.text, e.data.steering]), [['Which color?\nGreen', undefined]])
+
+    await prompt('ask-completed')
+    const stale = await card(later.id)
+    await done(name)
+    await prompt('continue without answering')
+    await done(name)
+    await assert.rejects(reply(stale.id, ['Green']), e => e.code === 'invalid_params')
+    assert.ok(!journal().some(e => e.data?.questionId === stale.id))
+  })
   await check('Codex terminal before the start reply keeps the accepted turn and completion', async () => {
     const name = 'early-terminal'
     await client.request('agent.start', { name, kind: 'codex', cwd: project, approval: 'ask' })
@@ -361,7 +406,6 @@ try {
     assert.match((await row('one')).queue[0].text, /Delivery unknown/)
     await assert.rejects(client.request('agent.queue.resume', { name: 'one' }), e => e.code === 'send_unknown')
     await client.request('daemon.stop'); client.close(); client = null; assert.equal((await exited).code, 0)
-    const { createRegistry } = await import('../../dist/sessions/registry.js')
     const rollback = createRegistry(paths)
     assert.equal(rollback.get('one').queueDispatch.id, uncertain.id, 'Node normalization lost rollback guard')
     launch(); await until(() => existsSync(paths.sock) && existsSync(paths.token), 'restart after unknown')
@@ -384,11 +428,32 @@ try {
         [2, 'agent.start', { kind: 'codex', name: 'forbidden', cwd: project }],
         [3, 'agent.prompt', { name: 'one', text: 'forbidden' }],
         [4, 'perm.resolve', { id: 'missing', decision: 'allow' }],
+        [5, 'agent.question.answer', { name: 'one', questionId: 1, answers: ['C'] }],
       ]) {
         scoped.send({ id, method, params })
         assert.equal((await scoped.next()).error.code, 'forbidden')
       }
     } finally { scoped.close() }
+  })
+  await check('unknown Codex question delivery is preserved across restart and Node normalization', async () => {
+    const name = 'question-unknown'
+    await client.request('agent.start', { name, kind: 'codex', cwd: project, approval: 'ask' })
+    await client.request('agent.prompt', { name, text: 'ask-active' })
+    let question
+    await until(() => {
+      question = journal().find(e => e.sessionId === name && e.data?.questions)
+      return !!question
+    }, 'question did not reach the journal')
+    const answer = { name, questionId: question.id, answers: ['Unknown'] }
+    await assert.rejects(client.request('agent.question.answer', answer), e => e.code === 'send_unknown')
+    assert.ok(!journal().some(e => e.kind === 'message.user' && e.data?.questionId === question.id))
+    await client.request('daemon.stop')
+    client.close(); client = null
+    assert.equal((await exited).code, 0)
+    assert.equal(createRegistry(paths).get(name).lastQuestionDispatchId, question.id)
+    launch(); await until(() => existsSync(paths.sock) && existsSync(paths.token), 'restart after answer uncertainty')
+    client = await connectClient(paths, { timeoutMs: 3000 })
+    await assert.rejects(client.request('agent.question.answer', answer), e => e.code === 'invalid_params')
   })
   await check('same-socket stop cancels preparation before any user receipt or model', async () => {
     // A fresh owner has no cached network probe result.

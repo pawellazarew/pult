@@ -2030,6 +2030,9 @@ async fn steer_owned(
         }
     }
     let mut data = json!({"text":public_text,"steering":true,"turnId":job.public_id});
+    if let Some(id) = metadata.question_id {
+        data["questionId"] = json!(id);
+    }
     if !metadata.attachments.is_empty() {
         data["attachments"] = json!(
             metadata
