@@ -75,8 +75,10 @@ fn key(state: &State, params: &Value) -> Result<Key> {
         Some("project") => false,
         _ => return Err(invalid()),
     };
+    let provider = provider(&params["provider"])?;
     let cwd = if general {
-        state.home.join("conversations")
+        crate::session_create::general_root(&state.home)
+            .map_err(|e| error(e.code(), "general conversation workspace is unavailable"))?
     } else {
         PathBuf::from(params["cwd"].as_str().ok_or_else(invalid)?)
     };
@@ -84,7 +86,7 @@ fn key(state: &State, params: &Value) -> Result<Key> {
         return Err(invalid());
     }
     Ok(Key {
-        provider: provider(&params["provider"])?,
+        provider,
         cwd,
         sources: None,
     })

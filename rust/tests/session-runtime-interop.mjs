@@ -116,6 +116,12 @@ try {
     assert.equal(journal().length, 0); assert.equal(existsSync(join(native, 'messages.jsonl')), false)
   })
   await check('Rust slash suggestions from exact command listing stay metadata-only', async () => {
+    const neutral = join(realpathSync(home), 'conversations')
+    assert.equal(existsSync(neutral), false)
+    const general = await client.request('agent.commands', { provider: 'zcode', scope: 'general' })
+    assert.equal(general.cwd, neutral)
+    assert.deepEqual(general.commands, [])
+    assert.equal(statSync(neutral).mode & 0o777, 0o700)
     const params = { provider: 'codex', cwd: project }
     const result = await client.request('agent.commands', params)
     assert.equal(result.error, undefined)

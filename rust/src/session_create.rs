@@ -126,7 +126,7 @@ fn private(path: &Path) -> Result<(), CreateError> {
     }
     Ok(())
 }
-fn general(home: &Path, name: &str) -> Result<PathBuf, CreateError> {
+pub(crate) fn general_root(home: &Path) -> Result<PathBuf, CreateError> {
     let root = home.join("conversations");
     match fs::DirBuilder::new().mode(0o700).create(&root) {
         Ok(()) => {}
@@ -137,6 +137,10 @@ fn general(home: &Path, name: &str) -> Result<PathBuf, CreateError> {
     if root.canonicalize().map_err(|_| CreateError::Invalid)? != root {
         return Err(CreateError::Invalid);
     }
+    Ok(root)
+}
+fn general(home: &Path, name: &str) -> Result<PathBuf, CreateError> {
+    let root = general_root(home)?;
     for _ in 0..32 {
         let child = root.join(format!("{name}-{}", random_suffix(6)?));
         match fs::DirBuilder::new().mode(0o700).create(&child) {
