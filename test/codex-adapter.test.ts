@@ -723,7 +723,7 @@ describe('адаптер codex: страж сети, лимиты, самоле�
 describe('адаптер codex: resume и незнакомые сессии', () => {
   for (const forkFails of [false, true]) {
     it(forkFails ? 'занятый тред: ошибка копирования сохраняет исходный id' : 'занятый тред: копия сохраняется до отправки реплики', async () => {
-      const originalId = '01a2132f-0c18-7d12-834e-c77880e74dfb'
+      const originalId = '0195a986-85a0-75ad-b00c-123456789abc'
       const r = rig({ fake: {
         activeWriterThread: originalId, externalThreads: [{ id: originalId }], forkFails,
       } })
