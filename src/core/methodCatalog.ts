@@ -111,7 +111,7 @@ export const RPC_CATALOG = {
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Owner changes to model, effort, service tier and explicitly selected access take effect on the next turn. Browser and inherited access configuration and folder preferences are partial.",
+      "description": "Owner changes to model, effort, service tier and explicitly selected access take effect on the next turn. The Rust preview checks Claude inherited access and stores explicit folder preferences. Browser suspension and live provider catalog checks remain separate.",
       "paramsSchema": {
         "type": "object",
         "properties": {

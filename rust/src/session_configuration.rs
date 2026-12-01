@@ -58,12 +58,6 @@ pub(crate) async fn execute(
         .map(|v| v.as_bool().ok_or_else(invalid))
         .transpose()?
         .unwrap_or(false);
-    if remember {
-        return Err(error(
-            "unsupported",
-            "remembered folder access is not available in this configuration command",
-        ));
-    }
     let requested_grant = match text(&params, "grant")? {
         None => None,
         Some("cli-once") => Some(SessionGrant::CliOnce),
@@ -91,12 +85,7 @@ pub(crate) async fn execute(
         Some("ask") => Some(Approval::Ask),
         Some("workspace") => Some(Approval::Workspace),
         Some("full") => Some(Approval::Full),
-        Some("inherit") => {
-            return Err(error(
-                "unsupported",
-                "inherited access must be verified before it can be selected here",
-            ));
-        }
+        Some("inherit") => Some(Approval::Inherit),
         _ => return Err(invalid()),
     };
     let tier = match text(&params, "serviceTier")? {
@@ -157,8 +146,18 @@ pub(crate) async fn execute(
         }
 
         let old_grant = (record.scalar("grant").as_deref() == Some("cli-once")).then_some(SessionGrant::CliOnce);
+        let inherit_mode = if approval.is_some() && (now.approval == Approval::Inherit || approval == Some(Approval::Inherit)) {
+            if provider != Provider::Claude {
+                return Err(invalid());
+            }
+            Some(crate::session_folder::settings(&state.home, state.test_mode)?
+                .effective_mode(&snapshot.cwd, record.scalar("settingSources").as_deref())
+                .map_err(|_| error("provider_unavailable", "Claude settings are unavailable"))?)
+        } else {
+            None
+        };
         let facts = AccessFacts { provider, desired: now.approval, session_grant: old_grant,
-            effective_inherit_mode: None, inherit_seen: record.scalar("inheritSeen"), consent };
+            effective_inherit_mode: inherit_mode, inherit_seen: record.scalar("inheritSeen"), consent };
         let selected = approval.map(|desired| AccessFacts { desired, inherit_seen: None, ..facts.clone() });
         let validated = host_policy::validate_configure_selection(&facts, selected.as_ref(), selection)
             .map_err(|problem| match problem {
@@ -183,6 +182,18 @@ pub(crate) async fn execute(
             next.approval = approval;
         }
         next.validate(provider).map_err(|_| invalid())?;
+        let remember = if remember && client == ClientKind::Shell && changes.contains_key("approval") {
+            crate::session_folder::RememberAccess::capture(&json!({
+                "kind": provider.as_str(),
+                "scope": record.scalar("scope"),
+                "cwd": snapshot.cwd,
+                "approval": next.approval.as_str(),
+                "approvalOrigin": "explicit",
+                "consentRev": selection.consent_rev,
+            }))
+        } else {
+            None
+        };
         let grant_changed = grant != old_grant;
         let changed = !changes.is_empty() || grant_changed;
         let record = if changed {
@@ -230,6 +241,9 @@ pub(crate) async fn execute(
                 return Err(storage());
             }
             state.publish_commit(last, degraded);
+        }
+        if let Some(remember) = remember {
+            let _ = remember.save(&state);
         }
         let public = session_model::public_record(&record).map_err(|_| storage())?;
         let mut result = Fields::parse(&public).map_err(|_| storage())?;
