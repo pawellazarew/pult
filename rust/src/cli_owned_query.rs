@@ -97,10 +97,12 @@ fn zombie_members(bytes: &[u8], leader: i32) -> Result<std::collections::BTreeSe
 }
 
 #[cfg(target_os = "macos")]
-async fn process_snapshot(deadline: tokio::time::Instant) -> Result<Vec<u8>> {
+async fn process_snapshot(leader: i32, deadline: tokio::time::Instant) -> Result<Vec<u8>> {
     const MAX_SNAPSHOT: u64 = 2 * 1024 * 1024;
+    // On Darwin a single -g selector enumerates the owned process group.
+    // Include children with no terminal and the pinned unreaped leader.
     let mut child = Command::new("/bin/ps")
-        .args(["-axo", "pid=,pgid=,stat="])
+        .args(["-xg", &leader.to_string(), "-o", "pid=,pgid=,stat="])
         .env_clear()
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
@@ -168,7 +170,9 @@ async fn confirm_zombie_group(
         )
         .await;
     }
-    confirm_zombie_group_with_snapshot(query.group.as_raw(), deadline, process_snapshot).await
+    let leader = query.group.as_raw();
+    confirm_zombie_group_with_snapshot(leader, deadline, |until| process_snapshot(leader, until))
+        .await
 }
 #[cfg(target_os = "macos")]
 async fn confirm_zombie_group_with_snapshot<F, Fut>(
@@ -511,6 +515,30 @@ mod waitability_tests {
         assert!(still_live);
     }
     #[tokio::test]
+    async fn query_snapshot_only_includes_the_owned_process_group() {
+        let (mut query, input) = gated_child();
+        let (mut neighbor, other_input) = gated_child();
+        let leader = query.group.as_raw();
+        let snapshot = process_snapshot(leader, tokio::time::Instant::now() + CLEANUP).await;
+        release(&input);
+        release(&other_input);
+        reap(&mut query).await;
+        reap(&mut neighbor).await;
+        let snapshot = String::from_utf8(snapshot.unwrap()).unwrap();
+        let rows: Vec<_> = snapshot
+            .lines()
+            .map(|line| {
+                let mut fields = line.split_whitespace();
+                (
+                    fields.next().unwrap().parse::<i32>().unwrap(),
+                    fields.next().unwrap().parse::<i32>().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(rows, [(leader, leader)]);
+    }
+
+    #[tokio::test]
     async fn failed_second_snapshot_never_authorizes_partial_query_cleanup_proof() {
         let (mut query, input) = gated_child();
         release(&input);
@@ -520,7 +548,8 @@ mod waitability_tests {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         let mut snapshots = 0;
-        let result = confirm_zombie_group_with_snapshot(query.group.as_raw(), deadline, |until| {
+        let leader = query.group.as_raw();
+        let result = confirm_zombie_group_with_snapshot(leader, deadline, |until| {
             assert_eq!(
                 until, deadline,
                 "both snapshots retain the original proof deadline"
@@ -531,7 +560,7 @@ mod waitability_tests {
                 if second {
                     anyhow::bail!("synthetic second query snapshot failure");
                 }
-                process_snapshot(until).await
+                process_snapshot(leader, until).await
             }
         })
         .await;
