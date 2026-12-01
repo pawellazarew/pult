@@ -36,6 +36,7 @@ pub(crate) struct Gate {
     entries: Mutex<HashMap<String, Arc<Token>>>,
     slots: Arc<Semaphore>,
     pub(crate) queue: Arc<crate::session_queue::Queue>,
+    pub(crate) drafts: Arc<crate::drafts::Gate>,
     advanced: Mutex<Vec<(String, Weak<tokio::sync::watch::Sender<bool>>)>>,
 }
 const MAX_COMMANDS: usize = 128;
@@ -45,6 +46,7 @@ impl Default for Gate {
             entries: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(MAX_COMMANDS)),
             queue: Arc::default(),
+            drafts: Arc::default(),
             advanced: Mutex::new(Vec::new()),
         }
     }
@@ -377,14 +379,20 @@ pub(crate) fn diagnostic_available(state: &State) -> Result<()> {
     Ok(())
 }
 fn method_available(state: &State, method: &str) -> Result<()> {
-    if matches!(method, "agent.recovery.get" | "agent.preflight") {
+    if matches!(method, "agent.recovery.get" | "agent.preflight")
+        || crate::drafts::METHODS.contains(&method)
+    {
         diagnostic_available(state)
     } else {
         available(state)
     }
 }
 
-async fn create(state: Arc<State>, params: Value, client: ClientKind) -> Result<Box<RawValue>> {
+pub(crate) async fn create(
+    state: Arc<State>,
+    params: Value,
+    client: ClientKind,
+) -> Result<Box<RawValue>> {
     let failed = state.clone();
     let job = state.host_jobs.track();
     let result = tokio::task::spawn_blocking(move || {
@@ -719,7 +727,13 @@ async fn execute_owned(
     method_available(&state, method)?;
     match method {
         "agent.preflight" => crate::session_folder::execute(state, params).await,
+        "agent.start" if params.get("prompt").is_some() || params.get("draft").is_some() => {
+            crate::session_compose::start(state, params, client, revoked).await
+        }
         "agent.start" => create(state, params, client).await,
+        method if crate::drafts::METHODS.contains(&method) => {
+            crate::drafts::execute(state, method, params).await
+        }
         "agent.list" => list(state, params).await,
         "agent.prompt" => crate::session_queue::prompt(state, params, command, revoked).await,
         "agent.question.answer" => {

@@ -1,8 +1,8 @@
 //! Trusted synchronous metadata creation. Run via an owned blocking job. Registry
 //! and ConsentStore must be the shared sole-writer stores for this same home.
 //! Consent -> Registry is the lock order; no provider or callbacks run here.
-//! Unsupported prompt/draft/folder/browser flows fail before mutations. Existing
-//! general roots must already be private (no implicit chmod). A failed general
+//! The compose path owns prompt and draft admission before invoking this parser.
+//! Existing general roots must already be private (no implicit chmod). A failed general
 //! creation/commit may leave a private orphan: never remove an uncertain commit's
 //! folder or recursively clean a path which another process could replace.
 //! This creates metadata only; fresh dispatch policy and folder identity checks
@@ -32,6 +32,7 @@ pub enum CreateError {
     Duplicate,
     StartChanged,
     FolderChanged,
+    LinkFullRefused,
     NotFound,
     Storage,
     Forbidden,
@@ -47,6 +48,7 @@ impl CreateError {
             Self::Duplicate => "already_exists",
             Self::StartChanged => "start_changed",
             Self::FolderChanged => "folder_changed",
+            Self::LinkFullRefused => "link_full_refused",
             Self::NotFound => "not_found",
             Self::Storage => "storage_unavailable",
             Self::Forbidden => "forbidden",
@@ -171,6 +173,8 @@ pub fn create(
                 | "serviceTier"
                 | "mode"
                 | "approval"
+                | "origin"
+                | "approvalOrigin"
                 | "confirm"
                 | "consentRev"
                 | "grant"
@@ -206,6 +210,16 @@ pub fn create(
         Some("inherit") => return Err(CreateError::Unsupported),
         _ => return Err(CreateError::Invalid),
     };
+    let origin = optional(params, "origin")?;
+    let approval_origin = optional(params, "approvalOrigin")?;
+    if !matches!(origin, None | Some("user" | "link"))
+        || !matches!(approval_origin, None | Some("explicit"))
+    {
+        return Err(CreateError::Invalid);
+    }
+    if approval == Approval::Full && origin == Some("link") && approval_origin != Some("explicit") {
+        return Err(CreateError::LinkFullRefused);
+    }
     let requested_grant = match optional(params, "grant")? {
         None => None,
         Some("cli-once") => Some(SessionGrant::CliOnce),

@@ -63,11 +63,11 @@ describe('RPC catalog generation and source drift', () => {
     const catalog = JSON.parse(readFileSync(catalogSource, 'utf8')) as Catalog
     const implemented = catalog.methods.filter((method) => method.rust === 'implemented').map((method) => method.name)
     const partial = catalog.methods.filter((method) => method.rust === 'partial')
-    assert.equal(implemented.length, 42)
+    assert.equal(implemented.length, 47)
     assert.ok(implemented.includes('agent.preflight'))
     assert.equal(catalog.methods.length, 107)
     assert.equal(catalog.methods.filter((method) => method.node === 'implemented').length, 90)
-    assert.deepEqual(partial.map((method) => method.name), ['agent.list', 'agent.prompt', 'agent.question.answer', 'agent.queue.move', 'agent.queue.remove', 'agent.queue.resume', 'agent.queue.send', 'agent.retry', 'agent.start', 'agent.stop', 'agent.wait', 'perm.list', 'perm.request', 'perm.resolve'])
+    assert.deepEqual(partial.map((method) => method.name), ['agent.list', 'agent.prompt', 'agent.question.answer', 'agent.queue.move', 'agent.queue.remove', 'agent.queue.resume', 'agent.queue.send', 'agent.retry', 'agent.start', 'agent.stop', 'agent.wait', 'draft.remove', 'perm.list', 'perm.request', 'perm.resolve'])
     assert.ok(partial.every((method) => method.paramsSchema && method.resultSchema))
     fixture((paths) => {
       const generated = generate(paths)

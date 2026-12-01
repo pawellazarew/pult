@@ -135,7 +135,22 @@ pub(crate) fn save(
     at: &str,
     shape: &str,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(valid_request(id), "invalid start receipt id");
+    write(
+        home,
+        json!({
+            "requestId": id, "phase": phase, "name": name, "at": at, "shape": shape,
+        }),
+    )
+}
+
+pub(crate) fn write(home: &Path, mut receipt: Value) -> anyhow::Result<()> {
+    let id = receipt["requestId"]
+        .as_str()
+        .filter(|id| valid_request(id))
+        .ok_or_else(|| anyhow::anyhow!("invalid start receipt id"))?
+        .to_owned();
+    receipt["updatedAt"] =
+        json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     let dir = home.join("start");
     match fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => File::open(home)?.sync_all()?,
@@ -148,17 +163,7 @@ pub(crate) fn save(
         "start journal is not a private directory"
     );
     let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
-    serde_json::to_writer(
-        &mut temporary,
-        &json!({
-            "requestId": id,
-            "phase": phase,
-            "name": name,
-            "at": at,
-            "updatedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            "shape": shape,
-        }),
-    )?;
+    serde_json::to_writer(&mut temporary, &receipt)?;
     temporary.write_all(b"\n")?;
     temporary.as_file().sync_all()?;
     temporary.persist(dir.join(format!("{id}.json")))?;
