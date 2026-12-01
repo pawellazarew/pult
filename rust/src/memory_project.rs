@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 const META_MAX: u64 = 4096;
 
-fn small_file(path: &Path) -> Result<String> {
+pub(crate) fn small_file(path: &Path) -> Result<String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
@@ -103,6 +103,24 @@ fn validate_head(gitdir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Common Git directory for a linked worktree's exact marker.
+pub(crate) fn linked_worktree_common(gitdir: &Path, marker: &Path) -> Result<PathBuf> {
+    let pointer = small_file(&gitdir.join("commondir"))?;
+    let common = canonical_directory(&joined(gitdir, one_line(&pointer)?))?;
+    // The backlink prevents a forged pointer from borrowing a folder's identity.
+    ensure!(
+        gitdir.parent() == Some(common.join("worktrees").as_path()),
+        "linked worktree Git directory has an unsupported layout"
+    );
+    let back = small_file(&gitdir.join("gitdir"))?;
+    let target = fs::canonicalize(joined(gitdir, one_line(&back)?))?;
+    ensure!(
+        target == fs::canonicalize(marker)?,
+        "linked worktree backlink belongs to another folder"
+    );
+    Ok(common)
+}
+
 fn from_marker(marker: &Path) -> Result<PathBuf> {
     let metadata = fs::symlink_metadata(marker)?;
     ensure!(
@@ -131,21 +149,7 @@ fn from_marker(marker: &Path) -> Result<PathBuf> {
     validate_head(&gitdir)?;
     let common_file = gitdir.join("commondir");
     let common = if exists(&common_file)? {
-        let pointer = small_file(&common_file)?;
-        let common = canonical_directory(&joined(&gitdir, one_line(&pointer)?))?;
-        // This is Git's linked-worktree layout. The backlink prevents a forged
-        // .git pointer in one folder from borrowing another worktree's identity.
-        ensure!(
-            gitdir.parent() == Some(common.join("worktrees").as_path()),
-            "linked worktree Git directory has an unsupported layout"
-        );
-        let back = small_file(&gitdir.join("gitdir"))?;
-        let target = fs::canonicalize(joined(&gitdir, one_line(&back)?))?;
-        ensure!(
-            target == fs::canonicalize(marker)?,
-            "linked worktree backlink belongs to another folder"
-        );
-        common
+        linked_worktree_common(&gitdir, marker)?
     } else {
         gitdir
     };

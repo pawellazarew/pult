@@ -18,6 +18,7 @@ pub enum SettingsError {
 pub struct Settings {
     user: PathBuf,
     managed: PathBuf,
+    managed_overlays: Option<PathBuf>,
 }
 impl Settings {
     /// Capture the actual child HOME, not PULT_HOME. Managed configuration is
@@ -28,9 +29,26 @@ impl Settings {
         }
         Ok(Self {
             user: child_home.join(".claude/settings.json"),
-            managed: managed_directory,
+            managed: managed_directory.join("managed-settings.json"),
+            managed_overlays: Some(managed_directory.join("managed-settings.d")),
         })
     }
+    pub(crate) fn test_fixture(home: &Path) -> Self {
+        Self {
+            user: home.join("claude-settings.json"),
+            managed: home.join("claude-managed-settings.json"),
+            managed_overlays: None,
+        }
+    }
+
+    pub(crate) fn managed_directory() -> PathBuf {
+        if cfg!(target_os = "macos") {
+            PathBuf::from("/Library/Application Support/ClaudeCode")
+        } else {
+            PathBuf::from("/etc/claude-code")
+        }
+    }
+
     pub fn effective_mode(
         &self,
         cwd: &Path,
@@ -54,8 +72,10 @@ impl Settings {
                 files.push(path);
             }
         }
-        files.push(self.managed.join("managed-settings.json"));
-        if let Ok(entries) = fs::read_dir(self.managed.join("managed-settings.d")) {
+        files.push(self.managed.clone());
+        if let Some(directory) = &self.managed_overlays
+            && let Ok(entries) = fs::read_dir(directory)
+        {
             let mut names = Vec::new();
             for (index, entry) in entries.enumerate() {
                 if index >= 4096 {
@@ -71,11 +91,7 @@ impl Settings {
             }
             // JS Array.sort compares UTF-16 code units, not UTF-8 bytes.
             names.sort_by_cached_key(|s| s.encode_utf16().collect::<Vec<_>>());
-            files.extend(
-                names
-                    .into_iter()
-                    .map(|name| self.managed.join("managed-settings.d").join(name)),
-            );
+            files.extend(names.into_iter().map(|name| directory.join(name)));
         }
         default_mode(&files).map_or_else(
             || Ok("default".into()),

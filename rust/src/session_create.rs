@@ -11,6 +11,7 @@ use crate::consent_store::ConsentStore;
 pub use crate::host_policy::ClientKind;
 use crate::host_policy::{self, AccessFacts, SelectionConfirmation, SessionGrant};
 use crate::registry::{Record, Registry};
+use crate::session_folder::{Folder, Stamp};
 use crate::turn_snapshot::{
     Approval, Provider, ServiceTier, SessionKey, TurnSettings, TurnSnapshot,
 };
@@ -30,6 +31,7 @@ pub enum CreateError {
     Unsupported,
     Duplicate,
     StartChanged,
+    FolderChanged,
     NotFound,
     Storage,
     Forbidden,
@@ -44,6 +46,7 @@ impl CreateError {
             Self::Unsupported => "not_implemented",
             Self::Duplicate => "already_exists",
             Self::StartChanged => "start_changed",
+            Self::FolderChanged => "folder_changed",
             Self::NotFound => "not_found",
             Self::Storage => "storage_unavailable",
             Self::Forbidden => "forbidden",
@@ -160,6 +163,7 @@ pub fn create(
                 | "requestId"
                 | "name"
                 | "cwd"
+                | "folder"
                 | "scope"
                 | "title"
                 | "model"
@@ -246,7 +250,11 @@ pub fn create(
         _ => return Err(CreateError::Invalid),
     };
     let cwd = optional(params, "cwd")?;
-    if scope == "general" && cwd.is_some() {
+    let stamp = params
+        .get("folder")
+        .map(|value| Stamp::parse(value).ok_or(CreateError::Invalid))
+        .transpose()?;
+    if scope == "general" && (cwd.is_some() || stamp.is_some()) {
         return Err(CreateError::Invalid);
     }
     let settings = TurnSettings {
@@ -277,24 +285,32 @@ pub fn create(
     }
     let home = home.canonicalize().map_err(|_| CreateError::Invalid)?;
     private(&home)?;
-    let project = if scope == "project" {
-        let cwd = Path::new(cwd.ok_or(CreateError::Invalid)?);
-        if !cwd.is_absolute() {
-            return Err(CreateError::Invalid);
-        }
-        let cwd = cwd.canonicalize().map_err(|_| CreateError::Invalid)?;
-        if !cwd.is_dir() {
-            return Err(CreateError::Invalid);
-        }
-        if approval != Approval::ReadOnly
-            && crate::host_paths::covers_pult_home(&cwd, &home).map_err(|_| CreateError::Invalid)?
-        {
-            return Err(CreateError::Invalid);
-        }
-        Some(cwd)
+    let project_path = if scope == "project" {
+        Some(Path::new(cwd.ok_or(CreateError::Invalid)?))
     } else {
         None
     };
+    let inspect = |path: &Path| -> Result<Folder, CreateError> {
+        if !path.is_absolute() {
+            return Err(CreateError::Invalid);
+        }
+        let folder = Folder::inspect(path, stamp.is_some()).ok_or(if stamp.is_some() {
+            CreateError::FolderChanged
+        } else {
+            CreateError::Invalid
+        })?;
+        if stamp.as_ref().is_some_and(|stamp| !folder.matches(stamp)) {
+            return Err(CreateError::FolderChanged);
+        }
+        if approval != Approval::ReadOnly
+            && crate::host_paths::covers_pult_home(&folder.cwd, &home)
+                .map_err(|_| CreateError::Invalid)?
+        {
+            return Err(CreateError::Invalid);
+        }
+        Ok(folder)
+    };
+    let project = project_path.map(inspect).transpose()?;
     let mut consent = consent.lock().map_err(|_| CreateError::Storage)?;
     let facts = consent.read().map_err(|_| CreateError::Storage)?.facts();
     let grant = host_policy::validate_full_selection(
@@ -385,12 +401,19 @@ pub fn create(
         .and_then(|receipt| receipt["at"].as_str())
         .map(str::to_owned)
         .unwrap_or_else(|| Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
+    // Validate the originally selected path again after the Registry wait,
+    // before leaving any receipt for the operation.
+    if let (Some(path), Some(previous), Some(_)) = (project_path, &project, &stamp)
+        && inspect(path)? != *previous
+    {
+        return Err(CreateError::FolderChanged);
+    }
     if let (Some(id), Some(shape)) = (request_id, shape.as_deref()) {
         crate::start_status::save(&home, id, "name-reserved", &name, &at, shape)
             .map_err(|_| CreateError::Storage)?;
     }
     let cwd = match project {
-        Some(cwd) => cwd,
+        Some(folder) => folder.cwd,
         None => general(&home, &name)?,
     };
     let created = created_at()?;

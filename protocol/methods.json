@@ -231,12 +231,52 @@
     {
       "name": "agent.preflight",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.preflight.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Inspect the working folder, remembered access and effective Claude default mode without starting a provider.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "cwd": { "type": "string" },
+          "worktree": { "type": "boolean" }
+        },
+        "required": ["cwd"],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "cwd": { "type": "string" },
+          "ok": { "type": "boolean" },
+          "refusal": { "type": "string", "enum": ["missing", "covers_pult_home"] },
+          "home": { "type": "string" },
+          "folder": {
+            "oneOf": [
+              { "type": "null" },
+              {
+                "type": "object",
+                "properties": {
+                  "key": { "type": "string" },
+                  "display": { "type": "string" },
+                  "dev": { "type": "string" },
+                  "ino": { "type": "string" },
+                  "mapped": { "type": "boolean" },
+                  "changed": { "type": "boolean" },
+                  "access": { "type": "string", "enum": ["read-only", "ask", "workspace", "full", "inherit"] },
+                  "accessSetAt": { "type": "string" },
+                  "lastUsedAt": { "type": "string" }
+                },
+                "required": ["key", "display", "dev", "ino"],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "inheritMode": { "type": "string" }
+        },
+        "required": ["cwd", "ok"],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.prompt",
@@ -1199,7 +1239,7 @@
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation with explicit settings, optional request receipts and memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation with explicit settings, optional request receipts, folder identity and memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -1219,6 +1259,16 @@
           },
           "cwd": {
             "type": "string"
+          },
+          "folder": {
+            "type": "object",
+            "properties": {
+              "key": { "type": "string" },
+              "dev": { "type": "string" },
+              "ino": { "type": "string" }
+            },
+            "required": ["key", "dev", "ino"],
+            "additionalProperties": false
           },
           "scope": {
             "type": "string",
