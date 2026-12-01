@@ -48,7 +48,20 @@ for line in sys.stdin:
         while not release.exists():
             threading.Event().wait(0.01)
         release.unlink()
-    if "ask-provider" in literal:
+    is_question = "question-provider" in literal
+    if "ask-provider" in literal or is_question:
+        tool = "AskUserQuestion" if is_question else "Bash"
+        original = {"command":"fixture-original"}
+        if is_question:
+            original = {
+                "questions":[
+                    {"question":"Color for sk-ant-not_a_live_token?", "header":"Color", "multiSelect":True,
+                     "options":[{"label":"Blue","description":"Preset color"},{"label":"Red","description":"Other color"}]},
+                    {"question":"Branch?", "header":"Branch", "multiSelect":False,
+                     "options":[{"label":"Alpha","description":"Preset branch"},{"label":"Beta","description":"Other branch"}]},
+                ],
+                "fixture":"original provider data"
+            }
         env = dict(os.environ)
         env.update(server["env"])
         helper = subprocess.Popen([server["command"], *server.get("args", [])], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -61,13 +74,16 @@ for line in sys.stdin:
                 return json.loads(value)
             initialize = rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             assert initialize["result"]["serverInfo"]["name"] == "pult"
-            reply = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "ask", "arguments": {"tool_name": "Bash", "tool_use_id": "fixture-tool", "input": {"command": "fixture-original"}, "sessionId": "foreign-is-not-authority"}}})
+            reply = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "ask", "arguments": {"tool_name": tool, "tool_use_id": "fixture-tool", "input": original, "sessionId": "foreign-is-not-authority"}}})
             decision = json.loads(reply["result"]["content"][0]["text"])
             assert decision["behavior"] in ("allow", "deny")
             journal = [json.loads(row) for row in (pult / "events/journal.jsonl").read_text().splitlines()]
             assert any(row["sessionId"] == name and row["kind"] == "permission.resolved" and row["data"].get("decision") == decision["behavior"] for row in journal), "native decision preceded durable resolution"
             if decision["behavior"] == "allow":
-                assert decision.get("updatedInput") == {"command": "fixture-original"}, "native reply rewrote immutable request"
+                expected = original
+                if is_question:
+                    expected = {**original, "answers":{"Color for sk-ant-not_a_live_token?":"Blue, unexpected teal","Branch?":"Alpha"}}
+                assert decision.get("updatedInput") == expected, "native reply rewrote immutable request or changed question keys"
             with (native / "decisions.jsonl").open("a") as out:
                 out.write(json.dumps({"name": name, "behavior": decision["behavior"]}) + "\n")
         finally:
