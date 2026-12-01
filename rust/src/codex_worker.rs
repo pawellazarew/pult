@@ -1,11 +1,11 @@
 //! Ordinary Codex Worker over one owned, shared app-server connection. Trusted
 //! host configuration only; no RPC endpoint or provider login/model selection IO.
-//! Browser setup, subagents and background execution are deliberately unsupported:
-//! observing them retires the host safely instead of claiming complete parity.
+//! An owned parent can wait for explicitly tracked Codex subagents. Unconfirmed
+//! background work retires the host and requires process cleanup.
 //! Host installs panic_guard before callbacks. Driver owns the final status event.
 //! Automatic model-capacity replay and ephemeral UI phase delivery are excluded.
 //! Three consecutive provider retry notifications block only their owned ticket.
-use crate::codex_events::{self, Normalizer, Redactor};
+use crate::codex_events::{self, Normalizer, Redactor, Subagents};
 use crate::codex_process::{self, Cleanup, CleanupStatus, Connection};
 use crate::codex_rpc::{Client, Event, ResponsePermit, RpcError};
 use crate::prompt_attachments::{self, PromptAttachment, PromptAttachmentScope};
@@ -34,6 +34,7 @@ const PREPARING: u8 = 0;
 const EXECUTING: u8 = 1;
 const TERMINAL: u8 = 2;
 const QUARANTINED: u8 = 3;
+const MAX_TRACKED_ITEMS: usize = 256;
 fn error(code: &str, message: &str) -> WorkerError {
     WorkerError {
         code: code.into(),
@@ -397,7 +398,52 @@ struct Info {
     provider_terminal: bool,
     unsupported: bool,
     open_tools: HashSet<String>,
+    subagents: Subagents,
+    waits: HashMap<String, bool>,
 }
+impl Info {
+    fn observe_collab_wait(&mut self, item: &Value, done: bool, thread: &str) -> bool {
+        // The recorded protocol announces spawns through subAgentActivity.
+        // A collaboration call that could create or resume work is a different
+        // profile, and needs its own lifecycle evidence before it can run here.
+        if self.subagents.is_empty()
+            || item["tool"] != "wait"
+            || item["senderThreadId"].as_str() != Some(thread)
+            || !item["receiverThreadIds"]
+                .as_array()
+                .is_some_and(|receivers| {
+                    receivers.len() <= MAX_TRACKED_ITEMS
+                        && receivers
+                            .iter()
+                            .all(|v| v.as_str().is_some_and(|t| self.subagents.contains(t)))
+                })
+        {
+            return false;
+        }
+        let Some(tool) = item["id"].as_str().filter(|v| id(v)) else {
+            return false;
+        };
+        if let Some(finished) = self.waits.get_mut(tool) {
+            if done && matches!(item["status"].as_str(), Some("completed" | "failed")) {
+                *finished = true;
+                return true;
+            }
+            return !done && !*finished && item["status"] == "inProgress";
+        }
+        if done || item["status"] != "inProgress" || self.waits.len() >= MAX_TRACKED_ITEMS {
+            return false;
+        }
+        self.waits.insert(tool.into(), false);
+        true
+    }
+
+    fn has_open_work(&self) -> bool {
+        !self.open_tools.is_empty()
+            || self.subagents.pending()
+            || self.waits.values().any(|done| !done)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Closed {
     Pending,
@@ -836,6 +882,8 @@ fn begin(
             provider_terminal: false,
             unsupported: false,
             open_tools: HashSet::new(),
+            subagents: Subagents::default(),
+            waits: HashMap::new(),
         }),
         execution: AtomicU8::new(PREPARING),
         cancel,
@@ -1009,6 +1057,35 @@ fn event_thread(event: &Event) -> Option<&str> {
         }
     }
 }
+fn reject_nested_activity(shared: &Shared, thread: &str) {
+    // Events on a child thread never borrow its parent's approval or routing
+    // identity. A nested launch also invalidates the bounded parent profile.
+    let jobs: Vec<_> = shared
+        .state
+        .lock()
+        .expect("Codex host state")
+        .jobs
+        .values()
+        .cloned()
+        .collect();
+    for job in jobs {
+        let is_child = {
+            let mut info = job.info.lock().expect("Codex job");
+            if info.subagents.contains(thread) {
+                info.unsupported = true;
+                true
+            } else {
+                false
+            }
+        };
+        if is_child {
+            shared.unsupported_background.store(true, Ordering::Release);
+            cancel_job(&job);
+            retire(shared, false);
+        }
+    }
+}
+
 async fn route(shared: Arc<Shared>, mut connection: Connection) {
     loop {
         let changed = shared.changed.notified();
@@ -1085,6 +1162,15 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
         };
         let Some((ticket, job, sender)) = route else {
             if let Event::Notification { method, params } = &event
+                && matches!(method.as_str(), "item/started" | "item/completed")
+                && matches!(
+                    params["item"]["type"].as_str(),
+                    Some("subAgentActivity" | "collabAgentToolCall")
+                )
+            {
+                reject_nested_activity(&shared, &thread);
+            }
+            if let Event::Notification { method, params } = &event
                 && method == "turn/started"
                 && params["turn"]["status"] == "inProgress"
                 && let Some(native) = params["turn"]["id"].as_str().filter(|v| id(v))
@@ -1108,6 +1194,7 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
             continue;
         }
         let mut unsupported = false;
+        let mut rejected_activity = false;
         let mut terminal_turn = None;
         match &event {
             Event::Notification { method, params } => {
@@ -1204,32 +1291,50 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
                 } else if turn.is_none() && method != "warning" {
                     continue;
                 }
-                if method == "item/started" {
-                    if params["item"]["type"] == "mcpToolCall"
+                if matches!(method.as_str(), "item/started" | "item/completed") {
+                    let done = method == "item/completed";
+                    let item = &params["item"];
+                    let kind = item["type"].as_str();
+                    if !done
+                        && kind == Some("mcpToolCall")
                         && let (Some(memory), Some(native)) = (job.memory_turn.get(), turn)
-                        && memory.ledger(native, &params["item"]).is_err()
+                        && memory.ledger(native, item).is_err()
                     {
                         unsupported = true;
                     }
-                    let kind = params["item"]["type"].as_str().unwrap_or("");
-                    if matches!(kind, "subAgentActivity" | "collabAgentToolCall") {
-                        unsupported = true;
-                    }
-                    if matches!(kind, "commandExecution" | "mcpToolCall")
-                        && let Some(tool) = params["item"]["id"].as_str().filter(|v| id(v))
-                    {
-                        let mut info = job.info.lock().expect("Codex job");
-                        if info.open_tools.len() >= 256 {
-                            unsupported = true;
-                        } else {
-                            info.open_tools.insert(tool.into());
+                    match kind {
+                        Some("subAgentActivity" | "collabAgentToolCall") => {
+                            let mut info = job.info.lock().expect("Codex job");
+                            // A warm shared host can serve both memory modes.
+                            // Require proof that this particular turn has no lease.
+                            let has_memory = shared.memory.is_some()
+                                && job.memory_turn.get().is_none_or(|memory| memory.enabled());
+                            rejected_activity = info.unsupported
+                                || has_memory
+                                || info.native.as_deref() != turn
+                                || if kind == Some("subAgentActivity") {
+                                    info.subagents
+                                        .observe(item, done, &thread, MAX_TRACKED_ITEMS)
+                                        .is_err()
+                                } else {
+                                    !info.observe_collab_wait(item, done, &thread)
+                                };
+                            unsupported |= rejected_activity;
                         }
+                        Some("commandExecution" | "mcpToolCall") => {
+                            if let Some(tool) = item["id"].as_str().filter(|v| id(v)) {
+                                let mut info = job.info.lock().expect("Codex job");
+                                if done {
+                                    info.open_tools.remove(tool);
+                                } else if info.open_tools.len() >= MAX_TRACKED_ITEMS {
+                                    unsupported = true;
+                                } else {
+                                    info.open_tools.insert(tool.into());
+                                }
+                            }
+                        }
+                        _ => {}
                     }
-                }
-                if method == "item/completed"
-                    && let Some(tool) = params["item"]["id"].as_str()
-                {
-                    job.info.lock().expect("Codex job").open_tools.remove(tool);
                 }
                 if method == "turn/completed"
                     && let Some(turn) = turn
@@ -1249,7 +1354,7 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
                     if let Some(memory) = job.memory_turn.get() {
                         memory.finish_native(turn);
                     }
-                    unsupported |= !job.info.lock().expect("Codex job").open_tools.is_empty();
+                    unsupported |= job.info.lock().expect("Codex job").has_open_work();
                     terminal_turn = Some(turn.to_owned());
                 }
             }
@@ -1275,6 +1380,9 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
             job.info.lock().expect("Codex job").unsupported = true;
             cancel_job(&job);
             retire(&shared, false);
+        }
+        if rejected_activity {
+            continue;
         }
         let budget = event_bytes(&event)
             .and_then(|n| shared.bytes.clone().try_acquire_many_owned(n as u32).ok());
@@ -2867,6 +2975,8 @@ mod blocking_check_tests {
                 provider_terminal: false,
                 unsupported: false,
                 open_tools: HashSet::new(),
+                subagents: Subagents::default(),
+                waits: HashMap::new(),
             }),
             execution: AtomicU8::new(EXECUTING),
             cancel: watch::channel(false).0,
@@ -3009,6 +3119,8 @@ mod terminal_wait_tests {
             provider_terminal: false,
             unsupported: false,
             open_tools: HashSet::new(),
+            subagents: Subagents::default(),
+            waits: HashMap::new(),
         }))
     }
     #[tokio::test]

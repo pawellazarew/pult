@@ -17,7 +17,7 @@ use crate::turn_coordinator::Ticket;
 use crate::turn_snapshot::SessionKey;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 const JS_MAX: u64 = 9_007_199_254_740_991;
 const ID_BYTES: usize = 512;
@@ -81,6 +81,10 @@ pub enum Kind {
     ToolCalled,
     #[serde(rename = "tool.finished")]
     ToolFinished,
+    #[serde(rename = "agent.spawned")]
+    AgentSpawned,
+    #[serde(rename = "agent.finished")]
+    AgentFinished,
     #[serde(rename = "context.updated")]
     ContextUpdated,
     #[serde(rename = "usage.updated")]
@@ -157,6 +161,7 @@ pub struct Normalizer {
     settled: bool,
     completed: HashSet<String>,
     tools: HashSet<String>,
+    subagents: Subagents,
     text: String,
     tokens: Tokens,
     window: Option<f64>,
@@ -208,6 +213,98 @@ fn info_name(value: &Value) -> Option<String> {
 fn short_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= ID_BYTES && !value.chars().any(char::is_control)
 }
+#[derive(Default)]
+pub(crate) struct Subagents(HashMap<String, Child>);
+
+struct Child {
+    node: String,
+    terminal: Option<(String, bool)>,
+}
+
+pub(crate) enum AgentActivity {
+    Spawned,
+    Finished { node: String, interrupted: bool },
+    Repeat,
+}
+
+impl Subagents {
+    pub(crate) fn observe(
+        &mut self,
+        item: &Value,
+        done: bool,
+        root: &str,
+        limit: usize,
+    ) -> Result<AgentActivity, Error> {
+        let field = |key| item[key].as_str().filter(|value| short_id(value));
+        let thread = field("agentThreadId")
+            .filter(|value| *value != root)
+            .ok_or(Error::Invalid)?;
+        let id = field("id").ok_or(Error::Invalid)?;
+        let kind = item["kind"].as_str().ok_or(Error::Invalid)?;
+        if kind == "started" {
+            if let Some(child) = self.0.get(thread) {
+                return if child.node == id {
+                    Ok(AgentActivity::Repeat)
+                } else {
+                    Err(Error::Invalid)
+                };
+            }
+            if done || self.0.values().any(|child| child.node == id) {
+                return Err(Error::Invalid);
+            }
+            if self.0.len() >= limit {
+                return Err(Error::Capacity);
+            }
+            self.0.insert(
+                thread.into(),
+                Child {
+                    node: id.into(),
+                    terminal: None,
+                },
+            );
+            return Ok(AgentActivity::Spawned);
+        }
+        let interrupted = match kind {
+            "completed" => false,
+            "interrupted" => true,
+            _ => return Err(Error::Invalid),
+        };
+        let child = self.0.get_mut(thread).ok_or(Error::Invalid)?;
+        if child.node == id {
+            return Err(Error::Invalid);
+        }
+        if let Some((terminal, was_interrupted)) = &child.terminal {
+            return if terminal == id && *was_interrupted == interrupted {
+                Ok(AgentActivity::Repeat)
+            } else {
+                Err(Error::Invalid)
+            };
+        }
+        // The start of a completion item announces it. Only item/completed
+        // confirms it, and its ID differs from the original node ID.
+        if !done {
+            return Ok(AgentActivity::Repeat);
+        }
+        child.terminal = Some((id.into(), interrupted));
+        Ok(AgentActivity::Finished {
+            node: child.node.clone(),
+            interrupted,
+        })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn contains(&self, thread: &str) -> bool {
+        self.0.contains_key(thread)
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.0.values().any(|child| child.terminal.is_none())
+    }
+}
+
 impl Normalizer {
     pub fn new(
         binding: Binding,
@@ -246,6 +343,7 @@ impl Normalizer {
             settled: false,
             completed: HashSet::new(),
             tools: HashSet::new(),
+            subagents: Subagents::default(),
             text: String::new(),
             tokens: Tokens::default(),
             window: None,
@@ -523,6 +621,39 @@ impl Normalizer {
         }
         Ok(())
     }
+    fn subagent_item(&mut self, item: &Value, done: bool, out: &mut Batch) -> Result<(), Error> {
+        let activity =
+            self.subagents
+                .observe(item, done, &self.binding.thread_id, self.limits.tools)?;
+        let thread = &item["agentThreadId"];
+        match activity {
+            AgentActivity::Spawned => {
+                let path = item["agentPath"]
+                    .as_str()
+                    .map(|path| self.safe_text(path))
+                    .transpose()?;
+                self.draft(out, Kind::AgentSpawned, json!({
+                    "toolUseId": item["id"], "name": "Agent", "subagentType": path, "agentThreadId": thread
+                }))?;
+                self.replay_safe = false;
+            }
+            AgentActivity::Finished { node, interrupted } => {
+                self.draft(
+                    out,
+                    Kind::AgentFinished,
+                    json!({
+                        "toolUseId": node,
+                        "isError": interrupted,
+                        "status": if interrupted { "interrupted" } else { "completed" },
+                        "agentThreadId": thread
+                    }),
+                )?;
+            }
+            AgentActivity::Repeat => out.ignored = true,
+        }
+        Ok(())
+    }
+
     fn item(&mut self, p: &Value, done: bool, out: &mut Batch) -> Result<(), Error> {
         let Some(item) = p.get("item").filter(|v| v.is_object()) else {
             out.ignored = true;
@@ -532,10 +663,10 @@ impl Normalizer {
         if kind == "reasoning" && !done {
             out.live.push(Live::Thinking);
         }
-        if matches!(
-            kind,
-            "userMessage" | "hookPrompt" | "reasoning" | "plan" | "subAgentActivity"
-        ) {
+        if kind == "subAgentActivity" {
+            return self.subagent_item(item, done, out);
+        }
+        if matches!(kind, "userMessage" | "hookPrompt" | "reasoning" | "plan") {
             out.ignored = out.live.is_empty();
             return Ok(());
         }
