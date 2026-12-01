@@ -110,6 +110,59 @@ try {
   assert.equal(firstSent('first prompt').length, 1)
   assert.equal(userEvents(sent.name).length, 1)
 
+  const attachmentId = randomUUID()
+  const attachClaim = { ...base, requestId: attachmentId, draft: { id: attachmentId, rev: 1, owner } }
+  await client.request('draft.put', { id: attachmentId, baseRev: 0, data: { text: '' }, owner })
+  const reservation = await client.request('agent.start', { ...attachClaim, reserveOnly: true })
+  assert.equal(reservation.phase, 'name-reserved')
+  assert.equal(reservation.requestId, attachmentId)
+  assert.equal(draftStore.get(attachmentId).rev, 1)
+  assert.equal((await client.request('agent.list')).sessions.some(row => row.name === reservation.name), false)
+  await assert.rejects(client.request('agent.start', { ...base, name: reservation.name }), code('already_exists'))
+
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0f8AAAAASUVORK5CYII=', 'base64')
+  const storedPath = session => {
+    const dir = join(home, 'attachments', session, '2026-11-30')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const path = join(dir, 'fixture.png')
+    writeFileSync(path, png, { mode: 0o600 })
+    return path
+  }
+  const attachment = { path: storedPath(reservation.name), name: 'fixture.png', bytes: png.length, mime: 'image/png', kind: 'file' }
+  const attached = { ...attachClaim, attachments: [attachment] }
+  const badPath = { ...attachment, path: storedPath('another-owner') }
+  await assert.rejects(client.request('agent.start', { ...attached, attachments: [badPath] }), code('invalid_params'))
+  assert.equal((await client.request('agent.startStatus', { requestId: attachmentId })).phase, 'name-reserved')
+
+  await stopRust()
+  await startRust()
+  assert.deepEqual(await client.request('agent.start', { ...attachClaim, reserveOnly: true }), reservation)
+  assert.equal((await client.request('draft.get', { id: attachmentId })).draft.ownerAlive, false)
+  const sentAttachment = await client.request('agent.start', attached)
+  assert.equal(sentAttachment.name, reservation.name)
+  assert.equal(sentAttachment.promptSent, true)
+  assert.equal(draftStore.get(attachmentId), null)
+  const nativeImage = frames().filter(frame => frame.method === 'turn/start'
+    && frame.params.input.some(item => item.type === 'localImage' && item.path === attachment.path))
+  assert.equal(nativeImage.length, 1)
+  const events = userEvents(reservation.name)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].data.text, '')
+  assert.deepEqual(events[0].data.attachments, [attachment])
+  const same = await client.request('agent.start', attached)
+  assert.equal(same.duplicate, true)
+  assert.equal(same.promptDiffers, undefined)
+  const changed = await client.request('agent.start', { ...attached, attachments: [{ ...attachment, name: 'changed.png' }] })
+  assert.equal(changed.duplicate, true)
+  assert.equal(changed.promptDiffers, true)
+
+  const discardedId = randomUUID()
+  await client.request('draft.put', { id: discardedId, baseRev: 0, data: { text: '' }, owner })
+  const discarded = await client.request('agent.start', { ...base, requestId: discardedId, draft: { id: discardedId, rev: 1, owner }, reserveOnly: true })
+  assert.equal((await client.request('draft.remove', { id: discardedId, owner })).removed, true)
+  assert.equal(journal.get(discardedId), null)
+  assert.equal((await client.request('agent.start', { ...base, name: discarded.name })).name, discarded.name)
+
   const unknownId = randomUUID()
   const unknown = { ...base, requestId: unknownId, prompt: 'lost-ack', draft: { id: unknownId, rev: 1, owner } }
   await client.request('draft.put', { id: unknownId, baseRev: 0, data: { text: unknown.prompt }, owner })
@@ -146,6 +199,11 @@ try {
   logger = createLogger(paths.logFile)
   nodeDaemon = await startTestDaemon({ paths, config: defaultConfig(), logger, remove() {} })
   client = await connectClient(paths, { client: 'shell', timeoutMs: 6000 })
+  const reorder = { kind: attachment.kind, mime: attachment.mime, bytes: attachment.bytes, name: attachment.name, path: attachment.path }
+  const alreadySent = await client.request('agent.start', { ...attached, attachments: [reorder] })
+  assert.equal(alreadySent.name, reservation.name)
+  assert.equal(alreadySent.duplicate, true)
+  assert.equal(alreadySent.promptDiffers, undefined)
   const rolledBack = await client.request('agent.start', beforeDispatch)
   assert.equal(rolledBack.name, cold.name)
   assert.equal(rolledBack.promptError.code, 'send_unknown')

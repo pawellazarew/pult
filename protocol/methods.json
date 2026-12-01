@@ -1239,7 +1239,7 @@
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation or first text prompt with a request receipt, optional draft claim and folder identity, and fresh access checks. Start attachments, worktree setup, inherited access and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation or first prompt with a request receipt, optional draft claim and folder identity. Reserve a session name before importing first-prompt attachments. Worktree setup, inherited access and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -1261,6 +1261,22 @@
             "type": "string"
           },
           "prompt": { "type": "string" },
+          "reserveOnly": { "type": "boolean" },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string" },
+                "name": { "type": "string" },
+                "bytes": { "type": "integer" },
+                "mime": { "type": "string" },
+                "kind": { "type": "string", "enum": ["file", "directory", "file-reference"] }
+              },
+              "required": ["path", "name", "bytes", "mime", "kind"],
+              "additionalProperties": false
+            }
+          },
           "draft": {
             "type": "object",
             "properties": {
@@ -1366,78 +1382,92 @@
         "additionalProperties": false
       },
       "resultSchema": {
-        "type": "object",
-        "properties": {
-          "requestId": {
-            "type": "string"
-          },
-          "phase": {
-            "type": "string",
-            "enum": ["registered", "prompt-accepted", "running"]
-          },
-          "promptSent": {
-            "type": "boolean"
-          },
-          "duplicate": { "type": "boolean" },
-          "promptDiffers": { "type": "boolean" },
-          "promptError": {
-            "type": "object",
-            "properties": { "code": { "type": "string" }, "message": { "type": "string" } },
-            "required": ["code", "message"],
-            "additionalProperties": false
-          },
-          "name": {
-            "type": "string"
-          },
-          "provider": {
-            "type": "string"
-          },
-          "cwd": {
-            "type": "string"
-          },
-          "mode": {
-            "type": "string"
-          },
-          "createdAt": {
-            "type": "string"
-          },
-          "lastStatus": {
-            "type": "string"
-          },
-          "lastEventId": {
-            "type": "integer"
-          },
-          "memory": {
+        "oneOf": [
+          {
             "type": "object",
             "properties": {
-              "read": {
+              "requestId": { "type": "string" },
+              "name": { "type": "string" },
+              "phase": { "type": "string", "enum": ["name-reserved", "registered", "prompt-accepted", "running"] }
+            },
+            "required": ["requestId", "name", "phase"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "requestId": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["registered", "prompt-accepted", "running"]
+              },
+              "promptSent": {
                 "type": "boolean"
               },
-              "write": {
-                "type": "string",
-                "enum": [
-                  "off",
-                  "ask"
-                ]
+              "duplicate": { "type": "boolean" },
+              "promptDiffers": { "type": "boolean" },
+              "promptError": {
+                "type": "object",
+                "properties": { "code": { "type": "string" }, "message": { "type": "string" } },
+                "required": ["code", "message"],
+                "additionalProperties": false
+              },
+              "name": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "lastStatus": {
+                "type": "string"
+              },
+              "lastEventId": {
+                "type": "integer"
+              },
+              "memory": {
+                "type": "object",
+                "properties": {
+                  "read": {
+                    "type": "boolean"
+                  },
+                  "write": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "ask"
+                    ]
+                  }
+                },
+                "required": [
+                  "read",
+                  "write"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
-              "read",
-              "write"
+              "name",
+              "provider",
+              "cwd",
+              "mode",
+              "createdAt",
+              "lastStatus",
+              "lastEventId"
             ],
-            "additionalProperties": false
+            "additionalProperties": true
           }
-        },
-        "required": [
-          "name",
-          "provider",
-          "cwd",
-          "mode",
-          "createdAt",
-          "lastStatus",
-          "lastEventId"
-        ],
-        "additionalProperties": true
+        ]
       }
     },
     {
@@ -2056,10 +2086,10 @@
     {
       "name": "draft.remove",
       "node": "implemented",
-      "rust": "partial",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Remove a saved draft after checking its owner and active start. Legacy Node start-name reservations are kept.",
+      "description": "Remove a saved draft and release its unused start reservation after checking its owner and active start.",
       "paramsSchema": {
         "type": "object",
         "properties": {

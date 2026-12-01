@@ -132,7 +132,7 @@ pub const PROTOCOL: u64 = 1;
 pub const MAX_LINE: usize = 1024 * 1024;
 // Catalog inventory spans roles. Owner transport rejects ask-only methods
 // before ordinary session dispatch; scoped hello advertises its own methods.
-pub const PARTIAL: [&str; 15] = [
+pub const PARTIAL: [&str; 14] = [
     "agent.start",
     "agent.list",
     "agent.prompt",
@@ -144,7 +144,6 @@ pub const PARTIAL: [&str; 15] = [
     "agent.queue.resume",
     "agent.queue.remove",
     "agent.queue.move",
-    "draft.remove",
     "perm.list",
     "perm.request",
     "perm.resolve",
@@ -165,6 +164,7 @@ pub const SUPPORTED: &[&str] = &[
     "draft.get",
     "draft.list",
     "draft.put",
+    "draft.remove",
     "draft.touch",
     "events.emit",
     "events.get",

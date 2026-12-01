@@ -101,6 +101,76 @@ pub(crate) fn read(home: &Path, id: &str) -> Result<Value, ApiError> {
     Ok(reply)
 }
 
+const RESERVED_PREFIX: &str = "chat-r-";
+const NAME_DIGITS: usize = 25; // base 36 holds a 128-bit UUID in 25 digits.
+
+pub(crate) fn reserved_name(id: &str) -> String {
+    let mut number = u128::from_str_radix(&id.replace('-', ""), 16).expect("validated UUID");
+    let digits = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut encoded = [b'0'; NAME_DIGITS];
+    for digit in encoded.iter_mut().rev() {
+        *digit = digits[(number % 36) as usize];
+        number /= 36;
+    }
+    format!(
+        "{RESERVED_PREFIX}{}",
+        std::str::from_utf8(&encoded).expect("ASCII")
+    )
+}
+
+pub(crate) fn reserved_for_another(
+    home: &Path,
+    name: &str,
+    request: Option<&str>,
+) -> Result<bool, ApiError> {
+    let Some(encoded) = name
+        .strip_prefix(RESERVED_PREFIX)
+        .filter(|s| s.len() == NAME_DIGITS)
+    else {
+        return Ok(false);
+    };
+    let Ok(number) = u128::from_str_radix(encoded, 36) else {
+        return Ok(false);
+    };
+    let hex = format!("{number:032x}");
+    let id = format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    );
+    if request == Some(id.as_str()) {
+        return Ok(false);
+    }
+    match read(home, &id) {
+        Ok(receipt) => Ok(receipt["phase"] == "name-reserved" && receipt["name"] == name),
+        Err(error) if error.code == "not_found" => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn remove_reservation(home: &Path, id: &str) -> Result<(), ApiError> {
+    match read(home, id) {
+        Ok(receipt)
+            if matches!(
+                receipt["phase"].as_str(),
+                Some("accepted" | "name-reserved" | "worktree")
+            ) =>
+        {
+            let dir = home.join("start");
+            fs::remove_file(dir.join(format!("{id}.json"))).map_err(|_| storage())?;
+            File::open(dir)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|_| storage())
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.code == "not_found" => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn shape(params: &Value) -> String {
     use sha2::{Digest, Sha256};
     let mut fields = vec![
