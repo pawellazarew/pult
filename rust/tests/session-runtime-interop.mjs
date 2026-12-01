@@ -175,6 +175,21 @@ try {
     assert.equal(final.data.text, 'parent final')
     assert.equal((await client.request('daemon.status')).nativeRuntime.hosts, 1)
   })
+  await check('Codex reconstructs nested subagents and their own wait', async () => {
+    const before = journal().length
+    await client.request('agent.prompt', { name: 'one', text: 'subagent-nested-complete' })
+    await until(async () => (await client.request('agent.list')).sessions.find(row => row.name === 'one').status === 'idle', 'nested turn did not finish')
+    const events = journal().slice(before).filter(row => row.sessionId === 'one')
+    const child = events.find(row => row.kind === 'agent.spawned' && !row.parentId)
+    const grandchild = events.find(row => row.kind === 'agent.spawned' && row.parentId === child.data.toolUseId)
+    assert.ok(grandchild?.data.toolUseId)
+    assert.ok(events.some(row => row.kind === 'message.done' && row.parentId === grandchild.data.toolUseId && row.data.text === 'grandchild result'))
+    const tree = await client.request('agent.tree', { name: 'one' })
+    const branch = tree.roots.find(node => node.id === child.data.toolUseId)
+    const leaf = branch.children.find(node => node.id === grandchild.data.toolUseId)
+    assert.equal(leaf.status, 'done')
+    assert.ok(branch.children.some(node => node.name === 'wait' && node.status === 'done'))
+  })
   await check('Codex publishes owned background tasks until their exact completion', async () => {
     await client.request('agent.prompt', { name: 'one', text: 'background-drain' })
     const background = () => journal().filter(row => row.sessionId === 'one' && row.kind === 'background.changed')

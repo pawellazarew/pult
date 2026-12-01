@@ -220,6 +220,7 @@ fn short_id(value: &str) -> bool {
 pub(crate) struct Subagents(HashMap<String, Child>);
 
 struct Child {
+    owner: String,
     node: String,
     terminal: Option<(String, bool)>,
 }
@@ -235,18 +236,18 @@ impl Subagents {
         &mut self,
         item: &Value,
         done: bool,
-        root: &str,
+        owner: &str,
         limit: usize,
     ) -> Result<AgentActivity, Error> {
         let field = |key| item[key].as_str().filter(|value| short_id(value));
         let thread = field("agentThreadId")
-            .filter(|value| *value != root)
+            .filter(|value| *value != owner)
             .ok_or(Error::Invalid)?;
         let id = field("id").ok_or(Error::Invalid)?;
         let kind = item["kind"].as_str().ok_or(Error::Invalid)?;
         if kind == "started" {
             if let Some(child) = self.0.get(thread) {
-                return if child.node == id {
+                return if child.node == id && child.owner == owner {
                     Ok(AgentActivity::Repeat)
                 } else {
                     Err(Error::Invalid)
@@ -261,6 +262,7 @@ impl Subagents {
             self.0.insert(
                 thread.into(),
                 Child {
+                    owner: owner.into(),
                     node: id.into(),
                     terminal: None,
                 },
@@ -273,7 +275,7 @@ impl Subagents {
             _ => return Err(Error::Invalid),
         };
         let child = self.0.get_mut(thread).ok_or(Error::Invalid)?;
-        if child.node == id {
+        if child.node == id || child.owner != owner {
             return Err(Error::Invalid);
         }
         if let Some((terminal, was_interrupted)) = &child.terminal {
@@ -431,7 +433,7 @@ impl Normalizer {
             Err(error) => self.fault(error),
         }
     }
-    pub(crate) fn child_message(
+    pub(crate) fn child_event(
         &mut self,
         callback: &TrustedCallback,
         node: &str,
@@ -452,7 +454,38 @@ impl Normalizer {
         {
             return ignored();
         }
+        if !fits(params, self.limits.input_bytes) {
+            return self.fault(Error::Capacity);
+        }
         let item = &params["item"];
+        if matches!(method, "item/started" | "item/completed")
+            && matches!(
+                item["type"].as_str(),
+                Some("subAgentActivity" | "collabAgentToolCall")
+            )
+        {
+            let mut batch = Batch::default();
+            let done = method == "item/completed";
+            let result = if item["type"] == "subAgentActivity" {
+                self.subagent_item(
+                    item,
+                    done,
+                    params["threadId"].as_str().expect("owned child"),
+                    &mut batch,
+                )
+            } else {
+                self.item(params, done, &mut batch)
+            };
+            return match result {
+                Ok(()) => {
+                    for draft in &mut batch.drafts {
+                        draft.parent_id = Some(node.to_owned());
+                    }
+                    batch
+                }
+                Err(error) => self.fault(error),
+            };
+        }
         let (kind, item_id, text) = match method {
             "item/agentMessage/delta" => (Kind::MessageDelta, &params["itemId"], &params["delta"]),
             "item/completed" if item["type"] == "agentMessage" => {
@@ -469,9 +502,6 @@ impl Normalizer {
         let key = (node.to_owned(), item_id.to_owned());
         if self.child_messages.contains(&key) {
             return ignored();
-        }
-        if !fits(params, self.limits.input_bytes) {
-            return self.fault(Error::Capacity);
         }
         if kind == Kind::MessageDone {
             if self.child_messages.len() >= self.limits.completed {
@@ -702,10 +732,16 @@ impl Normalizer {
         }
         Ok(())
     }
-    fn subagent_item(&mut self, item: &Value, done: bool, out: &mut Batch) -> Result<(), Error> {
-        let activity =
-            self.subagents
-                .observe(item, done, &self.binding.thread_id, self.limits.tools)?;
+    fn subagent_item(
+        &mut self,
+        item: &Value,
+        done: bool,
+        owner: &str,
+        out: &mut Batch,
+    ) -> Result<(), Error> {
+        let activity = self
+            .subagents
+            .observe(item, done, owner, self.limits.tools)?;
         let thread = &item["agentThreadId"];
         match activity {
             AgentActivity::Spawned => {
@@ -745,7 +781,8 @@ impl Normalizer {
             out.live.push(Live::Thinking);
         }
         if kind == "subAgentActivity" {
-            return self.subagent_item(item, done, out);
+            let owner = self.binding.thread_id.clone();
+            return self.subagent_item(item, done, &owner, out);
         }
         if matches!(kind, "userMessage" | "hookPrompt" | "reasoning" | "plan") {
             out.ignored = out.live.is_empty();
