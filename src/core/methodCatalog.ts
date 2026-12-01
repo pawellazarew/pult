@@ -1332,7 +1332,7 @@ export const RPC_CATALOG = {
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation or first prompt with a request receipt, optional draft claim and folder identity. Reserve a session name before importing first-prompt attachments. Worktree setup, inherited access and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation or first prompt with a request receipt, optional draft claim and folder identity. Reserve a session name before importing first-prompt attachments. Claude project chats can inherit access after the same effective-mode and consent checks. Explicit approval selection is required for inherited access from links. Worktree setup and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -1477,7 +1477,8 @@ export const RPC_CATALOG = {
               "read-only",
               "ask",
               "workspace",
-              "full"
+              "full",
+              "inherit"
             ]
           },
           "confirm": {
@@ -5443,7 +5444,7 @@ export interface RustPartialParams {
   "agent.queue.resume": { "name": string }
   "agent.queue.send": { "name": string; "id": string }
   "agent.retry": { "name": string }
-  "agent.start": { "requestId"?: string; "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "prompt"?: string; "reserveOnly"?: boolean; "attachments"?: Array<{ "path": string; "name": string; "bytes": number; "mime": string; "kind": "file" | "directory" | "file-reference" }>; "draft"?: { "id": string; "rev": number; "owner": string }; "origin"?: "user" | "link"; "approvalOrigin"?: "explicit"; "folder"?: { "key": string; "dev": string; "ino": string }; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
+  "agent.start": { "requestId"?: string; "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "prompt"?: string; "reserveOnly"?: boolean; "attachments"?: Array<{ "path": string; "name": string; "bytes": number; "mime": string; "kind": "file" | "directory" | "file-reference" }>; "draft"?: { "id": string; "rev": number; "owner": string }; "origin"?: "user" | "link"; "approvalOrigin"?: "explicit"; "folder"?: { "key": string; "dev": string; "ino": string }; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full" | "inherit"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
   "agent.stop": { "name": string; "turnId"?: string }
   "agent.wait": { "name": string; "until"?: Array<string>; "timeoutMs"?: number; [key: string]: unknown }
   "perm.list": { "name"?: string }

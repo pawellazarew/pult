@@ -399,13 +399,20 @@ pub(crate) async fn prepare_start(
     reserve: bool,
     attachments: Option<Value>,
 ) -> Result<Box<RawValue>> {
-    use crate::session_create::{Operation, Prepared};
+    use crate::session_create::{Operation, Prepared, StartContext};
     let failed = state.clone();
     let job = state.host_jobs.track();
     let result = tokio::task::spawn_blocking(move || {
         let _job = job;
         available(&state)?;
         let consent = runtime_state::consent(&state).map_err(|_| storage())?;
+        let claude_settings = if params["approval"] == "inherit"
+            && matches!(params["kind"].as_str(), None | Some("claude"))
+        {
+            Some(crate::session_folder::settings(&state.home, state.test_mode)?)
+        } else {
+            None
+        };
         // Serialize registration with all event projections. No native dispatch
         // is performed by metadata creation, including after a lost response.
         let store = state.store.lock().map_err(|_| storage())?;
@@ -422,8 +429,7 @@ pub(crate) async fn prepare_start(
             &state.registry,
             &consent,
             &params,
-            client,
-            store.last_id(),
+            StartContext { client, last_journal_id: store.last_id(), claude_settings: claude_settings.as_ref() },
             if reserve { Operation::Reserve } else { Operation::Create(attachments.as_ref()) },
         );
         let mut record = match record {

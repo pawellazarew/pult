@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { connectClient } from '../../dist/cli/client.js'
 import { createFolderStore, folderIdentity } from '../../dist/core/folders.js'
 import { layout } from '../../dist/core/paths.js'
@@ -17,7 +19,18 @@ mkdirSync(repo)
 mkdirSync(join(repo, '.claude'))
 symlinkSync(repo, alias)
 const paths = layout(home)
-const fixtureEnv = { ...process.env, PULT_TEST: '1' }
+const root = fileURLToPath(new URL('../..', import.meta.url))
+const account = join(scratch, 'account')
+const native = join(account, 'native')
+const installed = join(scratch, 'installed')
+for (const dir of [account, native, installed]) mkdirSync(dir, { mode: 0o700 })
+const claude = join(installed, 'claude')
+copyFileSync(join(root, 'rust/tests/fixtures/claude_daemon.py'), claude)
+chmodSync(claude, 0o700)
+writeFileSync(join(home, '.rust-core-scratch'), 'pult-rust-scratch-v1\n', { mode: 0o600 })
+writeFileSync(join(home, 'config.json'), JSON.stringify({ network: { claude: { mode: 'off' }, guard: { mode: 'allow', countries: ['FI'] } } }), { mode: 0o600 })
+const fixtureEnv = { ...process.env, HOME: account, PULT_TEST: '1', PULT_CLAUDE_BIN: claude, PULT_CODEX_BIN: join(installed, 'missing-codex'), PULT_CURL_BIN: join(root, 'rust/tests/fixtures/curl_loc_fi.sh') }
+for (const key of ['PULT_MEMORY_KEY', 'PULT_MEMORY_TURN_KEY', 'PULT_WORKER_HOLDER_BIN', 'PULT_HOLDER_BIN', 'PULT_ASK_KEY', 'PULT_ASK_SESSION']) delete fixtureEnv[key]
 const child = spawn(process.argv[2], ['--home', home, 'daemon', 'serve'], { env: fixtureEnv, stdio: ['ignore', 'ignore', 'pipe'] })
 let stderr = ''
 child.stderr.on('data', data => { stderr = (stderr + data.toString()).slice(-4000) })
@@ -97,6 +110,36 @@ try {
   const status = await client.request('daemon.status')
   assert.equal(status.nativeRuntime.initialized, false)
   assert.equal(status.lastEventId, 0)
+  const inherited = { kind: 'claude', cwd: impostor, approval: 'inherit', confirm: true }
+  await assert.rejects(client.request('agent.start', { ...inherited, kind: 'codex' }), err => err.code === 'invalid_params')
+  await assert.rejects(client.request('agent.start', { kind: 'claude', scope: 'general', approval: 'inherit' }), err => err.code === 'not_implemented')
+  await assert.rejects(client.request('agent.start', { ...inherited, origin: 'link' }), err => err.code === 'link_full_refused')
+  await assert.rejects(client.request('agent.start', inherited), err => err.code === 'consent_required')
+  writeFileSync(paths.consent, JSON.stringify({ version: 1, rev: 3, providers: ['claude'], grantedAt: '2026-11-30T00:00:00.000Z' }), { mode: 0o600 })
+  await assert.rejects(client.request('agent.start', { ...inherited, consentRev: 2 }), err => err.code === 'consent_changed')
+  const bypass = await client.request('agent.start', { ...inherited, name: 'confirmed-inherit', consentRev: 3, origin: 'link', approvalOrigin: 'explicit' })
+  assert.equal(bypass.approval, 'inherit')
+  assert.equal(bypass.status, 'cold')
+  assert.equal((await client.request('daemon.status')).nativeRuntime.initialized, false)
+
+  // This project starts under a non-bypass profile; the native CLI must be
+  // allowed to inherit settings, so no explicit permission-mode flag is sent.
+  unlinkSync(join(home, 'claude-managed-settings.json'))
+  mkdirSync(join(impostor, '.claude'))
+  writeFileSync(join(impostor, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { defaultMode: 'plan' } }))
+  const inheritedStamp = ref((await preflight(impostor)).folder)
+  const composed = await client.request('agent.start', {
+    ...inherited, name: 'inherit-compose', folder: inheritedStamp, origin: 'user',
+    requestId: randomUUID(), prompt: 'first inherited Claude message',
+  })
+  assert.equal(composed.approval, 'inherit')
+  assert.equal(composed.promptSent, true)
+  const launched = readFileSync(join(native, 'launches.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(launched.length, 1)
+  assert.equal(launched[0].name, 'inherit-compose')
+  assert.equal(launched[0].args.includes('--permission-mode'), false)
+  const nativeInput = JSON.parse(readFileSync(join(native, 'inputs.jsonl'), 'utf8'))
+  assert.ok(nativeInput.input.message.content.some(block => block.text === 'first inherited Claude message'))
   await client.request('daemon.stop')
   assert.equal(await exited, 0)
   console.log('folder preflight interoperates with Node folder memory and stale start guards')
