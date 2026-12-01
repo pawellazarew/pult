@@ -460,7 +460,7 @@ fn recent(state: &State, doc: &FolderDocument, limit: usize) -> Result<Value> {
             .collect::<Vec<_>>()
     };
     let mut candidates: BTreeMap<String, Value> = BTreeMap::new();
-    let mut add = |folder: Folder, display: &Path, at: &str, access: Option<&str>| {
+    let mut add = |folder: Folder, display: &Path, at: &str, source: &str, access: Option<&str>| {
         if !valid_recent(state, &folder) {
             return;
         }
@@ -479,7 +479,7 @@ fn recent(state: &State, doc: &FolderDocument, limit: usize) -> Result<Value> {
             return;
         }
         let mut row =
-            json!({"path":crate::host_paths::lexical_absolute(display), "at":at, "source":"pult"});
+            json!({"path":crate::host_paths::lexical_absolute(display), "at":at, "source":source});
         if let Some(access) = access.or(previous_access) {
             row["access"] = json!(access);
         }
@@ -515,6 +515,7 @@ fn recent(state: &State, doc: &FolderDocument, limit: usize) -> Result<Value> {
             folder,
             display,
             row["lastUsedAt"].as_str().expect("folder date"),
+            "pult",
             known_access(&row),
         );
         found += 1;
@@ -524,7 +525,13 @@ fn recent(state: &State, doc: &FolderDocument, limit: usize) -> Result<Value> {
         if path.is_absolute()
             && let Some(folder) = Folder::inspect(path, true)
         {
-            add(folder, path, &at, None);
+            add(folder, path, &at, "pult", None);
+        }
+    }
+    for recent in crate::folder_provider_history::read(&state.home, state.test_mode) {
+        let path = Path::new(&recent.cwd);
+        if let Some(folder) = Folder::inspect(path, true) {
+            add(folder, path, &recent.at, recent.source, None);
         }
     }
     let mut folders: Vec<_> = candidates.into_values().collect();

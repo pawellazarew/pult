@@ -3081,7 +3081,7 @@ export const RPC_CATALOG = {
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "List recent folders from Pult history and registered chats. Native Claude and Codex history is not included.",
+      "description": "List recent folders from Pult history, registered chats and bounded local Claude and Codex transcripts. The Rust daemon does not query the Codex thread index.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -3109,7 +3109,9 @@ export const RPC_CATALOG = {
                 "source": {
                   "type": "string",
                   "enum": [
-                    "pult"
+                    "pult",
+                    "claude",
+                    "codex"
                   ]
                 },
                 "access": {
@@ -5691,7 +5693,7 @@ export interface RustPartialResults {
   "agent.start": { "requestId": string; "name": string; "phase": "name-reserved" | "registered" | "prompt-accepted" | "running" } | { "requestId"?: string; "phase"?: "registered" | "prompt-accepted" | "running"; "promptSent"?: boolean; "duplicate"?: boolean; "promptDiffers"?: boolean; "promptError"?: { "code": string; "message": string }; "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; "memory"?: { "read": boolean; "write": "off" | "ask" }; [key: string]: unknown }
   "agent.stop": { "stopped": boolean }
   "agent.wait": { "name": string; "status": "cold" | "idle" | "working" | "blocked_permission" | "blocked_question" | "limited" | "interrupted" | "failed" | "done"; "reason": "matched" | "timeout"; "turnId"?: string; "ok"?: boolean; "errorCode"?: string; "message"?: string; "text"?: string }
-  "folders.recent": { "folders": Array<{ "path": string; "at": string; "source": "pult"; "access"?: "read-only" | "ask" | "workspace" | "full" | "inherit" }> }
+  "folders.recent": { "folders": Array<{ "path": string; "at": string; "source": "pult" | "claude" | "codex"; "access"?: "read-only" | "ask" | "workspace" | "full" | "inherit" }> }
   "perm.list": { "pending": Array<{ [key: string]: unknown }> }
   "perm.request": { "behavior": "allow"; "updatedInput"?: { [key: string]: unknown } } | { "behavior": "deny"; "message"?: string }
   "perm.resolve": { "resolved": true; "id": string; "decision": "allow" | "deny"; "scope"?: "once" | "session" | "rule" }

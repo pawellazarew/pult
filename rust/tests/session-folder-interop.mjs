@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectClient } from '../../dist/cli/client.js'
 import { createFolderStore, folderIdentity } from '../../dist/core/folders.js'
 import { layout } from '../../dist/core/paths.js'
+import { createExternalSessions } from '../../dist/sessions/external.js'
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'pult-preflight-')))
 const home = join(scratch, 'home')
@@ -133,6 +134,69 @@ try {
   assert.ok(localRecent.some(row => row.path === repo && row.source === 'pult' && row.access === undefined))
   assert.ok(!localRecent.some(row => [gone, goneAlias, archivedPath].includes(row.path) || row.path.includes('/conversations/')))
   assert.equal((await client.request('folders.recent', { limit: 0 })).folders.length, 1)
+
+  const claudeRoot = join(home, 'claude-projects')
+  const claudeProject = join(claudeRoot, 'fixture-project')
+  const codexDay = join(home, 'codex-sessions', '2026', '12', '01')
+  const codexArchive = join(home, 'codex-archived-sessions', '2026', '12', '01')
+  const accountProjects = join(account, '.claude', 'projects', 'shadow')
+  for (const dir of [claudeProject, codexDay, codexArchive, accountProjects]) mkdirSync(dir, { recursive: true })
+  const claudeCwd = join(scratch, 'native-claude')
+  const codexCwd = join(scratch, 'native-codex')
+  const poison = join(scratch, 'excluded-transcripts')
+  for (const dir of [claudeCwd, codexCwd, poison]) mkdirSync(dir)
+  const nativeDate = new Date('2030-12-01T10:01:02.000Z')
+  const codexDate = new Date(nativeDate.getTime() + 1000)
+  const transcript = (file, rows, at = nativeDate) => {
+    writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+    utimesSync(file, at, at)
+    return file
+  }
+  const claudePath = (dir = claudeProject) => join(dir, `${randomUUID()}.jsonl`)
+  const privateTitle = 'private fixture title that must never appear in folders.recent'
+  const claudeLog = transcript(claudePath(), [
+    { type: 'user', cwd: poison, message: { content: privateTitle } },
+    { type: 'assistant', message: { content: 'padding'.repeat(40_000) } },
+    { type: 'user', cwd: history },
+    { type: 'user', cwd: claudeCwd, customTitle: privateTitle, access: 'full' },
+    { isSidechain: true, cwd: poison },
+  ])
+  const providers = createExternalSessions({
+    claudeRoot,
+    async codexRequest() { assert.fail('unexpected Codex app-server request in folder fixture') },
+  })
+  const claudeNode = (await providers.list('claude')).sessions[0]
+  assert.equal(claudeNode.cwd, claudeCwd)
+  assert.equal(claudeNode.title, privateTitle)
+  const codexId = randomUUID()
+  const codexPath = (id, dir = codexDay, suffix = '') => join(dir, `rollout-2026-12-01T10-00-00-${id}${suffix}.jsonl`)
+  const codexMeta = (id, cwd) => ({ type: 'session_meta', payload: { id, cwd, title: privateTitle, access: 'full' } })
+  const codexLog = transcript(codexPath(codexId, codexDay, `_${randomUUID()}`), [
+    codexMeta(codexId, codexCwd),
+    codexMeta(randomUUID(), poison),
+    { type: 'response_item', payload: { content: privateTitle } },
+  ], codexDate)
+  const homeShadow = transcript(claudePath(accountProjects), [{ cwd: poison }])
+  symlinkSync(homeShadow, claudePath())
+  linkSync(transcript(join(scratch, 'outside-history.jsonl'), [{ cwd: poison }]), claudePath())
+  const symlinkProject = join(claudeRoot, 'symlink-project')
+  symlinkSync(accountProjects, symlinkProject)
+  transcript(codexPath(randomUUID()), [codexMeta(randomUUID(), poison)])
+  transcript(codexPath(codexId, codexArchive), [codexMeta(codexId, poison)])
+  transcript(join(home, 'codex-sessions', 'auth.json'), [codexMeta(codexId, poison)])
+  execFileSync('mkfifo', [claudePath()], { timeout: 5000 })
+  const logsBefore = [readFileSync(claudeLog), readFileSync(codexLog)]
+  const withProviders = (await client.request('folders.recent', { limit: 20 })).folders
+  const providerRows = withProviders.filter(row => row.source !== 'pult')
+  assert.deepEqual(providerRows, [
+    { path: codexCwd, at: codexDate.toISOString(), source: 'codex' },
+    { path: claudeCwd, at: claudeNode.updatedAt, source: 'claude' },
+  ])
+  assert.ok(!JSON.stringify(withProviders).includes(privateTitle))
+  assert.deepEqual([readFileSync(claudeLog), readFileSync(codexLog)], logsBefore)
+  renameSync(claudeRoot, `${claudeRoot}-absent`)
+  assert.ok(!(await client.request('folders.recent', { limit: 20 })).folders.some(row => row.source === 'claude'))
+  assert.equal((await client.request('daemon.status')).nativeRuntime.initialized, false)
   await assert.rejects(client.request('folders.forget', { path: 'relative' }), err => err.code === 'invalid_params')
   assert.equal((await client.request('folders.forget', { path: goneAlias })).forgotten, true)
   assert.equal((await client.request('folders.forget', { path: goneAlias })).forgotten, false)

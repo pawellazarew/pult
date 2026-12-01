@@ -31,6 +31,7 @@ pub fn stringify_js_value(raw: &serde_json::value::RawValue) -> anyhow::Result<S
     Ok(history::stringify(raw)?.get().to_owned())
 }
 mod drafts;
+mod folder_provider_history;
 mod host_jobs;
 pub mod host_paths;
 pub mod host_policy;

@@ -2802,7 +2802,7 @@
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "List recent folders from Pult history and registered chats. Native Claude and Codex history is not included.",
+      "description": "List recent folders from Pult history, registered chats and bounded local Claude and Codex transcripts. The Rust daemon does not query the Codex thread index.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -2830,7 +2830,9 @@
                 "source": {
                   "type": "string",
                   "enum": [
-                    "pult"
+                    "pult",
+                    "claude",
+                    "codex"
                   ]
                 },
                 "access": {
