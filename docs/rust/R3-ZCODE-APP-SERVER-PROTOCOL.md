@@ -98,9 +98,9 @@ stable per-card ID and appears through the existing `requestUserInput` Inbox
 card. An answer must name labels offered by that card. The reply returns the
 selected labels under exact native question text. It uses the same one-use
 reply gate and owned cancellation as native permissions. The CLI repeats the
-same business request under fresh RPC IDs while the user is deciding. Exact
-reannouncements retain the original card, deadline and reply ID. A changed
-payload fails closed.
+same question or permission request under fresh RPC IDs while the user is
+deciding. Exact reannouncements retain the original card, deadline and reply
+ID. A changed payload or reused RPC ID fails closed.
 
 The fixture `zcode_question_018.json` comes from invoking the installed bundle's
 question emitter and answer normalizer functions with synthetic input and stubbed

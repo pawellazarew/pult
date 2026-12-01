@@ -699,6 +699,7 @@ pub enum ReverseRequest {
         session_id: String,
         request_id: String,
         payload: NativePermissionPayload,
+        payload_fingerprint: [u8; 32],
     },
     UserInput {
         id: RequestId,
@@ -864,14 +865,22 @@ fn raw_span(parent: &RawValue, field: &RawValue) -> Result<Range<usize>> {
     }
     Ok(start..end)
 }
+// Installed ZCode reannounces an interaction under fresh RPC IDs. Hash
+// the entire validated params bytes without retaining another private payload.
+fn payload_fingerprint(params: &RawValue) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(params.get()).into()
+}
+
 fn permission_payload(
     body: &[u8],
     id: &RequestId,
     session_id: &str,
     request_id: &str,
-) -> Result<NativePermissionPayload> {
+) -> Result<(NativePermissionPayload, [u8; 32])> {
     let raw: RawParams<'_> =
         serde_json::from_slice(body).map_err(|_| ProtocolError::InvalidJson)?;
+    let fingerprint = payload_fingerprint(raw.params);
     // Count the one raw backing, fixed fields/enum metadata and correlation strings
     // already retained by ReverseRequest. There are no retained input/options copies.
     let id_bytes = match id {
@@ -887,8 +896,9 @@ fn permission_payload(
         .saturating_add(session_id.len())
         .saturating_add(request_id.len());
     if retained > MAX_PERMISSION_RETENTION_BYTES {
-        return Ok(NativePermissionPayload::ConservativeOnly(
-            PermissionPayloadLimit::RetentionBudget,
+        return Ok((
+            NativePermissionPayload::ConservativeOnly(PermissionPayloadLimit::RetentionBudget),
+            fingerprint,
         ));
     }
     let p: RawPermissionFields<'_> =
@@ -912,12 +922,15 @@ fn permission_payload(
         .origin
         .map(|field| raw_span(raw.params, field))
         .transpose()?;
-    Ok(NativePermissionPayload::Retained(NativePermissionData {
-        params: raw.params.to_owned(),
-        fields,
-        turn_id,
-        origin,
-    }))
+    Ok((
+        NativePermissionPayload::Retained(NativePermissionData {
+            params: raw.params.to_owned(),
+            fields,
+            turn_id,
+            origin,
+        }),
+        fingerprint,
+    ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -935,14 +948,18 @@ impl ReverseRequest {
         }
     }
 
-    pub(crate) fn interaction_id(&self) -> Option<&str> {
+    pub(crate) fn interaction_announcement(&self) -> Option<(&str, &[u8; 32])> {
         match self {
             Self::Permission {
                 request_id,
-                payload: NativePermissionPayload::Retained(_),
+                payload_fingerprint,
                 ..
             }
-            | Self::UserInput { request_id, .. } => Some(request_id),
+            | Self::UserInput {
+                request_id,
+                payload_fingerprint,
+                ..
+            } => Some((request_id, payload_fingerprint)),
             _ => None,
         }
     }
@@ -1483,12 +1500,14 @@ fn reverse(id: RequestId, method: &str, v: &Value, body: &[u8]) -> Result<Revers
             }
             let session_id = id_field(o, "sessionId")?;
             let request_id = id_field(o, "requestId")?;
-            let payload = permission_payload(body, &id, session_id, request_id)?;
+            let (payload, payload_fingerprint) =
+                permission_payload(body, &id, session_id, request_id)?;
             Ok(ReverseRequest::Permission {
                 id,
                 session_id: session_id.into(),
                 request_id: request_id.into(),
                 payload,
+                payload_fingerprint,
             })
         }
         "interaction/requestUserInput" => {
@@ -1537,10 +1556,6 @@ fn reverse(id: RequestId, method: &str, v: &Value, body: &[u8]) -> Result<Revers
                     }
                 }
             }
-            // The installed app-server repeats the same params under new RPC
-            // IDs. Compare the full validated wire payload, including private
-            // context we do not otherwise retain or publish.
-            use sha2::{Digest, Sha256};
             let raw: RawParams<'_> =
                 serde_json::from_slice(body).map_err(|_| ProtocolError::InvalidJson)?;
             Ok(ReverseRequest::UserInput {
@@ -1548,7 +1563,7 @@ fn reverse(id: RequestId, method: &str, v: &Value, body: &[u8]) -> Result<Revers
                 session_id: id_field(o, "sessionId")?.into(),
                 request_id: id_field(o, "requestId")?.into(),
                 questions: native_questions(o),
-                payload_fingerprint: Sha256::digest(raw.params.get()).into(),
+                payload_fingerprint: payload_fingerprint(raw.params),
             })
         }
         _ => Err(ProtocolError::Unsupported),

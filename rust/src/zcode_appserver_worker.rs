@@ -345,8 +345,7 @@ struct Wire {
     observer: AppServerNativeObserver,
     sid: String,
     reverse_ids: Vec<RequestId>,
-    permission_ids: Vec<String>,
-    question_announcements: HashMap<String, [u8; 32]>,
+    interaction_announcements: HashMap<String, [u8; 32]>,
 }
 enum Event {
     Accepted(AppServerStartedEvidence),
@@ -1323,15 +1322,12 @@ fn reverse(
     tx: mpsc::Sender<Write>,
 ) -> Result<(), WorkerError> {
     let static_auth_denial = matches!(&request, ReverseRequest::OfficialMcpAuthHeaders { .. });
-    if job.closing.load(Ordering::Acquire) && !static_auth_denial {
+    let interaction = request.interaction_announcement();
+    if job.closing.load(Ordering::Acquire) && !static_auth_denial && interaction.is_none() {
         return queue_deny(&request, &tx);
     }
     let id = request.id().clone();
-    let bridge = inner.services.reply_gate.is_some()
-        && matches!(
-            &request,
-            ReverseRequest::Permission { .. } | ReverseRequest::UserInput { .. }
-        );
+    let bridge = inner.services.reply_gate.is_some() && interaction.is_some();
     let eligible = {
         let mut w = wire.lock().map_err(|_| protocol())?;
         if w.reverse_ids.len() >= 128 || w.reverse_ids.contains(&id) {
@@ -1354,45 +1350,27 @@ fn reverse(
             return Err(protocol());
         }
         w.reverse_ids.push(id.clone());
-        if let ReverseRequest::UserInput {
-            request_id,
-            payload_fingerprint,
-            ..
-        } = &request
-        {
-            if let Some(first) = w.question_announcements.get(request_id) {
-                // A fresh RPC ID represents the same pending question, with
-                // the same card and deadline. Reply only to the original ID.
-                return if first == payload_fingerprint {
+        if let Some((request_id, fingerprint)) = interaction {
+            if let Some(first) = w.interaction_announcements.get(request_id) {
+                // A fresh RPC ID represents the same pending interaction,
+                // with one card/deadline. Reply only to the original ID.
+                return if first == fingerprint {
                     Ok(())
                 } else {
                     Err(protocol())
                 };
             }
-            w.question_announcements
-                .insert(request_id.clone(), *payload_fingerprint);
+            w.interaction_announcements
+                .insert(request_id.to_owned(), *fingerprint);
         }
-        if bridge {
-            if let Some(request_id) = request.interaction_id() {
-                if w.permission_ids.len() >= 128
-                    || w.permission_ids.iter().any(|id| id == request_id)
-                {
-                    return Err(protocol());
-                }
-                w.permission_ids.push(request_id.to_owned());
-                request
-                    .interaction_turn()
-                    .is_some_and(|turn| w.observer.matching_started_turn() == Some(turn.as_str()))
-            } else {
-                false
-            }
-        } else {
-            true
-        }
+        !bridge
+            || request
+                .interaction_turn()
+                .is_some_and(|turn| w.observer.matching_started_turn() == Some(turn.as_str()))
     };
     // Official MCP auth is a same-workspace compatibility reply only.
     // It never invokes an interaction handler, account store or network client.
-    if static_auth_denial || !eligible {
+    if static_auth_denial || !eligible || job.closing.load(Ordering::Acquire) {
         return queue_deny(&request, &tx);
     }
     // This short clock snapshot defines admission: publication cannot change
@@ -1780,8 +1758,7 @@ async fn turn(
         observer,
         sid: native_sid.clone(),
         reverse_ids: Vec::new(),
-        permission_ids: Vec::new(),
-        question_announcements: HashMap::new(),
+        interaction_announcements: HashMap::new(),
     }));
     *job.wire.lock().expect("wire") = Some(wire.clone());
     let (writes, write_rx) = mpsc::channel(QUEUE);
