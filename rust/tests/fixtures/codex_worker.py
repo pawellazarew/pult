@@ -213,6 +213,29 @@ for line in sys.stdin:
                 if behavior != 'subagent-open-wait':
                     notification('item/completed', thread, turn, item={**wait_item, 'status': 'completed'})
             finish(thread, text='parent final')
+        elif behavior == 'background-drain':
+            child = 'late-child-' + turn
+            child_turn = 'late-turn-' + turn
+            node = {'type': 'subAgentActivity', 'id': 'spawn-' + turn,
+                    'kind': 'started', 'agentThreadId': child, 'agentPath': '/root/checker'}
+            command = {'type': 'commandExecution', 'id': 'late-command-' + turn,
+                       'command': 'fixture command', 'cwd': str(home), 'status': 'inProgress'}
+            notification('item/started', thread, turn, item=node)
+            notification('turn/started', child, child_turn, turn={'id': child_turn, 'status': 'inProgress'})
+            notification('item/started', thread, turn, item=command)
+            finish(thread, text='parent final')
+            def drain_background(parent, outer_turn, child, native, node, command):
+                wait = threading.Event()
+                while not (home / 'finish-background').exists():
+                    wait.wait(0.01)
+                notification('item/completed', child, native,
+                    item={'type': 'agentMessage', 'id': 'late-answer-' + outer_turn, 'text': 'background child text'})
+                notification('turn/completed', child, native, turn={'id': native, 'status': 'completed'})
+                notification('item/completed', parent, outer_turn,
+                    item={**node, 'id': 'end-' + outer_turn, 'kind': 'completed'})
+                notification('item/completed', parent, outer_turn,
+                    item={**command, 'status': 'completed', 'exitCode': 0})
+            threading.Thread(target=drain_background, args=(thread, turn, child, child_turn, node, command), daemon=True).start()
         elif behavior == 'background':
             notification('item/started', thread, turn, item={'type': 'commandExecution', 'id': 'background-' + turn, 'command': 'background', 'cwd': str(home)})
             finish(thread, text='unsupported background')
