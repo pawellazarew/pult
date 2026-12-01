@@ -36,7 +36,22 @@ while True:
         out({'id':'native-prefs','method':'session/requestRuntimePreferences','params':{'sessionId':sid,'scope':'runtime-materialization'}})
         reply=read();assert reply['id']=='native-prefs' and reply['result']['memoryEnabled'] is False
         proof(safe_prefs=True)
-    elif method=='session/setMode':native_mode=p['mode']
+        if mode in ('official-auth', 'foreign-official-auth', 'native-018-create', 'native-018-stale-projection'):
+            observed_workspace=dict(workspace)
+            if mode=='foreign-official-auth':
+                observed_workspace['workspaceKey']='foreign'
+            out({'id':'native-official-auth','method':'interaction/requestOfficialMcpAuthHeaders','params':{
+                'requestId':'official-auth:1','workspace':observed_workspace,'pluginId':'fixture-plugin',
+                'mcpKey':'fixture-server','targetOrigin':'https://example.invalid'}})
+            reply=read()
+            assert reply=={'id':'native-official-auth','result':{'ok':False,'reason':'official_auth_unavailable'}}
+            proof(official_auth_unavailable=True)
+        if mode.startswith('native-018-'):
+            out({'method':'startup/storageState','params':{'schemaVersion':1,'attemptId':'fixture-bootstrap','sequence':1,'databaseId':'test-db','databaseKind':'session','phase':'ready','elapsedMs':1}})
+            out({'method':'session/lifecycle/changed','params':{'sessionId':sid,'state':'ready','generation':1,'revision':1,'lastError':None}})
+    elif method=='session/setMode':
+        native_mode=p['mode']
+        proof(set_mode=native_mode)
     elif method=='session/subscribe':
         out({'id':r['id'],'result':{'sessionId':sid,'eventSeq':seq,'events':[]}})
         if mode=='blocked-input':wait('write')
@@ -78,4 +93,7 @@ while True:
         continue
     elif method=='session/close':(home/'closed.entered').touch();out({'id':r['id'],'result':{'closed':True}});sys.exit(0)
     else:raise AssertionError('unexpected host method')
-    out({'id':r['id'],'result':{'protocol':{'name':'ZCode Protocol','version':1},'session':{'sessionId':sid,'workspace':workspace,'sessionKind':'interactive','title':'','mode':native_mode,'status':'idle','createdAt':1,'updatedAt':2},'settings':{},'projection':{'sessionId':sid},'runtime':{'eventSeq':seq,'stateRevision':7,'pendingRequestIds':[]},'messages':([{'opaqueHistory':'h'*(3*1024*1024)}] if mode=='large-snapshot' else [])}})
+    projection={'sessionId':sid}
+    if mode.startswith('native-018-') and (method=='session/create' or mode=='native-018-stale-projection'):
+        projection={'sessionId':'unknown','status':'idle','turnCount':0,'pendingPermissions':[],'activeToolCalls':[],'backgroundJobs':[]}
+    out({'id':r['id'],'result':{'protocol':{'name':'ZCode Protocol','version':1},'session':{'sessionId':sid,'workspace':workspace,'sessionKind':'interactive','title':'','mode':native_mode,'status':'idle','createdAt':1,'updatedAt':2},'settings':{},'projection':projection,'runtime':{'eventSeq':seq,'stateRevision':7,'pendingRequestIds':[]},'messages':([{'opaqueHistory':'h'*(3*1024*1024)}] if mode=='large-snapshot' else [])}})

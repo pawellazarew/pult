@@ -365,6 +365,82 @@ async fn bounded<T>(f: impl std::future::Future<Output = T>) -> T {
         .expect("worker watchdog")
 }
 #[tokio::test]
+async fn official_mcp_auth_is_denied_in_owned_workspace_before_app_server_bootstrap_completes() {
+    let owned = Rig::new(false);
+    let mut accepted = owned.start(owned.worker("official-auth"));
+    bounded(accepted.accepted()).await.unwrap();
+    assert_eq!(
+        bounded(accepted.wait()).await.unwrap().turn.outcome,
+        Outcome::Success
+    );
+    let proofs = owned.proof();
+    let denied = proofs
+        .iter()
+        .position(|v| v["official_auth_unavailable"] == true)
+        .unwrap();
+    let sent = proofs
+        .iter()
+        .position(|v| v["method"] == "session/send")
+        .unwrap();
+    assert!(denied < sent);
+
+    let foreign = Rig::new(false);
+    let mut rejected = foreign.start(foreign.worker("foreign-official-auth"));
+    assert!(bounded(rejected.accepted()).await.is_err());
+    let _ = bounded(rejected.wait()).await;
+    assert!(
+        !foreign
+            .proof()
+            .iter()
+            .any(|v| { v["method"] == "session/send" || v["official_auth_unavailable"] == true })
+    );
+    // Owned bootstrap reserved the conservative recovery marker even though
+    // the rejected workspace never reached a native send.
+    assert!(foreign.record().get("zcodePendingInput").is_some());
+}
+
+#[tokio::test]
+async fn native_create_waits_for_exact_projection_before_first_input() {
+    for mode in ["native-018-create", "native-018-stale-projection"] {
+        let rig = Rig::new(false);
+        let mut handle = rig.start(rig.worker(mode));
+        if mode == "native-018-create" {
+            bounded(handle.accepted()).await.unwrap();
+            assert_eq!(
+                bounded(handle.wait()).await.unwrap().turn.outcome,
+                Outcome::Success
+            );
+        } else {
+            assert!(bounded(handle.accepted()).await.is_err());
+            let _ = bounded(handle.wait()).await;
+            assert!(rig.record().scalar("providerSessionId").is_none());
+        }
+        let proof = rig.proof();
+        let create = proof
+            .iter()
+            .position(|v| v["method"] == "session/create")
+            .unwrap();
+        let set_mode = proof
+            .iter()
+            .position(|v| v["method"] == "session/setMode")
+            .unwrap();
+        assert!(create < set_mode);
+        let send = proof.iter().position(|v| v["method"] == "session/send");
+        let modes = proof
+            .iter()
+            .filter_map(|value| value["set_mode"].as_str())
+            .collect::<Vec<_>>();
+        if mode == "native-018-create" {
+            assert_eq!(modes, ["plan", "guarded"]);
+            assert!(set_mode < send.unwrap());
+        } else {
+            assert_eq!(modes, ["plan"]);
+            assert!(send.is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn real_holder_ack_in_both_orders_uses_actual_driver_receipt_and_durable_identity() {
     for mode in ["ack-first", "event-first"] {
         let f = Rig::new(false);
