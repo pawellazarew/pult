@@ -430,7 +430,7 @@ export function Conversation(p: ConversationProps): ReactElement {
           {...(p.onQueueSend ? { onSend: p.onQueueSend } : {})}
           {...(p.onQueueEdit ? { edit: qe.view } : {})} notice={qe.notice} />
       ) : null}
-      <Composer hidden={activeChild !== null} busy={sv.busy} needsYou={sv.needsYou} permFocused={p.focusedPerm !== null} link={p.link ?? 'up'} disabled={holds} sending={p.sending} error={p.sendError} onSend={p.onSend} agentName={agent.name} label={agentLabel(agent)} filePaths={p.filePaths ?? null}
+      <Composer items={p.items} hidden={activeChild !== null} busy={sv.busy} needsYou={sv.needsYou} permFocused={p.focusedPerm !== null} link={p.link ?? 'up'} disabled={holds} sending={p.sending} error={p.sendError} onSend={p.onSend} agentName={agent.name} label={agentLabel(agent)} filePaths={p.filePaths ?? null}
         commands={slashLoad} commandScope={`${agent.name}\0${agent.provider}\0${agent.cwd}`}
         accessNote={pendingStrip(agent)}
         onStop={p.onStop} steerable={agent.provider === 'codex'} queueable={!!p.onQueueRemove} inject={qe.inject} footer={<ChatFooter agent={agent} usage={p.usage} now={p.now} onReveal={p.onReveal} {...(p.onHelp ? { onHelp: p.onHelp } : {})}
@@ -1101,7 +1101,8 @@ const draftStore: DraftStore = {
   set(k, v) { try { window.localStorage.setItem(k, v) } catch { /* хранилище недоступно */ } },
 }
 
-function Composer({ hidden = false, busy, needsYou, permFocused, link, disabled, sending, error, onSend, onStop, agentName, label, filePaths, queueable, steerable = false, inject, footer, accessNote = null, commands = null, commandScope = agentName }: {
+function Composer({ items, hidden = false, busy, needsYou, permFocused, link, disabled, sending, error, onSend, onStop, agentName, label, filePaths, queueable, steerable = false, inject, footer, accessNote = null, commands = null, commandScope = agentName }: {
+  items: readonly ConvItem[]
   hidden?: boolean
   /** «/» в поле (docs/19): список скиллов и команд чата; `null` — старая оболочка, меню нет. */
   commands?: SlashLoader | null
@@ -1129,7 +1130,12 @@ function Composer({ hidden = false, busy, needsYou, permFocused, link, disabled,
   inject?: { text: string; nonce: number; attachments?: readonly PromptAttachment[] } | null
 }): ReactElement {
   // 0.3.4: черновик сессии переживает закрытие окна (обновление окна закрывает его само) — model/drafts.ts.
-  const [text, setText] = useState(() => (typeof window === 'undefined' ? '' : peekDraft(draftStore, agentName, Date.now()) ?? ''))
+  const [text, updateText] = useState(() => (typeof window === 'undefined' ? '' : peekDraft(draftStore, agentName, Date.now()) ?? ''))
+  const recall = useRef<{ messages: string[]; index: number } | null>(null)
+  const setText = useCallback((next: Parameters<typeof updateText>[0]) => {
+    recall.current = null
+    updateText(next)
+  }, [])
   const ta = useRef<HTMLTextAreaElement>(null)
   const textRef = useRef(text)
   textRef.current = text
@@ -1230,9 +1236,24 @@ function Composer({ hidden = false, busy, needsYou, permFocused, link, disabled,
   }
   // ⌘V на файлах из Finder и перетаскивание кладут в поле пути (model/filePathsInput.ts).
   const { onPaste, onDragOver, onDrop, notice: pasteNotice } = attached
-  const slash = useSlashMenu({ ta, text, setText, load: commands, scope: commandScope })
+  const slash = useSlashMenu({ ta, text, setText, load: recall.current ? null : commands, scope: commandScope })
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     // «/»-меню открыто: ↑↓, Enter/Tab и Esc — его (Enter вставляет команду, а не отправляет реплику).
+    if (!e.nativeEvent.isComposing && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
+        (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      if (!recall.current && text === '' && e.key === 'ArrowUp') {
+        const messages = items.flatMap(item => item.type === 'user' && item.text.trim() ? [item.text] : [])
+        if (messages.length) recall.current = { messages, index: messages.length }
+      }
+      const history = recall.current
+      if (history) {
+        e.preventDefault()
+        history.index = Math.max(0, history.index + (e.key === 'ArrowUp' ? -1 : 1))
+        if (history.index === history.messages.length) setText('')
+        else updateText(history.messages[history.index]!)
+        return
+      }
+    }
     if (slash.onKeyDown(e)) return
     if (e.nativeEvent.isComposing || e.key !== 'Enter' || e.shiftKey) return
     if (e.altKey) {
