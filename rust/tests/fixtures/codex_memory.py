@@ -38,6 +38,10 @@ def notice(method, thread, turn_id, **extra):
     send({'method': method, 'params': {'threadId': thread, 'turnId': turn_id, **extra}})
 
 
+def memory_metadata(thread, turn, call):
+    return {'threadId': thread, 'callId': call, 'x-codex-turn-metadata': {'thread_id': thread, 'turn_id': turn}}
+
+
 class MCP:
     def __init__(self, config):
         assert Path(config['command']).name == 'pult-memory-mcp'
@@ -82,7 +86,7 @@ class MCP:
             notice('item/started', thread, turn, item={'type':'mcpToolCall','id':call_id,'server':'pult_memory','tool':name,'arguments':arguments,'status':'inProgress'})
             params = {'name':name,'arguments':arguments}
             if self.bridge:
-                params['_meta'] = {'threadId':thread,'callId':call_id,'x-codex-turn-metadata':{'thread_id':thread,'turn_id':turn}}
+                params['_meta'] = memory_metadata(thread, turn, call_id)
             response = self.rpc('tools/call', params)
             notice('item/completed', thread, turn, item={'type':'mcpToolCall','id':call_id,'server':'pult_memory','tool':name,'arguments':arguments,'status':'completed'})
             # Native event queue stress has separate tests. This fixture waits
@@ -129,7 +133,8 @@ sys.excepthook = fixture_exception
 
 
 def finish(thread, turn, text='local fixture completed', status='completed'):
-    active.pop(thread, None)
+    if active.get(thread) == turn:
+        active.pop(thread)
     if status == 'completed':
         notice('item/completed', thread, turn, item={'type': 'agentMessage', 'id': 'message-' + turn, 'text': text, 'phase': 'final_answer'})
     notice('turn/completed', thread, turn, turn={'id': turn, 'status': status, 'error': None})
@@ -144,6 +149,11 @@ def work(thread, turn, instruction):
             outcome['list'] = mcp.call('memory_list', {}, thread, turn)
             if instruction.get('id'):
                 outcome['get'] = mcp.call('memory_get', {'id': instruction['id']}, thread, turn)
+            if old := instruction.get('oldMemoryScope'):
+                assert mcp.bridge and old['thread'] == thread and old['turn'] != turn
+                response = mcp.rpc('tools/call', {'name': 'memory_list', 'arguments': {},
+                    '_meta': memory_metadata(old['thread'], old['turn'], old['call'])})
+                outcome['oldParentDenied'] = 'error' in response or response.get('result', {}).get('isError') is True
             if instruction.get('foreignId'):
                 outcome['foreign'] = mcp.call('memory_get', {'id': instruction['foreignId']}, thread, turn)
             if instruction.get('proposal'):
@@ -169,12 +179,26 @@ def work(thread, turn, instruction):
             notice('item/started', thread, turn, item=node)
             notice('turn/started', child, child_turn, turn={'id': child_turn, 'status': 'inProgress'})
             if delegation == 'background':
+                # Record an unspent old-parent call so the test cannot pass
+                # simply because its old call was already consumed. The
+                # provider item is complete before the parent terminal.
+                stale_call = 'unspent-parent-call-' + turn
+                item = {'type': 'mcpToolCall', 'id': stale_call, 'server': 'pult_memory',
+                        'tool': 'memory_list', 'arguments': {}}
+                notice('item/started', thread, turn, item={**item, 'status': 'inProgress'})
+                notice('item/completed', thread, turn, item={**item, 'status': 'completed'})
                 finish(thread, turn)
+                record('background-held', run=instruction['run'], thread=thread, turn=turn, call=stale_call)
+                release = native / 'release-memory-background'
+                deadline = time.monotonic() + 30
+                while not release.exists():
+                    assert time.monotonic() < deadline, 'memory background watchdog'
+                    threading.Event().wait(0.01)
             call = 'isolated-child-tool-' + turn
             notice('item/started', child, child_turn, item={'type':'mcpToolCall','id':call,
                     'server':'pult_memory','tool':'memory_list','arguments':{},'status':'inProgress'})
             result = mcp.rpc('tools/call', {'name':'memory_list','arguments':{},
-                '_meta':{'threadId':child,'callId':call,'x-codex-turn-metadata':{'thread_id':child,'turn_id':child_turn}}})
+                '_meta': memory_metadata(child, child_turn, call)})
             outcome['childDenied'] = 'error' in result or result.get('result', {}).get('isError') is True
             notice('item/completed', child, child_turn, item={'type':'agentMessage',
                     'id':'isolated-child-answer-'+turn,'text':'child result with separate memory scope'})
