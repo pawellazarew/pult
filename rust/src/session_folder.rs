@@ -292,7 +292,7 @@ impl RememberAccess {
         document["rev"] = json!(rev + 1);
         let bytes = serde_json::to_vec(&document)?;
         anyhow::ensure!(
-            bytes.len() as u64 + 1 <= MAX_FOLDERS_BYTES,
+            (bytes.len() as u64) < MAX_FOLDERS_BYTES,
             "folder store capacity"
         );
         let mut temporary = tempfile::NamedTempFile::new_in(home)?;
