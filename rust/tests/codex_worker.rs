@@ -1533,7 +1533,7 @@ case!(incomplete_or_nested_subagent_work_waits_for_host_cleanup, {
                 .unwrap()
                 .iter()
                 .any(|e| e["kind"] == "agent.finished"),
-            prompt == "subagent-open-wait"
+            matches!(prompt, "subagent-open-wait" | "subagent-nested")
         );
 
         std::fs::write(home.path().join("release"), "yes").unwrap();

@@ -178,7 +178,7 @@ for line in sys.stdin:
             ident = 'permit-' + turn
             permissions[ident] = thread
             send({'id': ident, 'method': 'item/commandExecution/requestApproval', 'params': {'threadId': thread, 'turnId': turn, 'itemId': 'tool-' + turn, 'command': 'true'}})
-        elif behavior in ('subagent', 'subagent-open', 'subagent-unmatched', 'subagent-nested', 'subagent-open-wait'):
+        elif behavior in ('subagent', 'subagent-open', 'subagent-unmatched', 'subagent-nested', 'subagent-open-wait', 'subagent-nested-complete'):
             child = 'child-' + turn
             child_turn = 'turn-' + child
             activity = {'type': 'subAgentActivity', 'id': 'spawn-' + turn,
@@ -186,9 +186,26 @@ for line in sys.stdin:
             notification('item/started', thread, turn, item=activity)
             notification('item/completed', thread, turn, item=activity)
             notification('turn/started', child, child_turn, turn={'id': child_turn, 'status': 'inProgress'})
-            if behavior == 'subagent-nested':
-                notification('item/started', child, child_turn, item={
-                    **activity, 'id': 'spawn-nested-' + turn, 'agentThreadId': 'nested-' + turn})
+            if behavior in ('subagent-nested', 'subagent-nested-complete'):
+                grandchild = 'nested-' + turn
+                grandchild_turn = 'native-' + grandchild
+                nested = {**activity, 'id': 'spawn-' + grandchild,
+                          'agentThreadId': grandchild, 'agentPath': '/root/checker/leaf'}
+                notification('item/started', child, child_turn, item=nested)
+                notification('turn/started', grandchild, grandchild_turn,
+                    turn={'id':grandchild_turn,'status':'inProgress'})
+                if behavior == 'subagent-nested-complete':
+                    wait_child = {'type':'collabAgentToolCall','id':'wait-'+child,'tool':'wait',
+                                  'status':'inProgress','senderThreadId':child,'receiverThreadIds':[grandchild]}
+                    notification('item/started', child, child_turn, item=wait_child)
+                    notification('item/completed', grandchild, grandchild_turn,
+                        item={'type':'agentMessage','id':'answer-'+grandchild,'text':'grandchild result'})
+                    notification('turn/completed', grandchild, grandchild_turn,
+                        turn={'id':grandchild_turn,'status':'completed'})
+                    notification('item/completed', child, child_turn,
+                        item={**nested,'id':'finish-'+grandchild,'kind':'completed'})
+                    notification('item/completed', child, child_turn,
+                        item={**wait_child,'status':'completed'})
             wait_item = {'type': 'collabAgentToolCall', 'id': 'wait-' + turn, 'tool': 'wait',
                          'status': 'inProgress', 'senderThreadId': thread, 'receiverThreadIds': []}
             notification('item/started', thread, turn, item=wait_item)

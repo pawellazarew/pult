@@ -35,6 +35,7 @@ const EXECUTING: u8 = 1;
 const TERMINAL: u8 = 2;
 const QUARANTINED: u8 = 3;
 const MAX_TRACKED_ITEMS: usize = 256;
+const MAX_CHILD_DEPTH: u8 = 32;
 fn error(code: &str, message: &str) -> WorkerError {
     WorkerError {
         code: code.into(),
@@ -1136,10 +1137,11 @@ struct ChildRoute {
     node: String,
     turn: Option<String>,
     terminal: bool,
+    depth: u8,
 }
 
 impl ChildRoute {
-    fn accepts_message(&mut self, event: &Event) -> bool {
+    fn accepts_event(&mut self, event: &Event) -> bool {
         let Event::Notification { method, params } = event else {
             return false;
         };
@@ -1166,7 +1168,8 @@ impl ChildRoute {
         }
         params["turnId"].as_str() == Some(turn)
             && (method == "item/agentMessage/delta"
-                || (method == "item/completed" && params["item"]["type"] == "agentMessage"))
+                || (method == "item/completed" && params["item"]["type"] == "agentMessage")
+                || delegation_item(method, params).is_some())
     }
 }
 
@@ -1305,32 +1308,76 @@ fn poll_background(
     }
 }
 
-fn reject_nested_activity(shared: &Shared, thread: &str) {
-    // Events on a child thread never borrow its parent's approval or routing
-    // identity. A nested launch also invalidates the bounded parent profile.
-    let jobs: Vec<_> = shared
-        .state
-        .lock()
-        .expect("Codex host state")
-        .jobs
-        .values()
-        .cloned()
-        .collect();
-    for job in jobs {
-        let is_child = {
-            let mut info = job.info.lock().expect("Codex job");
-            if info.subagents.contains(thread) {
-                info.unsupported = true;
-                true
-            } else {
-                false
+fn delegation_item<'a>(method: &str, params: &'a Value) -> Option<&'a Value> {
+    let item = &params["item"];
+    (matches!(method, "item/started" | "item/completed")
+        && matches!(
+            item["type"].as_str(),
+            Some("subAgentActivity" | "collabAgentToolCall")
+        ))
+    .then_some(item)
+}
+
+struct Delegation<'a> {
+    root: &'a str,
+    owner: &'a str,
+    depth: u8,
+    done: bool,
+    item: &'a Value,
+}
+
+fn track_delegation(
+    shared: &Shared,
+    job: &Job,
+    children: &mut HashMap<String, ChildRoute>,
+    event: Delegation<'_>,
+) -> bool {
+    let Delegation {
+        root,
+        owner,
+        depth,
+        done,
+        item,
+    } = event;
+    if item["type"] == "collabAgentToolCall" {
+        return job
+            .info
+            .lock()
+            .expect("Codex job")
+            .observe_collab_wait(item, done, owner);
+    }
+    let activity =
+        job.info
+            .lock()
+            .expect("Codex job")
+            .subagents
+            .observe(item, done, owner, MAX_TRACKED_ITEMS);
+    match activity {
+        Ok(AgentActivity::Spawned) => {
+            let child = item["agentThreadId"].as_str().expect("validated child");
+            if depth >= MAX_CHILD_DEPTH || !reserve_child(shared, child) {
+                return false;
             }
-        };
-        if is_child {
-            shared.unsupported_background.store(true, Ordering::Release);
-            cancel_job(&job);
-            retire(shared, false);
+            children.insert(
+                child.to_owned(),
+                ChildRoute {
+                    ticket: job.ticket.clone(),
+                    parent_thread: root.into(),
+                    node: item["id"].as_str().expect("validated node").into(),
+                    turn: None,
+                    terminal: false,
+                    depth: depth + 1,
+                },
+            );
+            true
         }
+        Ok(AgentActivity::Finished { .. }) => {
+            let child = item["agentThreadId"].as_str().expect("validated child");
+            children.remove(child);
+            true
+        }
+        Ok(AgentActivity::Repeat) => true,
+        Err(_) => false,
     }
 }
 
@@ -1418,32 +1465,53 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
         };
         let Some((ticket, job, sender)) = route else {
             if let Some(child) = children.get_mut(&thread)
-                && child.accepts_message(&event)
+                && child.accepts_event(&event)
             {
+                let (root, node, ticket, depth) = (
+                    child.parent_thread.clone(),
+                    child.node.clone(),
+                    child.ticket.clone(),
+                    child.depth,
+                );
                 let parent = {
                     let state = shared.state.lock().expect("Codex host state");
                     state
                         .routes
-                        .get(&child.parent_thread)
-                        .filter(|route| route.ticket == child.ticket)
+                        .get(&root)
+                        .filter(|route| route.ticket == ticket)
                         .map(|route| (route.job.clone(), route.sender.clone()))
                 };
                 if let Some((job, sender)) = parent
                     && !*job.cancel.borrow()
                 {
-                    let envelope = reserve_event(&shared, event, Some(child.node.clone()));
+                    if let Event::Notification { method, params } = &event
+                        && let Some(item) = delegation_item(method, params)
+                        && (pending.contains_key(&ticket)
+                            && method == "item/started"
+                            && item["kind"] == "started"
+                            || !track_delegation(
+                                &shared,
+                                &job,
+                                &mut children,
+                                Delegation {
+                                    root: &root,
+                                    owner: &thread,
+                                    depth,
+                                    done: method == "item/completed",
+                                    item,
+                                },
+                            ))
+                    {
+                        shared.unsupported_background.store(true, Ordering::Release);
+                        job.info.lock().expect("Codex job").unsupported = true;
+                        cancel_job(&job);
+                        retire(&shared, false);
+                        continue;
+                    }
+                    let envelope = reserve_event(&shared, event, Some(node));
                     queue_event(&shared, &job, &sender, envelope);
                 }
                 continue;
-            }
-            if let Event::Notification { method, params } = &event
-                && matches!(method.as_str(), "item/started" | "item/completed")
-                && matches!(
-                    params["item"]["type"].as_str(),
-                    Some("subAgentActivity" | "collabAgentToolCall")
-                )
-            {
-                reject_nested_activity(&shared, &thread);
             }
             if let Event::Notification { method, params } = &event
                 && method == "turn/started"
@@ -1612,54 +1680,25 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
                         unsupported = true;
                     }
                     match kind {
-                        Some("subAgentActivity") => {
-                            let activity = {
-                                let mut info = job.info.lock().expect("Codex job");
-                                if info.rejects_activity(&shared, &job, turn) {
-                                    Err(codex_events::Error::Invalid)
-                                } else {
-                                    info.subagents
-                                        .observe(item, done, &thread, MAX_TRACKED_ITEMS)
-                                }
-                            };
-                            rejected_activity = match activity {
-                                Ok(AgentActivity::Spawned) => {
-                                    let child =
-                                        item["agentThreadId"].as_str().expect("validated child");
-                                    if reserve_child(&shared, child) {
-                                        children.insert(
-                                            child.to_owned(),
-                                            ChildRoute {
-                                                ticket: ticket.clone(),
-                                                parent_thread: thread.clone(),
-                                                node: item["id"]
-                                                    .as_str()
-                                                    .expect("validated node")
-                                                    .into(),
-                                                turn: None,
-                                                terminal: false,
-                                            },
-                                        );
-                                        false
-                                    } else {
-                                        true
-                                    }
-                                }
-                                Ok(AgentActivity::Finished { .. }) => {
-                                    let child =
-                                        item["agentThreadId"].as_str().expect("validated child");
-                                    children.remove(child);
-                                    false
-                                }
-                                Ok(AgentActivity::Repeat) => false,
-                                Err(_) => true,
-                            };
-                            unsupported |= rejected_activity;
-                        }
-                        Some("collabAgentToolCall") => {
-                            let mut info = job.info.lock().expect("Codex job");
-                            rejected_activity = info.rejects_activity(&shared, &job, turn)
-                                || !info.observe_collab_wait(item, done, &thread);
+                        Some("subAgentActivity" | "collabAgentToolCall") => {
+                            let rejected = job
+                                .info
+                                .lock()
+                                .expect("Codex job")
+                                .rejects_activity(&shared, &job, turn);
+                            rejected_activity = rejected
+                                || !track_delegation(
+                                    &shared,
+                                    &job,
+                                    &mut children,
+                                    Delegation {
+                                        root: &thread,
+                                        owner: &thread,
+                                        depth: 0,
+                                        done,
+                                        item,
+                                    },
+                                );
                             unsupported |= rejected_activity;
                         }
                         Some("commandExecution" | "mcpToolCall") => {
@@ -2898,7 +2937,7 @@ async fn events(
                         .unwrap_or(0)
                 };
                 let batch = if let Some(node) = child_node {
-                    mapper.child_message(&callback, &node, &method, &params)
+                    mapper.child_event(&callback, &node, &method, &params)
                 } else {
                     mapper.push(&callback, &method, &params, elapsed_ms)
                 };
