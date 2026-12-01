@@ -38,7 +38,7 @@ blocked routes, image replacement, durable grants, late cancellation/faults,
 lease generations, folder pins, dropped callers, concurrent shutdown and IO.
 No account, paid model or live network is used.
 
-Current limits are explicit: ordinary turns only, immutable daemon-lifetime
+This initial runtime slice had explicit limits: ordinary turns only, immutable daemon-lifetime
 configuration, no queue/question provenance, no MCP setup/legacy approvals or
 background/subagent parity, and no persistent rules. Obsolete route generations
 retain bounded pool slots until shutdown; idle eviction is a later step. A
@@ -47,3 +47,16 @@ here. Replacing/dropping this runtime also closes its supplied Driver, so it
 must not be used as a hot-reloadable profile wrapper.
 
 RPC/CLI wiring and full compatibility acceptance remain separate work.
+
+## Foreground completion with owned background work
+
+A successful native turn can release the chat for the next message while its
+known commands and subagents keep running. Late events stay with the original
+native turn and ticket. Its approval responders and shared-memory scope close
+before the foreground slot becomes available. The chat's background snapshot
+combines the pending work of all its turns.
+
+The next turn can reuse the same healthy app-server and network route. Full
+access, a dedicated legacy memory process, and a pending nested task whose
+parent is already closed still require the existing drain. A changed route
+waits for the old host's work to finish before attaching to the conversation.
