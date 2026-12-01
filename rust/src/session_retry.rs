@@ -143,8 +143,10 @@ fn select(records: &[JournalRecord], session: &SessionKey) -> api::Result<Plan> 
             "message.user" if newest_failure.is_some() => {
                 let (error_id, turn, source) = newest_failure.as_ref().expect("selected failure");
                 let input = data(&event)?;
-                if *source == Some(row.id) && input["queueItemId"].is_string() {
-                    // Queue acceptance receipts are journaled after "working".
+                if *source == Some(row.id)
+                    && (input["queueItemId"].is_string() || input["questionId"].as_u64().is_some())
+                {
+                    // Queue and question receipts are journaled after "working".
                     deferred_input = Some(original_input(*error_id, &input)?);
                 } else if input["steering"] != true || turn_id(&input) != Some(turn) {
                     break;

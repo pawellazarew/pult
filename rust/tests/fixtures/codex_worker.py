@@ -120,7 +120,7 @@ for line in sys.stdin:
         thread = params['threadId']
         turn = 'native-turn-' + str(sequence)
         text = next((item['text'] for item in params['input'] if item['type'] == 'text'), '')
-        behavior = text.split(' ', 1)[0]
+        behavior = 'retry-failure' if text == 'Which color?\nFail' else text.split(' ', 1)[0]
         if behavior == 'reuse-native-id':
             turn = last_turns[thread]
         if behavior == 'late' and thread in last_turns:
@@ -152,6 +152,13 @@ for line in sys.stdin:
             for retry in range(1, 4):
                 notification('error', thread, turn, error={'message': 'Reconnecting ' + str(retry), 'codexErrorInfo': {'responseStreamDisconnected': {}}}, willRetry=True)
             continue
+        if behavior in ('ask-active', 'ask-completed'):
+            notification('item/completed', thread, turn,
+                item={'type': 'agentMessage', 'id': 'question-' + turn, 'text': 'Which color?',
+                      'questions': [{'title': 'Which color?', 'options': ['Blue', 'Green']}]})
+            if behavior == 'ask-completed':
+                finish(thread)
+            continue
         if behavior in ('hold', 'never-interrupt', 'cancel-start', 'early', 'retry-failure'):
             continue
         if behavior in ('permit', 'permit-terminal'):
@@ -168,13 +175,15 @@ for line in sys.stdin:
         with state:
             item = active.get(thread)
         text = next((item['text'] for item in params['input'] if item['type'] == 'text'), '')
-        if not item or item['turn'] != params['expectedTurnId'] or text == 'reject-steer':
+        if not item or item['turn'] != params['expectedTurnId'] or text in ('reject-steer', 'Which color?\nReject'):
             send({'id': frame['id'], 'error': {'code': -32000, 'message': 'stale or rejected steering'}})
+        elif text == 'Which color?\nUnknown':
+            os._exit(7)
         elif text == 'unknown-steer':
             continue
         else:
             send({'id': frame['id'], 'result': {'turnId': item['turn']}})
-            if text == 'complete-steer':
+            if text in ('complete-steer', 'Which color?\nBlue'):
                 finish(thread)
     elif method == 'turn/interrupt':
         thread = params['threadId']

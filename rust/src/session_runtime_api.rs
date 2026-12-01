@@ -13,10 +13,11 @@ use std::sync::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-pub(crate) const METHODS: [&str; 13] = [
+pub(crate) const METHODS: [&str; 14] = [
     "agent.start",
     "agent.list",
     "agent.prompt",
+    "agent.question.answer",
     "agent.retry",
     "agent.stop",
     "agent.recovery.get",
@@ -98,6 +99,7 @@ impl Gate {
                 fields(params, &["name"])?;
                 Some(self.reserve(&name(params)?, false)?)
             }
+            "agent.question.answer" => Some(self.reserve(&name(params)?, false)?),
             "agent.stop" => {
                 fields(params, &["name", "turnId"])?;
                 let name = name(params)?;
@@ -125,7 +127,10 @@ impl Gate {
                 }
             }
         }
-        if method == "agent.prompt" || method == "agent.queue.send" {
+        if matches!(
+            method,
+            "agent.prompt" | "agent.queue.send" | "agent.question.answer"
+        ) {
             let mut advanced = self.advanced.lock().map_err(|_| storage())?;
             advanced.retain(|(_, token)| token.strong_count() > 0);
             advanced.push((name(params)?, Arc::downgrade(&revoked)));
@@ -228,6 +233,15 @@ impl CommandGuard {
         }
         self.check()?;
         // execute reserves synchronously; stop cannot miss the handoff.
+        if input.metadata.question_id.is_some() {
+            let crate::provider_runtime::Runtime::Codex(runtime) = runtime else {
+                return Err(invalid());
+            };
+            let pending = runtime.execute_answer(key, input);
+            return Ok(Box::pin(async {
+                pending.await.map_err(crate::provider_runtime::Error::Codex)
+            }));
+        }
         Ok(runtime.execute(key, input))
     }
     /// The outer authenticated owner dispatcher and explicit acknowledgement
@@ -706,6 +720,10 @@ async fn execute_owned(
         "agent.start" => create(state, params, client).await,
         "agent.list" => list(state, params).await,
         "agent.prompt" => crate::session_queue::prompt(state, params, command, revoked).await,
+        "agent.question.answer" => {
+            crate::session_question::execute(state, params, command.ok_or_else(invalid)?, revoked)
+                .await
+        }
         "agent.retry" => {
             crate::session_retry::execute(
                 state,

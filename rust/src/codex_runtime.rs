@@ -387,16 +387,17 @@ impl CodexRuntime {
     /// Starts bounded owned preparation immediately. Dropping this caller's
     /// future does not abandon an authorized ordinary turn or owned probe IO.
     pub fn execute(&self, key: SessionKey, input: Input) -> Task<Result<Handle, RuntimeError>> {
-        self.execute_impl(key, input, false)
+        self.execute_impl(key, input, false, false)
     }
     fn execute_impl(
         &self,
         key: SessionKey,
         input: Input,
         queued: bool,
+        answer: bool,
     ) -> Task<Result<Handle, RuntimeError>> {
         let inner = self.inner.clone();
-        let admission = reserve(&inner, &key, &input, queued);
+        let admission = reserve(&inner, &key, &input, queued, answer);
         let (sender, receiver) = oneshot::channel();
         match admission {
             Ok(guard) => {
@@ -420,7 +421,15 @@ impl CodexRuntime {
         key: SessionKey,
         input: Input,
     ) -> Task<Result<Handle, RuntimeError>> {
-        self.execute_impl(key, input, true)
+        self.execute_impl(key, input, true, false)
+    }
+
+    pub(crate) fn execute_answer(
+        &self,
+        key: SessionKey,
+        input: Input,
+    ) -> Task<Result<Handle, RuntimeError>> {
+        self.execute_impl(key, input, false, true)
     }
     pub fn steer(
         &self,
@@ -454,9 +463,34 @@ impl CodexRuntime {
                 })
             });
         }
+        self.steer_inner(key, input, cancel, None)
+    }
+
+    pub(crate) fn steer_answer(
+        &self,
+        key: &SessionKey,
+        expected_turn: &str,
+        input: Input,
+        cancel: watch::Receiver<bool>,
+    ) -> Task<Result<String, crate::turn_driver::WorkerError>> {
+        self.steer_inner(key, input, Some(cancel), Some(expected_turn))
+    }
+
+    fn steer_inner(
+        &self,
+        key: &SessionKey,
+        input: Input,
+        cancel: Option<watch::Receiver<bool>>,
+        expected_turn: Option<&str>,
+    ) -> Task<Result<String, crate::turn_driver::WorkerError>> {
         let inner = &self.inner;
         let ticket = inner.deps.driver.active_ticket(key);
         let selection = ticket.and_then(|ticket| {
+            if expected_turn.is_some_and(|expected| {
+                inner.deps.driver.public_turn_id(&ticket).as_deref() != Some(expected)
+            }) {
+                return None;
+            }
             let snapshot = inner.deps.driver.snapshot_for_dispatch(&ticket)?;
             let state = inner.shared.state.lock().expect("Codex runtime");
             let lease = state.leases.get(key)?;
@@ -636,6 +670,7 @@ fn reserve(
     key: &SessionKey,
     input: &Input,
     queued: bool,
+    answer: bool,
 ) -> Result<Reservation, RuntimeError> {
     if input.text.len() > if queued { 200_000 } else { 65536 }
         || (input.text.chars().all(js_space) && input.metadata.attachments.is_empty())
@@ -648,7 +683,7 @@ fn reserve(
     {
         return Err(RuntimeError::Invalid);
     }
-    if input.metadata.question_id.is_some()
+    if input.metadata.question_id.is_some() != answer
         || (!queued
             && (input.metadata.queue_item_id.is_some() || input.metadata.queue_item_at.is_some()))
     {

@@ -127,6 +127,8 @@ export interface SessionRecord {
   claudeReservedSessionId?: unknown
   /** Rust Route A unknown-send evidence, preserved opaquely on Node rollback. */
   zcodePendingInput?: unknown
+  /** Rust answer dispatch receipt, preserved across a Node rollback. */
+  lastQuestionDispatchId?: unknown
   /** Идентификатор сессии на стороне провайдера: у Claude — uuid для `--resume`. */
   providerSessionId?: string
   /** Copy an imported Claude conversation on its first resumed turn. */
@@ -379,6 +381,7 @@ export function parseSessions(raw: unknown): SessionRecord[] {
       ...(typeof o['settingSources'] === 'string' ? { settingSources: o['settingSources'] } : {}),
       ...(Object.hasOwn(o, 'claudeReservedSessionId') ? { claudeReservedSessionId: o['claudeReservedSessionId'] } : {}),
       ...(Object.hasOwn(o, 'zcodePendingInput') ? { zcodePendingInput: o['zcodePendingInput'] } : {}),
+      ...(Object.hasOwn(o, 'lastQuestionDispatchId') ? { lastQuestionDispatchId: o['lastQuestionDispatchId'] } : {}),
       ...(typeof o['providerSessionId'] === 'string' ? { providerSessionId: o['providerSessionId'] } : {}),
       ...(o['forkOnResume'] === true ? { forkOnResume: true } : {}),
       ...(worktree ? { worktree } : {}),

@@ -345,12 +345,26 @@
     {
       "name": "agent.question.answer",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.question.answer.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Owner reply to the current Codex conversation form. Rust binds the reply to its originating turn or continues after that turn finishes successfully, and refuses duplicate or uncertain delivery.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "questionId": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "answers": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 8 }
+        },
+        "required": ["name", "questionId", "answers"],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": { "turnId": { "type": "string" } },
+        "required": ["turnId"],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.queue.move",
