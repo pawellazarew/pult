@@ -1,7 +1,7 @@
 import { readCompleteJsonl } from './support/complete-jsonl.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { realpathSync, renameSync, copyFileSync, statSync, mkdtempSync, mkdirSync, chmodSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { realpathSync, renameSync, copyFileSync, statSync, mkdtempSync, mkdirSync, chmodSync, writeFileSync, readFileSync, existsSync, unlinkSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import net from 'node:net'
@@ -279,6 +279,86 @@ try {
     assert.ok(child.id < finished.id && finished.id < next.id)
     const tree = await client.request('agent.tree', { name: 'child-test' })
     assert.equal(tree.roots.find(node => node.id === 'fixture-agent').status, 'done')
+  })
+  await check('audited warm Claude rotates ask authority between two turns on one process', async () => {
+    const name = 'warm-ok'
+    await client.request('agent.start', { kind: 'claude', name, mode: 'warm', cwd: project, approval: 'ask' })
+    let lastScope
+    for (const index of [0, 1]) {
+      await client.request('agent.prompt', { name, text: 'ask-provider allow' })
+      let card
+      await until(async () => { card = (await client.request('perm.list', { name })).pending[0]; return !!card }, 'warm permission missing')
+      const currentScope = scope(name)
+      const launches = rows('launches.jsonl').filter(row => row.name === name)
+      assert.equal(launches.length, 1, 'warm provider PID was replaced')
+      assert.doesNotThrow(() => process.kill(launches[0].pid, 0))
+      if (lastScope) {
+        assert.ok(currentScope.server.env.PULT_ASK_KEY !== lastScope.server.env.PULT_ASK_KEY, 'warm helper reused a credential')
+        await revokedHelper(lastScope.server)
+        assert.deepEqual((await client.request('perm.list', { name })).pending.map(value => value.id), [card.id])
+      }
+      assert.equal((await client.request('perm.resolve', { id: card.id, decision: 'allow' })).resolved, true)
+      await done(name)
+      assert.equal(existsSync(currentScope.path), false)
+      assert.equal(rows('inputs.jsonl').filter(row => row.name === name).length, index + 1)
+      lastScope = currentScope
+    }
+    const previous = rows('launches.jsonl').find(row => row.name === name).pid
+    mkdirSync(join(project, '.claude'))
+    writeFileSync(join(project, '.claude/settings.json'), '{"permissions":{"defaultMode":"manual"}}')
+    await client.request('agent.prompt', { name, text: 'after project access settings changed' })
+    assert.throws(() => process.kill(previous, 0), e => e.code === 'ESRCH')
+    await done(name)
+    const launches = rows('launches.jsonl').filter(row => row.name === name)
+    assert.equal(launches.length, 2, 'changed project settings must use a fresh process')
+    assert.notEqual(launches[1].pid, previous)
+    assert.equal((await client.request('agent.stop', { name })).stopped, true)
+    await until(() => { try { process.kill(launches[1].pid, 0); return false } catch (e) { return e.code === 'ESRCH' } }, 'idle warm stop did not join')
+  })
+  await check('bad warm detach retires the old process before next-turn cold execution', async () => {
+    const name = 'warm-bad-detach'
+    await client.request('agent.start', { kind: 'claude', name, mode: 'warm', cwd: project, approval: 'ask' })
+    await client.request('agent.prompt', { name, text: 'first input' })
+    await done(name)
+    const previous = rows('launches.jsonl').find(row => row.name === name).pid
+    assert.throws(() => process.kill(previous, 0), e => e.code === 'ESRCH')
+    await client.request('agent.prompt', { name, text: 'second input' })
+    await done(name)
+    const launched = rows('launches.jsonl').filter(row => row.name === name)
+    assert.equal(launched.length, 2)
+    assert.notEqual(launched[1].pid, previous)
+  })
+  await check('bad warm attach cannot deliver the original input or keep its new scope', async () => {
+    const name = 'warm-bad-attach'
+    await client.request('agent.start', { kind: 'claude', name, mode: 'warm', cwd: project, approval: 'ask' })
+    await client.request('agent.prompt', { name, text: 'first input' })
+    await done(name)
+    const previous = rows('launches.jsonl').find(row => row.name === name).pid
+    assert.doesNotThrow(() => process.kill(previous, 0))
+    await assert.rejects(client.request('agent.prompt', { name, text: 'must not reach failed warm attach' }))
+    await until(async () => (await client.request('daemon.status')).nativeRuntime.activeTurns === 0, 'bad warm attach was not cleaned')
+    assert.throws(() => process.kill(previous, 0), e => e.code === 'ESRCH')
+    assert.equal(rows('inputs.jsonl').filter(row => row.name === name).length, 1)
+    await client.request('agent.prompt', { name, text: 'explicit next cold input' })
+    await done(name)
+    assert.equal(rows('inputs.jsonl').filter(row => row.name === name).length, 2)
+  })
+  await check('unaudited Claude version uses cold fallback before original input', async () => {
+    const name = 'warm-unknown-version'
+    const marker = join(project, '.fixture-unknown-claude-version')
+    writeFileSync(marker, '')
+    try {
+      await client.request('agent.start', { kind: 'claude', name, mode: 'warm', cwd: project, approval: 'ask' })
+      await client.request('agent.prompt', { name, text: 'one cold original' })
+      const probe = Number(readFileSync(join(native, 'unknown-version-pid'), 'utf8'))
+      assert.throws(() => process.kill(probe, 0), e => e.code === 'ESRCH')
+      await done(name)
+      const launched = rows('launches.jsonl').filter(row => row.name === name)
+      assert.equal(launched.length, 1)
+      assert.notEqual(launched[0].pid, probe)
+      assert.equal(rows('inputs.jsonl').filter(row => row.name === name).length, 1)
+      assert.throws(() => process.kill(launched[0].pid, 0), e => e.code === 'ESRCH')
+    } finally { unlinkSync(marker) }
   })
   await check('exact public stop cleans native process and MCP files without hanging daemon', async () => {
     const accepted = await client.request('agent.prompt', { name: 'hold', text: 'hold-provider' })

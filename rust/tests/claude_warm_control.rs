@@ -1,6 +1,6 @@
 //! Opt-in installed-Claude qualification of MCP rotation. This exercises the
 //! transport and actual holder with an empty private profile and OS-denied IP
-//! networking. It sends control frames only and never performs a model turn.
+//! networking. Its only user inputs are local /cost commands, never model turns.
 #![cfg(target_os = "macos")]
 
 use pult_core::worker_process::{Framing, Launch, Process};
@@ -15,16 +15,36 @@ const WATCHDOG: Duration = Duration::from_secs(8);
 const PYTHON: &str = "/usr/bin/python3";
 
 async fn control(process: &mut Process, id: &str, request: Value) -> Value {
+    control_after(process, id, request, None).await
+}
+async fn control_after(
+    process: &mut Process,
+    id: &str,
+    request: Value,
+    completed: Option<&str>,
+) -> Value {
     tokio::time::timeout(WATCHDOG, async {
         process
             .send(&json!({"type":"control_request","request_id":id,"request":request}))
             .await
             .expect("control write");
-        let reply = process
+        let mut reply = process
             .recv()
             .await
             .expect("control read")
             .expect("control EOF");
+        if reply["type"] == "command_lifecycle"
+            && reply["state"] == "completed"
+            && reply["command_uuid"]
+                .as_str()
+                .is_some_and(|input| Some(input) == completed)
+        {
+            reply = process
+                .recv()
+                .await
+                .expect("control read")
+                .expect("control EOF");
+        }
         assert_eq!(
             reply["type"], "control_response",
             "unexpected provider output"
@@ -40,7 +60,7 @@ async fn control(process: &mut Process, id: &str, request: Value) -> Value {
 
 fn servers(marker: &Path) -> Value {
     let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_warm_mcp.py");
-    json!({"pult":{"type":"stdio", "command":PYTHON, "args":["-u",helper],
+    json!({"pult":{"command":PYTHON, "args":["-u",helper],
         "env":{"PULT_WARM_FIXTURE_MARKER":marker}}})
 }
 
@@ -52,6 +72,49 @@ async fn connected(process: &mut Process, id: &str) {
     assert_eq!(server["name"], "pult");
     assert_eq!(server["status"], "connected");
     assert_eq!(server["scope"], "dynamic");
+}
+
+async fn local_cost(process: &mut Process, input: &str) -> String {
+    tokio::time::timeout(WATCHDOG, async {
+        let prompt = pult_core::claude_launch::user_turn("/cost", input, None, &[])
+            .expect("local Claude command frame");
+        process.send(&prompt).await.expect("local command write");
+        let mut started = false;
+        let mut native = None;
+        for _ in 0..128 {
+            let frame = process
+                .recv()
+                .await
+                .expect("local command read")
+                .expect("local command EOF");
+            if frame["type"] == "command_lifecycle" && frame["state"] == "started" {
+                assert_eq!(frame["command_uuid"], input);
+                started = true;
+            }
+            if frame["type"] == "system" && frame["subtype"] == "init" {
+                native = frame["session_id"].as_str().map(str::to_owned);
+            }
+            if frame["type"] == "result" {
+                assert!(started, "local cost was not acknowledged");
+                assert_eq!(frame["user_message_uuids"], json!([input]));
+                assert_eq!(
+                    frame["num_turns"], 0,
+                    "offline slash command opened a model turn"
+                );
+                assert_eq!(frame["is_error"], false);
+                assert!(
+                    frame["result"]
+                        .as_str()
+                        .is_some_and(|text| !text.is_empty())
+                );
+                assert_eq!(frame["session_id"].as_str(), native.as_deref());
+                return native.expect("local command native identity");
+            }
+        }
+        panic!("local command event budget exceeded");
+    })
+    .await
+    .expect("local command deadline")
 }
 
 async fn pid_from(marker: &Path) -> i32 {
@@ -90,8 +153,6 @@ async fn installed_claude_rotates_two_mcp_scopes_in_one_offline_process() {
     assert!(cli.is_absolute());
     let scratch = tempfile::tempdir().unwrap();
     let scratch_path = scratch.path().canonicalize().unwrap();
-    let config = scratch_path.join("initial.json");
-    std::fs::write(&config, b"{\"mcpServers\":{}}").unwrap();
     let first = scratch_path.join("first");
     let second = scratch_path.join("second");
     let sandbox_program = "/usr/bin/sandbox-exec";
@@ -139,6 +200,8 @@ async fn installed_claude_rotates_two_mcp_scopes_in_one_offline_process() {
             "--output-format",
             "stream-json",
             "--verbose",
+            "--permission-mode",
+            "manual",
             "--permission-prompts",
             "host",
             "--permission-prompt-tool",
@@ -150,7 +213,7 @@ async fn installed_claude_rotates_two_mcp_scopes_in_one_offline_process() {
         ]
         .map(OsString::from),
     );
-    args.push(config.into_os_string());
+    args.push(r#"{"mcpServers":{}}"#.into());
     let mut process = Process::spawn_with_framing(
         Launch {
             holder: env!("CARGO_BIN_EXE_pult-worker-holder").into(),
@@ -176,14 +239,17 @@ async fn installed_claude_rotates_two_mcp_scopes_in_one_offline_process() {
     )
     .await;
     assert_eq!(attached, json!({"added":["pult"],"removed":[],"errors":{}}));
-    connected(&mut process, "first-connected").await;
     let first_pid = pid_from(&first).await;
+    connected(&mut process, "first-connected").await;
     assert!(!gone(first_pid));
+    let first_input = "1df87950-ea17-4baf-af76-e59f975106c1";
+    let native = local_cost(&mut process, first_input).await;
 
-    let detached = control(
+    let detached = control_after(
         &mut process,
         "detach-first",
         json!({"subtype":"mcp_set_servers","servers":{}}),
+        Some(first_input),
     )
     .await;
     assert_eq!(detached, json!({"added":[],"removed":["pult"],"errors":{}}));
@@ -211,6 +277,11 @@ async fn installed_claude_rotates_two_mcp_scopes_in_one_offline_process() {
     assert!(
         !gone(claude_pid),
         "Claude exited after attaching the next scope"
+    );
+
+    assert_eq!(
+        local_cost(&mut process, "23bd478b-cae1-4d69-b930-1a9da049982a").await,
+        native
     );
 
     process.stop().await.expect("confirmed holder cleanup");

@@ -137,6 +137,11 @@ pub trait ScopedMcp: Send + Sync + 'static {
     ) -> Task<Result<Option<String>, WorkerError>> {
         Box::pin(async { Ok(None) })
     }
+    /// Exact dynamic MCP configuration for an already issued scope. Opaque
+    /// engines and profiles with additional servers can opt out of warm reuse.
+    fn warm_servers(&self, _ticket: &Ticket, _generation: u64) -> Option<Value> {
+        None
+    }
     /// Fresh synchronous, bounded in-memory authority check at first input poll.
     /// Implementations must not perform filesystem IO or wait for other tasks.
     fn check(&self, _ticket: &Ticket, _generation: u64) -> bool {
@@ -216,7 +221,14 @@ struct Inner {
     startup_diagnostic: Mutex<Option<Arc<Mutex<StartupDiagnostic>>>>,
     config: Config,
     services: Services,
+    warm: Option<WarmSettings>,
     state: Mutex<State>,
+}
+pub(crate) struct WarmSettings {
+    pub pool: Arc<crate::claude_warm::Pool>,
+    pub ttl: Duration,
+    pub limit: usize,
+    pub stamp: Option<crate::claude_settings::WarmStamp>,
 }
 struct Job {
     ticket: Ticket,
@@ -229,6 +241,7 @@ struct Job {
     signal: Mutex<Option<StopSignal>>,
     dispatch: AtomicU8,
     background_visible: AtomicBool,
+    warm_approval: Mutex<Option<Approval>>,
 }
 impl Job {
     fn cancel(&self) {
@@ -248,6 +261,13 @@ impl Job {
 pub struct ClaudeWorker(Arc<Inner>);
 impl ClaudeWorker {
     pub fn new(config: Config, services: Services) -> Result<Arc<Self>, WorkerError> {
+        Self::new_with_warm(config, services, None)
+    }
+    pub(crate) fn new_with_warm(
+        config: Config,
+        services: Services,
+        warm: Option<WarmSettings>,
+    ) -> Result<Arc<Self>, WorkerError> {
         if config.session.validate().is_err()
             || !config.home.is_absolute()
             || config.launch.validate_shape().is_err()
@@ -278,6 +298,7 @@ impl ClaudeWorker {
             startup_diagnostic: Mutex::new(None),
             config,
             services,
+            warm,
             state: Mutex::new(State {
                 active: None,
                 closed: false,
@@ -367,6 +388,7 @@ impl Worker for ClaudeWorker {
             signal: Mutex::new(None),
             dispatch: AtomicU8::new(0),
             background_visible: AtomicBool::new(false),
+            warm_approval: Mutex::new(None),
         });
         let identity = Identity {
             native_id: state.identity.native_id.clone(),
@@ -754,6 +776,192 @@ async fn cleanup(inner: &Inner, job: &Job, process: &mut Option<Process>) {
     job.signal.lock().expect("Claude signal").take();
 }
 
+fn same_launch(a: &Launch, b: &Launch) -> bool {
+    a.holder == b.holder
+        && a.program == b.program
+        && a.args == b.args
+        && a.cwd == b.cwd
+        && a.env == b.env
+}
+fn warm_servers(inner: &Inner, job: &Job, approval: Approval) -> Option<Value> {
+    inner
+        .warm
+        .as_ref()
+        .filter(|warm| !warm.ttl.is_zero())?
+        .stamp
+        .as_ref()?;
+    if !matches!(approval, Approval::Ask | Approval::ReadOnly) {
+        return None;
+    }
+    let servers = inner
+        .services
+        .mcp
+        .as_ref()?
+        .warm_servers(&job.ticket, job.generation)?;
+    servers
+        .as_object()
+        .is_some_and(|map| map.len() == 1 && map.contains_key("pult"))
+        .then_some(servers)
+}
+async fn spawn_claude(
+    _inner: &Inner,
+    job: &Job,
+    launch: Launch,
+    process: &mut Option<Process>,
+) -> Result<(), WorkerError> {
+    #[cfg(test)]
+    let diagnostic = _inner
+        .startup_diagnostic
+        .lock()
+        .expect("synthetic startup diagnostic")
+        .is_some();
+    #[cfg(test)]
+    let spawning = async {
+        if diagnostic {
+            let prepared = Process::prepare_launch(
+                launch,
+                Framing::claude(),
+                crate::worker_process::StderrPolicy::PrivateTail { max_bytes: 1024 },
+            )
+            .await?;
+            Process::spawn_prepared_owned(prepared, &StartupSpawn).await
+        } else {
+            Process::spawn_owned(launch, Framing::claude()).await
+        }
+    };
+    #[cfg(not(test))]
+    let spawning = Process::spawn_owned(launch, Framing::claude());
+    match spawning.await {
+        Ok(value) => *process = Some(value),
+        Err(failure) => {
+            *process = failure.process.map(|p| *p);
+            return Err(unavailable());
+        }
+    }
+    *job.signal.lock().expect("Claude signal") = process.as_ref().map(Process::stop_signal);
+    if job.cancelled() {
+        Err(interrupted())
+    } else {
+        Ok(())
+    }
+}
+async fn retire_candidate(job: &Job, process: &mut Option<Process>) -> Result<(), WorkerError> {
+    process
+        .as_mut()
+        .expect("owned candidate")
+        .stop()
+        .await
+        .map_err(|_| {
+            error(
+                "cleanup_unconfirmed",
+                "Claude warm process could not be retired",
+            )
+        })?;
+    process.take();
+    job.signal.lock().expect("Claude signal").take();
+    if job.cancelled() {
+        Err(interrupted())
+    } else {
+        Ok(())
+    }
+}
+async fn attach_warm(process: &mut Process, job: &Job, servers: Value) -> Result<(), WorkerError> {
+    if crate::claude_warm::rotate(
+        process,
+        &format!("{}:warm-attach", job.input_id),
+        None,
+        servers,
+        &std::collections::BTreeSet::new(),
+    )
+    .await
+    {
+        Ok(())
+    } else {
+        // The peer might have installed the new key before a bad ACK. Stop
+        // and revoke this exact scope instead of reusing it for cold fallback.
+        Err(error(
+            "provider_unavailable",
+            "Claude warm scope could not be attached",
+        ))
+    }
+}
+async fn park_if_safe(
+    inner: &Inner,
+    job: &Job,
+    snapshot: &TurnSnapshot,
+    identity: &Identity,
+    process: &mut Option<Process>,
+) -> bool {
+    let Some(warm) = &inner.warm else {
+        return false;
+    };
+    let Some(stamp) = warm.stamp.clone() else {
+        return false;
+    };
+    let Some(approval) = *job.warm_approval.lock().expect("Claude warm approval") else {
+        return false;
+    };
+    let Some(candidate) = process.as_mut() else {
+        return false;
+    };
+    let Some(mcp) = inner.services.mcp.as_ref() else {
+        return false;
+    };
+    if job.cancelled() || job.background_visible.load(Ordering::Acquire) {
+        return false;
+    }
+    // Old callbacks cease before any native rotation, even if a stale
+    // helper keeps its connection open or the peer lies about detachment.
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        mcp.revoke(&job.ticket, job.generation)
+    }))
+    .is_err()
+    {
+        fatal(inner);
+        return false;
+    }
+    if !crate::claude_warm::rotate(
+        candidate,
+        &format!("{}:warm-detach", job.input_id),
+        Some(&job.input_id),
+        json!({}),
+        &std::collections::BTreeSet::from(["pult"]),
+    )
+    .await
+        || !revoke_and_cleanup(inner, job).await
+    {
+        return false;
+    }
+    let mut signal = job.signal.lock().expect("Claude signal");
+    // Cancellation sets its watch state before it acquires this same mutex.
+    if job.cancelled() {
+        return false;
+    }
+    let parked = Box::new(crate::claude_warm::Parked {
+        process: process.take().expect("owned candidate"),
+        native: identity.native_id.clone(),
+        settings: snapshot.clone(),
+        approval,
+        launch: inner.config.launch.clone(),
+        setting_sources: inner.config.setting_sources.clone(),
+        stamp,
+        expires: tokio::time::Instant::now() + warm.ttl,
+    });
+    match warm.pool.park(&snapshot.key, parked, warm.limit) {
+        Ok(()) => {
+            signal.take();
+            if job.cancelled() {
+                warm.pool.stop(&snapshot.key);
+            }
+            true
+        }
+        Err(parked) => {
+            *process = Some(parked.process);
+            false
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run(
     inner: Arc<Inner>,
@@ -779,7 +987,13 @@ async fn run(
         done_rx,
     )
     .await;
-    cleanup(&inner, &job, &mut process).await;
+    let parked = result
+        .as_ref()
+        .is_ok_and(|completion| completion.outcome() == &Outcome::Success)
+        && park_if_safe(&inner, &job, &snapshot, &identity, &mut process).await;
+    if !parked {
+        cleanup(&inner, &job, &mut process).await;
+    }
     if job.background_visible.load(Ordering::Acquire)
         && let Err(error) = append(&inner, json!({
             "sessionId":inner.config.session.name, "provider":"claude", "kind":"background.changed",
@@ -930,6 +1144,33 @@ async fn turn(
     if job.cancelled() {
         return Err(interrupted());
     }
+    let mut rotation = warm_servers(inner, job, approval);
+    if let Some(warm) = &inner.warm
+        && let Some(previous) = warm.pool.take(&snapshot.key)?
+    {
+        let eligible = !previous.expired()
+            && !identity.fork
+            && identity.initialized
+            && previous.native == identity.native_id
+            && previous.settings == *snapshot
+            && previous.approval == approval
+            && previous.setting_sources == inner.config.setting_sources
+            && warm.stamp.as_ref() == Some(&previous.stamp)
+            && same_launch(&previous.launch, &inner.config.launch);
+        *process = Some(previous.process);
+        *job.signal.lock().expect("Claude signal") = process.as_ref().map(Process::stop_signal);
+        if job.cancelled() {
+            return Err(interrupted());
+        }
+        let candidate = process.as_mut().expect("owned candidate");
+        if let Some(servers) = rotation.as_ref().filter(|_| eligible) {
+            attach_warm(candidate, job, servers.clone()).await?;
+        } else {
+            // No current key or user input went to this process. A cold
+            // fallback is allowed only after the old holder proves stop.
+            retire_candidate(job, process).await?;
+        }
+    }
     let options = claude_launch::Options {
         session_id: identity.native_id.clone(),
         resume: identity.initialized,
@@ -948,39 +1189,45 @@ async fn turn(
     };
     let args = claude_launch::argv(&options)
         .map_err(|_| error("invalid_params", "invalid Claude launch policy"))?;
-    let mut launch = inner.config.launch.clone();
-    launch.args.extend(args.into_iter().map(Into::into));
-    #[cfg(test)]
-    let diagnostic = inner
-        .startup_diagnostic
-        .lock()
-        .expect("synthetic startup diagnostic")
-        .is_some();
-    #[cfg(test)]
-    let spawning = async {
-        if diagnostic {
-            let prepared = Process::prepare_launch(
-                launch,
-                Framing::claude(),
-                crate::worker_process::StderrPolicy::PrivateTail { max_bytes: 1024 },
-            )
-            .await?;
-            Process::spawn_prepared_owned(prepared, &StartupSpawn).await
+    if process.is_none()
+        && let Some(servers) = rotation.as_ref()
+    {
+        let mut launch = inner.config.launch.clone();
+        let mut warm_args = args.clone();
+        // A server injected at launch is not removable with mcp_set_servers.
+        // Register nothing static on a candidate that may outlive this turn.
+        let config_index = warm_args
+            .iter()
+            .position(|arg| arg == "--mcp-config")
+            .and_then(|i| warm_args.get_mut(i + 1))
+            .ok_or_else(unavailable)?;
+        *config_index = r#"{"mcpServers":{}}"#.into();
+        launch.args.extend(warm_args.into_iter().map(Into::into));
+        spawn_claude(inner, job, launch, process).await?;
+        let candidate = process.as_mut().expect("owned candidate");
+        let initialized = crate::claude_warm::control(
+            candidate,
+            &format!("{}:warm-version", job.input_id),
+            json!({"subtype":"initialize"}),
+            None,
+        )
+        .await;
+        if initialized.as_ref().is_some_and(|hello| {
+            hello["claude_code_version"] == crate::claude_warm::AUDITED_VERSION
+        }) {
+            attach_warm(candidate, job, servers.clone()).await?;
         } else {
-            Process::spawn_owned(launch, Framing::claude()).await
-        }
-    };
-    #[cfg(not(test))]
-    let spawning = Process::spawn_owned(launch, Framing::claude());
-    match spawning.await {
-        Ok(value) => *process = Some(value),
-        Err(failure) => {
-            *process = failure.process.map(|p| *p);
-            return Err(unavailable());
+            // The probe had no MCP credentials or user input. A confirmed
+            // stop lets this same original turn proceed through cold startup.
+            retire_candidate(job, process).await?;
+            rotation = None;
         }
     }
-    let signal = process.as_ref().ok_or_else(unavailable)?.stop_signal();
-    *job.signal.lock().expect("Claude signal") = Some(signal);
+    if process.is_none() {
+        let mut launch = inner.config.launch.clone();
+        launch.args.extend(args.into_iter().map(Into::into));
+        spawn_claude(inner, job, launch, process).await?;
+    }
     if job.cancelled() {
         return Err(interrupted());
     }
@@ -1045,11 +1292,7 @@ async fn turn(
     };
     let mut mapper = normalizer(inner, job, &identity.native_id)?;
     let mut cancel = job.cancel.subscribe();
-    let mut output = process
-        .as_mut()
-        .ok_or_else(unavailable)?
-        .take_output()
-        .map_err(|_| unavailable())?;
+    let owned = process.as_mut().ok_or_else(unavailable)?;
     let deadline = tokio::time::sleep(inner.config.start_timeout);
     tokio::pin!(deadline);
     let mut accepted = false;
@@ -1075,7 +1318,7 @@ async fn turn(
                 if evidence_deadline.is_some() => return Ok(failure(
                     "background_unconfirmed", "Claude did not confirm the background work it reported"
                 ).into()),
-            frame = output.recv() => frame,
+            frame = owned.recv() => frame.map_err(|_| unavailable())?,
         };
         let Some(frame) = frame else {
             return if accepted {
@@ -1088,7 +1331,6 @@ async fn turn(
                 Err(unavailable())
             };
         };
-        let frame = frame.map_err(|_| unavailable())?;
         if frame["type"] == "system" && frame["subtype"] == "init" {
             // Init can arrive from a subagent on the same process stream. Only
             // root attribution may establish this Ticket's durable identity.
@@ -1289,6 +1531,9 @@ async fn turn(
                     );
                     return Ok(WorkerCompletion::normalized(mapped, result));
                 }
+                if rotation.is_some() && root_frame && matching_ack && frame["type"] == "result" {
+                    *job.warm_approval.lock().expect("Claude warm approval") = Some(approval);
+                }
                 terminal = Some(result);
                 let now = tokio::time::Instant::now();
                 background_cap
@@ -1384,6 +1629,7 @@ mod vault_tests {
             signal: Mutex::new(Some(signal.clone())),
             dispatch: AtomicU8::new(0),
             background_visible: AtomicBool::new(false),
+            warm_approval: Mutex::new(None),
         });
         let polls = Arc::new(AtomicUsize::new(0));
         let frame = Framing::claude().encode(&json!({"fixture":true})).unwrap();

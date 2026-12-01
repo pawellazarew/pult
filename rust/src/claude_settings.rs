@@ -5,7 +5,7 @@ use serde_json::value::RawValue;
 use std::{
     fs::{self, OpenOptions},
     io::Read,
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -14,6 +14,27 @@ pub enum SettingsError {
     InvalidPath,
     UnrepresentableMode,
     Capacity,
+}
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct WarmStamp {
+    cwd: (u64, u64),
+    files: Vec<(PathBuf, Option<[i128; 8]>)>,
+}
+fn metadata_stamp(path: &Path) -> Option<Option<[i128; 8]>> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() || meta.is_dir() => Some(Some([
+            meta.dev().into(),
+            meta.ino().into(),
+            meta.mode().into(),
+            meta.len().into(),
+            meta.mtime().into(),
+            meta.mtime_nsec().into(),
+            meta.ctime().into(),
+            meta.ctime_nsec().into(),
+        ])),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+        _ => None,
+    }
 }
 pub struct Settings {
     user: PathBuf,
@@ -47,6 +68,68 @@ impl Settings {
         } else {
             PathBuf::from("/etc/claude-code")
         }
+    }
+
+    /// Comparable identity for the local permission configuration loaded by
+    /// a warm Claude process. Any ambiguous inspection uses a fresh process.
+    /// Call from owned blocking runtime preparation.
+    pub(crate) fn warm_stamp(
+        &self,
+        cwd: &Path,
+        program: &Path,
+        holder: &Path,
+    ) -> Option<WarmStamp> {
+        let folder = fs::metadata(cwd)
+            .ok()
+            .filter(|metadata| metadata.is_dir())?;
+        let mut paths = vec![
+            self.user.clone(),
+            program.to_path_buf(),
+            holder.to_path_buf(),
+            self.managed.clone(),
+        ];
+        for (index, directory) in cwd.ancestors().enumerate() {
+            if index >= 64 {
+                return None;
+            }
+            paths.push(directory.join(".claude/settings.json"));
+            paths.push(directory.join(".claude/settings.local.json"));
+        }
+        if let Some(managed_entries) = &self.managed_overlays {
+            paths.push(managed_entries.clone());
+            match fs::read_dir(managed_entries) {
+                Ok(entries) => {
+                    for (index, entry) in entries.enumerate() {
+                        if index >= 4096 {
+                            return None;
+                        }
+                        let entry = entry.ok()?;
+                        if entry
+                            .path()
+                            .extension()
+                            .is_some_and(|extension| extension == "json")
+                        {
+                            paths.push(entry.path());
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        paths.sort_unstable();
+        paths.dedup();
+        let files = paths
+            .into_iter()
+            .map(|path| {
+                let stamp = metadata_stamp(&path)?;
+                Some((path, stamp))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(WarmStamp {
+            cwd: (folder.dev(), folder.ino()),
+            files,
+        })
     }
 
     pub fn effective_mode(

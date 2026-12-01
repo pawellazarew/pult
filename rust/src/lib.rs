@@ -7,6 +7,7 @@ pub mod claude_launch;
 pub mod claude_mcp;
 pub mod claude_runtime;
 pub mod claude_settings;
+mod claude_warm;
 pub mod claude_worker;
 pub mod codex_events;
 pub mod codex_host_services;

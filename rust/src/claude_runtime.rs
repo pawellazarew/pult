@@ -1,6 +1,5 @@
-//! Owned per-turn Claude orchestration. No warm-process, autonomous root or question
-//! or ZCode parity is implied. Shared network and daemon Broker are never owned
-//! or shut down by this provider controller.
+//! Owned Claude orchestration with a bounded warm profile.
+//! Shared network and daemon Broker remain under the outer owner's lease.
 use crate::claude_host_services::{ClaudeOwner, OwnerError};
 use crate::claude_settings::Settings;
 use crate::claude_worker::{ClaudeWorker, Config, ScopedMcp};
@@ -107,6 +106,7 @@ struct Shared {
     state: Mutex<HashMap<SessionKey, Entry>>,
     closed: watch::Sender<bool>,
     changed: Notify,
+    warm: Arc<crate::claude_warm::Pool>,
     guard: Arc<NetworkGuard>,
     parent: Environment,
     driver: Arc<Driver>,
@@ -211,6 +211,7 @@ impl ClaudeRuntime {
             state: Mutex::new(HashMap::new()),
             closed: watch::channel(false).0,
             changed: Notify::new(),
+            warm: crate::claude_warm::Pool::new(runtime.clone()),
             guard,
             parent,
             driver: deps.driver.clone(),
@@ -305,7 +306,8 @@ impl ClaudeRuntime {
     ) -> Result<bool, RuntimeError> {
         let mut entries = self.inner.shared.state.lock().expect("Claude runtime");
         let Some(entry) = entries.get_mut(key) else {
-            return Ok(false);
+            drop(entries);
+            return Ok(public_turn_id.is_none() && self.inner.shared.warm.stop(key));
         };
         if public_turn_id.is_some_and(|id| {
             entry
@@ -320,6 +322,7 @@ impl ClaudeRuntime {
         entry.cancel.send_replace(true);
         let ticket = entry.ticket.clone();
         drop(entries);
+        self.inner.shared.warm.stop(key);
         if let Some(ticket) = ticket {
             self.inner.deps.driver.cancel(&ticket);
         }
@@ -337,7 +340,7 @@ impl ClaudeRuntime {
             .filter(|key| key.name == name)
             .cloned()
             .collect();
-        let mut stopped = false;
+        let mut stopped = self.inner.shared.warm.stop_name(name);
         for key in keys {
             stopped |= self.stop(&key, None)?;
         }
@@ -360,7 +363,7 @@ impl ClaudeRuntime {
                         shared.changed.notify_waiters();
                     }
                     if entries.is_empty() {
-                        return Ok(());
+                        break;
                     }
                     if entries.values().any(|entry| entry.quarantined) {
                         return Err(RuntimeError::CleanupUnconfirmed);
@@ -368,6 +371,11 @@ impl ClaudeRuntime {
                 }
                 changed.await;
             }
+            shared
+                .warm
+                .drained()
+                .await
+                .map_err(|_| RuntimeError::CleanupUnconfirmed)
         })
     }
 }
@@ -378,6 +386,7 @@ impl Drop for ClaudeRuntime {
 }
 fn close(shared: &Shared) {
     shared.closed.send_replace(true);
+    shared.warm.close();
     let tickets: Vec<_> = {
         let entries = shared.state.lock().expect("Claude runtime");
         entries
@@ -676,7 +685,8 @@ async fn prepare(
         services.mcp = Some(mcp);
         let gate = services.gate.clone();
         let native = record.scalar("providerSessionId");
-        let worker = ClaudeWorker::new(
+        let enable_warm = record.scalar("mode").as_deref() == Some("warm");
+        let worker = ClaudeWorker::new_with_warm(
             Config {
                 session: key_for_build,
                 home: building.deps.home.clone(),
@@ -712,6 +722,26 @@ async fn prepare(
                 attachments: input.metadata.attachments.clone(),
             },
             services,
+            Some(crate::claude_worker::WarmSettings {
+                pool: building.shared.warm.clone(),
+                ttl: if enable_warm {
+                    Duration::from_secs_f64(
+                        building.config.warm_ttl_ms.min(i32::MAX as f64) / 1000.0,
+                    )
+                } else {
+                    Duration::ZERO
+                },
+                limit: building.limits.turns,
+                stamp: enable_warm
+                    .then(|| {
+                        building.settings.warm_stamp(
+                            &snapshot_for_build.cwd,
+                            &building.command.program,
+                            &building.command.holder,
+                        )
+                    })
+                    .flatten(),
+            }),
         )
         .map_err(|_| RuntimeError::Invalid)?;
         if *cancellation.borrow() || *building.shared.closed.borrow() {

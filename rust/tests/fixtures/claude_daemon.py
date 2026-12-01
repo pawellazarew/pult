@@ -14,22 +14,78 @@ native = account / "native"
 args = sys.argv[1:]
 sid = args[args.index("--resume") + 1] if "--resume" in args else args[args.index("--session-id") + 1]
 assert "--mcp-config" in args, "missing actual scoped MCP config"
-config_path = pathlib.Path(args[args.index("--mcp-config") + 1])
-config = json.loads(config_path.read_text())
-server = config["mcpServers"]["pult"]
-pult = pathlib.Path(server["env"]["PULT_HOME"])
-name = server["env"]["PULT_ASK_SESSION"]
-# Synthetic capability is private scratch-only test input for post-revocation
-# checks. It is never printed or put in public journal/diagnostic evidence.
-scope = native / (name + "-scope.json")
-fd = os.open(scope, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w") as out:
-    json.dump({"path": str(config_path), "server": server}, out)
-with (native / "launches.jsonl").open("a") as out:
-    out.write(json.dumps({"name": name, "pid": os.getpid(), "args": args, "session": sid}) + "\n")
+config_arg = args[args.index("--mcp-config") + 1]
+if config_arg.startswith("{"):
+    assert json.loads(config_arg) == {"mcpServers":{}}
+    config_path = None
+    server = None
+else:
+    config_path = pathlib.Path(config_arg)
+    server = json.loads(config_path.read_text())["mcpServers"]["pult"]
+name = None
+pult = None
+scope = None
+
+def publish_scope(path, current):
+    global name, pult, scope
+    pult = pathlib.Path(current["env"]["PULT_HOME"])
+    session = current["env"]["PULT_ASK_SESSION"]
+    if name is None:
+        name = session
+        scope = native / (name + "-scope.json")
+        with (native / "launches.jsonl").open("a") as out:
+            out.write(json.dumps({"name": name, "pid": os.getpid(), "args": args, "session": sid}) + "\n")
+    else:
+        assert name == session
+    if path is None:
+        candidates = [p for p in (pult / "run").glob("claude-mcp-*/config.json") if json.loads(p.read_text())["mcpServers"].get("pult") == current]
+        assert len(candidates) == 1, "fresh scope was not durably prepared"
+        path = candidates[0]
+    # Scratch evidence is private and is used only to prove old credential denial.
+    fd = os.open(scope, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as out:
+        json.dump({"path": str(path), "server": current}, out)
+
+if server:
+    publish_scope(config_path, server)
 
 for line in sys.stdin:
     request = json.loads(line)
+    if request["type"] == "control_request":
+        mode = request["request"]["subtype"]
+        assert name is None or name.startswith("warm-"), "ordinary turns must not send warm controls"
+        if mode == "initialize":
+            if pathlib.Path(".fixture-unknown-claude-version").exists():
+                assert server is None, "version probe must not receive the current credential"
+                (native / "unknown-version-pid").write_text(str(os.getpid()))
+                response = {"claude_code_version":"2.1.334"}
+            else:
+                response = {"claude_code_version":"2.1.333"}
+        elif mode == "mcp_status":
+            response = {"mcpServers":[{"name":"pult","scope":"dynamic","status":"connected"}] if server else []}
+        elif mode == "mcp_set_servers":
+            requested = request["request"]["servers"]
+            fresh = requested.get("pult")
+            if fresh:
+                assert server is None, "a new scope overlapped its predecessor"
+                if name == "warm-bad-attach":
+                    # The stale/inconclusive ack may have installed the new key.
+                    server = fresh
+                    response = {"added":[], "removed":[], "errors":{}}
+                else:
+                    server = fresh
+                    publish_scope(None, server)
+                    response = {"added":["pult"], "removed":[], "errors":{}}
+            else:
+                assert server is not None, "no live scope to detach"
+                server = None
+                removed = [] if name == "warm-bad-detach" else ["pult"]
+                response = {"added":[], "removed":removed, "errors":{}}
+        else:
+            raise RuntimeError("unexpected warm control frame")
+        print(json.dumps({"type":"control_response","response":{"request_id":request["request_id"],"subtype":"success","response":response}}), flush=True)
+        continue
+    assert server is not None, "user input arrived without a live scope"
     record = next(r for r in json.loads((pult / "sessions.json").read_text())["sessions"] if r["name"] == name)
     assert record.get("claudeReservedSessionId") == sid, "native input preceded durable reservation"
     user = next(e for e in [json.loads(row) for row in (pult / "events/journal.jsonl").read_text().splitlines()] if e["sessionId"] == name and e["kind"] == "message.user")

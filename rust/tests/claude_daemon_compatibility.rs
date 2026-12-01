@@ -20,5 +20,5 @@ async fn claude_daemon_uses_real_scoped_mcp_without_a_codex_installation() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Claude daemon interop passed 11"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Claude daemon interop passed 15"));
 }
