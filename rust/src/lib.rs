@@ -29,6 +29,7 @@ pub fn encode_js_string(units: &[u16]) -> String {
 pub fn stringify_js_value(raw: &serde_json::value::RawValue) -> anyhow::Result<String> {
     Ok(history::stringify(raw)?.get().to_owned())
 }
+mod drafts;
 mod host_jobs;
 pub mod host_paths;
 pub mod host_policy;
@@ -62,6 +63,7 @@ mod runtime_journal;
 mod runtime_state;
 mod schedules;
 mod session_api;
+mod session_compose;
 pub mod session_create;
 mod session_folder;
 pub mod session_live;
@@ -130,7 +132,7 @@ pub const PROTOCOL: u64 = 1;
 pub const MAX_LINE: usize = 1024 * 1024;
 // Catalog inventory spans roles. Owner transport rejects ask-only methods
 // before ordinary session dispatch; scoped hello advertises its own methods.
-pub const PARTIAL: [&str; 14] = [
+pub const PARTIAL: [&str; 15] = [
     "agent.start",
     "agent.list",
     "agent.prompt",
@@ -142,6 +144,7 @@ pub const PARTIAL: [&str; 14] = [
     "agent.queue.resume",
     "agent.queue.remove",
     "agent.queue.move",
+    "draft.remove",
     "perm.list",
     "perm.request",
     "perm.resolve",
@@ -158,6 +161,11 @@ pub const SUPPORTED: &[&str] = &[
     "agent.tree",
     "daemon.status",
     "daemon.stop",
+    "draft.claim",
+    "draft.get",
+    "draft.list",
+    "draft.put",
+    "draft.touch",
     "events.emit",
     "events.get",
     "events.history",
@@ -1270,7 +1278,10 @@ async fn connection(
             writer.response(&json!({"id":id,"error":{"code":"forbidden","message":"permission questions require a scoped ask credential"}})).await?;
             continue;
         }
-        if session_runtime_api::METHODS.contains(&method) || schedules::METHODS.contains(&method) {
+        if session_runtime_api::METHODS.contains(&method)
+            || schedules::METHODS.contains(&method)
+            || drafts::METHODS.contains(&method)
+        {
             while responses.try_join_next().is_some() {}
             if responses.len() >= 16 {
                 writer.response(&json!({"id":id,"error":{"code":"capacity","message":"too many concurrent session commands"}})).await?;

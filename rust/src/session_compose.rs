@@ -1,0 +1,162 @@
+//! Text-first compose through the existing Rust session admission path.
+//! A durable intent spans the gap between registration and native acceptance.
+use crate::State;
+use crate::host_policy::ClientKind;
+use crate::session_runtime_api::{self as api, Result, error, invalid, raw, storage};
+use serde_json::{Value, json, value::RawValue};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use tokio::sync::watch;
+
+const UNKNOWN: &str = "The first message may have been delivered; automatic retry is disabled";
+
+async fn blocking<T: Send + 'static>(
+    state: &Arc<State>,
+    operation: impl FnOnce(Arc<State>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let job = state.host_jobs.track();
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        let _job = job;
+        operation(state)
+    })
+    .await
+    .map_err(|_| storage())?
+}
+
+async fn write(state: &Arc<State>, receipt: Value) -> Result<()> {
+    blocking(state, move |state| {
+        if crate::start_status::write(&state.home, receipt).is_err() {
+            state.execution_storage_failed();
+            return Err(storage());
+        }
+        Ok(())
+    })
+    .await
+}
+
+pub(crate) async fn start(
+    state: Arc<State>,
+    mut params: Value,
+    client: ClientKind,
+    revoked: Arc<watch::Sender<bool>>,
+) -> Result<Box<RawValue>> {
+    let request = params["requestId"]
+        .as_str()
+        .filter(|id| crate::start_status::valid_request(id))
+        .ok_or_else(invalid)?
+        .to_owned();
+    let body = params.as_object_mut().ok_or_else(invalid)?;
+    let claim = body.remove("draft");
+    let prompt = body
+        .remove("prompt")
+        .map(|v| {
+            v.as_str()
+                .filter(|text| text.len() <= 256 * 1024)
+                .map(str::to_owned)
+                .ok_or_else(invalid)
+        })
+        .transpose()?
+        .filter(|text| !text.chars().all(crate::runtime_config::js_space));
+    let dispatch = prompt
+        .as_ref()
+        .map(|text| format!("{:x}", Sha256::digest(text)));
+    let copy = request.clone();
+    let lease = blocking(&state, move |state| {
+        state
+            .session_commands
+            .drafts
+            .begin(&state.home, &copy, claim.as_ref())
+    })
+    .await?;
+    let record = api::create(state.clone(), params, client).await?;
+    let mut reply: Value = serde_json::from_str(record.get()).map_err(|_| storage())?;
+    let copy = request.clone();
+    let (mut receipt, cursor) = blocking(&state, move |state| {
+        let store = state.store.lock().map_err(|_| storage())?;
+        let receipt = crate::start_status::read(&state.home, &copy).map_err(|_| storage())?;
+        Ok((receipt, store.last_id()))
+    })
+    .await?;
+    if receipt["phase"] == "running" {
+        reply["duplicate"] = json!(true);
+        if dispatch
+            .as_deref()
+            .zip(receipt["promptHash"].as_str())
+            .is_some_and(|(new, old)| new != old)
+        {
+            reply["promptDiffers"] = json!(true);
+        }
+        return raw(reply);
+    }
+    // A recovered intent cannot be retried even when the last visible event
+    // appears to precede a send. Rust and the paired Node backend agree here.
+    if receipt["phase"] == "prompt-accepted" {
+        reply["promptError"] = json!({"code":"send_unknown","message":UNKNOWN});
+        reply["promptSent"] = json!(false);
+        return raw(reply);
+    }
+    if receipt["phase"] != "registered" {
+        return Err(error(
+            "start_changed",
+            "session start has an unexpected receipt",
+        ));
+    }
+    let Some((prompt, digest)) = prompt.zip(dispatch) else {
+        return finish(state, lease, reply).await;
+    };
+    let (key, _) = api::lookup(state.clone(), api::name(&reply)?).await?;
+    let command = state.session_commands.reserve(&key.name, false)?;
+    receipt["phase"] = json!("prompt-accepted");
+    receipt["promptHash"] = json!(digest);
+    receipt["promptFrom"] = json!(cursor);
+    receipt["error"] = json!({"code":"send_unknown","message":UNKNOWN});
+    write(&state, receipt.clone()).await?;
+    let outcome = api::ordinary(
+        state.clone(),
+        json!({"name":key.name,"text":prompt}),
+        Some(&command),
+        Default::default(),
+        key.clone(),
+        revoked,
+    )
+    .await;
+    match outcome {
+        Ok(_) => {
+            receipt["phase"] = json!("running");
+            receipt
+                .as_object_mut()
+                .expect("receipt object")
+                .remove("error");
+            write(&state, receipt).await?;
+            reply["phase"] = json!("running");
+            reply["promptSent"] = json!(true);
+            finish(state, lease, reply).await
+        }
+        Err(problem) if matches!(problem.code, "runtime_unavailable" | "network_denied") => {
+            // These errors arise from initialization and network admission,
+            // before a provider can see the first message.
+            receipt["phase"] = json!("registered");
+            receipt["error"] = json!({"code":problem.code,"message":problem.message});
+            write(&state, receipt).await?;
+            reply["promptError"] = json!({"code":problem.code,"message":problem.message});
+            raw(reply)
+        }
+        Err(_) => {
+            reply["phase"] = json!("prompt-accepted");
+            reply["promptError"] = json!({"code":"send_unknown","message":UNKNOWN});
+            raw(reply)
+        }
+    }
+}
+
+async fn finish(
+    state: Arc<State>,
+    lease: crate::drafts::Lease,
+    reply: Value,
+) -> Result<Box<RawValue>> {
+    // The durable reply remains authoritative if draft cleanup fails. A
+    // retry will report the same outcome, and cannot delete a newer draft.
+    let _ = blocking(&state, move |state| lease.consume(&state.home)).await;
+    raw(reply)
+}

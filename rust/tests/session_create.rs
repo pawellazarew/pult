@@ -290,7 +290,6 @@ fn unsupported_start_features_and_inherit_refuse_before_mutation() {
         "folderRef",
         "remember",
         "rememberCwd",
-        "origin",
         "link",
         "settingSources",
         "reserveOnly",

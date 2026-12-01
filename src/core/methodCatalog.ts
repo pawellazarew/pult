@@ -1332,7 +1332,7 @@ export const RPC_CATALOG = {
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation with explicit settings, optional request receipts, folder identity and memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation or first text prompt with a request receipt, optional draft claim and folder identity, and fresh access checks. Start attachments, worktree setup, inherited access and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -1352,6 +1352,42 @@ export const RPC_CATALOG = {
           },
           "cwd": {
             "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "integer"
+              },
+              "owner": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "rev",
+              "owner"
+            ],
+            "additionalProperties": false
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "user",
+              "link"
+            ]
+          },
+          "approvalOrigin": {
+            "type": "string",
+            "enum": [
+              "explicit"
+            ]
           },
           "folder": {
             "type": "object",
@@ -1471,6 +1507,28 @@ export const RPC_CATALOG = {
           },
           "promptSent": {
             "type": "boolean"
+          },
+          "duplicate": {
+            "type": "boolean"
+          },
+          "promptDiffers": {
+            "type": "boolean"
+          },
+          "promptError": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false
           },
           "name": {
             "type": "string"
@@ -1900,62 +1958,367 @@ export const RPC_CATALOG = {
     {
       "name": "draft.claim",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.claim.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Take ownership of a saved draft and advance its revision.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "owner"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "integer"
+              },
+              "owner": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "ownerAlive": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "id",
+              "rev",
+              "owner",
+              "updatedAt",
+              "ownerAlive",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.get",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.get.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Read the current draft body, revision and window owner.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "integer"
+              },
+              "owner": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "ownerAlive": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "id",
+              "rev",
+              "owner",
+              "updatedAt",
+              "ownerAlive",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.list",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.list.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "List saved draft metadata without loading its body into the reply.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "drafts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "rev": {
+                  "type": "integer"
+                },
+                "owner": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "updatedAt": {
+                  "type": "string"
+                },
+                "ownerAlive": {
+                  "type": "boolean"
+                },
+                "bytes": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "rev",
+                "owner",
+                "updatedAt",
+                "ownerAlive",
+                "bytes"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "staleMs": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "drafts",
+          "total",
+          "staleMs"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.put",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.put.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Compare and save a draft revision for its window.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "baseRev": {
+            "type": "integer"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "force": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "owner",
+          "baseRev",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "integer"
+              },
+              "owner": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "ownerAlive": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "id",
+              "rev",
+              "owner",
+              "updatedAt",
+              "ownerAlive",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.remove",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.remove.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Remove a saved draft after checking its owner and active start. Legacy Node start-name reservations are kept.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.touch",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.touch.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Renew the window heartbeat of its saved drafts.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string"
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ids",
+          "owner"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "touched": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "touched"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "events.emit",
@@ -4896,7 +5259,7 @@ export const RPC_CATALOG = {
 } as const
 
 export type RpcMethodName = typeof RPC_CATALOG.methods[number]['name']
-export type RustFoundationMethod = "agent.archive" | "agent.preflight" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.startStatus" | "agent.tree" | "daemon.status" | "daemon.stop" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "schedule.enable" | "schedule.list" | "schedule.put" | "schedule.remove" | "schedule.run" | "usage.get"
+export type RustFoundationMethod = "agent.archive" | "agent.preflight" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.startStatus" | "agent.tree" | "daemon.status" | "daemon.stop" | "draft.claim" | "draft.get" | "draft.list" | "draft.put" | "draft.touch" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "schedule.enable" | "schedule.list" | "schedule.put" | "schedule.remove" | "schedule.run" | "usage.get"
 
 export interface RustFoundationParams {
   "agent.archive": { "name": string; "archived": boolean; [key: string]: unknown }
@@ -4910,6 +5273,11 @@ export interface RustFoundationParams {
   "agent.tree": { "name": string }
   "daemon.status": { "initializeRuntime"?: boolean; [key: string]: unknown }
   "daemon.stop": { [key: string]: unknown }
+  "draft.claim": { "id": string; "owner": string }
+  "draft.get": { "id": string }
+  "draft.list": { "offset"?: number; "limit"?: number }
+  "draft.put": { "id": string; "owner": string; "baseRev": number; "data": { [key: string]: unknown }; "force"?: boolean }
+  "draft.touch": { "owner": string; "ids": Array<string> }
   "events.emit": { "kind": "session.started" | "session.ended" | "message.delta" | "message.done" | "message.user" | "tool.called" | "tool.finished" | "agent.spawned" | "agent.finished" | "permission.requested" | "permission.resolved" | "question.asked" | "usage.updated" | "context.updated" | "limit.hit" | "net.blocked" | "provider.blocked" | "provider.restarted" | "background.changed" | "background.task" | "status.changed" | "turn.stalled" | "browser.install" | "runtime.changed" | "session.configured" | "queue.updated" | "rule.revoked" | "daemon.started" | "daemon.stopping"; "count"?: number; "sessionId"?: string; "provider"?: string; "parentId"?: string; "data"?: { [key: string]: unknown }; [key: string]: unknown }
   "events.get": { "ids": Array<number>; [key: string]: unknown }
   "events.history": { "sessionId": string; "before"?: number; "budget"?: number; [key: string]: unknown }
@@ -4955,6 +5323,11 @@ export interface RustFoundationResults {
   "agent.tree": { "roots": Array<{ [key: string]: unknown }>; "orphans": number; "text": string }
   "daemon.status": { "version": string; "protocol": number; "pid": number; "startedAt": string; "uptimeMs": number; "home": string; "sock": string; "clients": number; "subscriptions": number; "lastEventId": number; "mode": "service" | "on-demand"; "nativeRuntime"?: { "initialized": boolean; "hosts": number; "activeTurns": number }; [key: string]: unknown }
   "daemon.stop": { "stopping": true }
+  "draft.claim": { "draft": { "id": string; "rev": number; "owner": string | null; "updatedAt": string; "ownerAlive": boolean; "data": { [key: string]: unknown } } }
+  "draft.get": { "draft": { "id": string; "rev": number; "owner": string | null; "updatedAt": string; "ownerAlive": boolean; "data": { [key: string]: unknown } } }
+  "draft.list": { "drafts": Array<{ "id": string; "rev": number; "owner": string | null; "updatedAt": string; "ownerAlive": boolean; "bytes": number }>; "total": number; "staleMs": number }
+  "draft.put": { "draft": { "id": string; "rev": number; "owner": string | null; "updatedAt": string; "ownerAlive": boolean; "data": { [key: string]: unknown } } }
+  "draft.touch": { "touched": number }
   "events.emit": { "ids": Array<number>; "lastEventId": number; [key: string]: unknown }
   "events.get": { "events": Array<{ "id": number; "ts": string; "sessionId": string; "parentId"?: string; "provider": string; "kind": string; "data": { [key: string]: unknown }; [key: string]: unknown }>; "truncated"?: boolean; [key: string]: unknown }
   "events.history": { "events": Array<{ "id": number; "ts": string; "sessionId": string; "parentId"?: string; "provider": string; "kind": string; "data": { [key: string]: unknown }; [key: string]: unknown }>; "more": boolean; "oldest": number | null; "cursor": number; [key: string]: unknown }
@@ -4988,7 +5361,7 @@ export interface RustFoundationResults {
   "usage.get": { "usage": Array<{ "session": string; "provider": string; "totalCostUsd": number | null; "inputTokens": number | null; "outputTokens": number | null; "cacheReadTokens": number | null; "turns": number; "rateLimit": { [key: string]: unknown } | null }> }
 }
 
-export type RustPartialMethod = "agent.list" | "agent.prompt" | "agent.question.answer" | "agent.queue.move" | "agent.queue.remove" | "agent.queue.resume" | "agent.queue.send" | "agent.retry" | "agent.start" | "agent.stop" | "agent.wait" | "perm.list" | "perm.request" | "perm.resolve"
+export type RustPartialMethod = "agent.list" | "agent.prompt" | "agent.question.answer" | "agent.queue.move" | "agent.queue.remove" | "agent.queue.resume" | "agent.queue.send" | "agent.retry" | "agent.start" | "agent.stop" | "agent.wait" | "draft.remove" | "perm.list" | "perm.request" | "perm.resolve"
 
 export interface RustPartialParams {
   "agent.list": Record<string, never>
@@ -4999,9 +5372,10 @@ export interface RustPartialParams {
   "agent.queue.resume": { "name": string }
   "agent.queue.send": { "name": string; "id": string }
   "agent.retry": { "name": string }
-  "agent.start": { "requestId"?: string; "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "folder"?: { "key": string; "dev": string; "ino": string }; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
+  "agent.start": { "requestId"?: string; "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "prompt"?: string; "draft"?: { "id": string; "rev": number; "owner": string }; "origin"?: "user" | "link"; "approvalOrigin"?: "explicit"; "folder"?: { "key": string; "dev": string; "ino": string }; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
   "agent.stop": { "name": string; "turnId"?: string }
   "agent.wait": { "name": string; "until"?: Array<string>; "timeoutMs"?: number; [key: string]: unknown }
+  "draft.remove": { "id": string; "owner"?: string }
   "perm.list": { "name"?: string }
   "perm.request": { "toolName": string; "input": { [key: string]: unknown }; "toolUseId"?: string | null; "sessionId"?: string; [key: string]: unknown }
   "perm.resolve": { "id": string; "decision": "allow" | "deny"; "scope"?: "once" | "session" | "rule"; "answers"?: { [key: string]: unknown }; "message"?: string }
@@ -5016,9 +5390,10 @@ export interface RustPartialResults {
   "agent.queue.resume": { "name": string; "queue": Array<{ "id": string; "text": string; "at": string; "attachments"?: Array<{ "path": string; "name": string; "mime": string; "bytes": number; "kind": "file" | "directory" | "file-reference" }> }>; "queuePaused": boolean }
   "agent.queue.send": { "turnId": string }
   "agent.retry": { "turnId": string }
-  "agent.start": { "requestId"?: string; "phase"?: "registered" | "prompt-accepted" | "running"; "promptSent"?: boolean; "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; "memory"?: { "read": boolean; "write": "off" | "ask" }; [key: string]: unknown }
+  "agent.start": { "requestId"?: string; "phase"?: "registered" | "prompt-accepted" | "running"; "promptSent"?: boolean; "duplicate"?: boolean; "promptDiffers"?: boolean; "promptError"?: { "code": string; "message": string }; "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; "memory"?: { "read": boolean; "write": "off" | "ask" }; [key: string]: unknown }
   "agent.stop": { "stopped": boolean }
   "agent.wait": { "name": string; "status": "cold" | "idle" | "working" | "blocked_permission" | "blocked_question" | "limited" | "interrupted" | "failed" | "done"; "reason": "matched" | "timeout"; "turnId"?: string; "ok"?: boolean; "errorCode"?: string; "message"?: string; "text"?: string }
+  "draft.remove": { "removed": boolean }
   "perm.list": { "pending": Array<{ [key: string]: unknown }> }
   "perm.request": { "behavior": "allow"; "updatedInput"?: { [key: string]: unknown } } | { "behavior": "deny"; "message"?: string }
   "perm.resolve": { "resolved": true; "id": string; "decision": "allow" | "deny"; "scope"?: "once" | "session" | "rule" }

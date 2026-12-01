@@ -1239,7 +1239,7 @@
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation with explicit settings, optional request receipts, folder identity and memory policy, and fresh access checks. Start prompts, drafts, inherited defaults, worktrees and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation or first text prompt with a request receipt, optional draft claim and folder identity, and fresh access checks. Start attachments, worktree setup, inherited access and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -1260,6 +1260,19 @@
           "cwd": {
             "type": "string"
           },
+          "prompt": { "type": "string" },
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "rev": { "type": "integer" },
+              "owner": { "type": "string" }
+            },
+            "required": ["id", "rev", "owner"],
+            "additionalProperties": false
+          },
+          "origin": { "type": "string", "enum": ["user", "link"] },
+          "approvalOrigin": { "type": "string", "enum": ["explicit"] },
           "folder": {
             "type": "object",
             "properties": {
@@ -1364,6 +1377,14 @@
           },
           "promptSent": {
             "type": "boolean"
+          },
+          "duplicate": { "type": "boolean" },
+          "promptDiffers": { "type": "boolean" },
+          "promptError": {
+            "type": "object",
+            "properties": { "code": { "type": "string" }, "message": { "type": "string" } },
+            "required": ["code", "message"],
+            "additionalProperties": false
           },
           "name": {
             "type": "string"
@@ -1744,62 +1765,367 @@
     {
       "name": "draft.claim",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.claim.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Take ownership of a saved draft and advance its revision.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "owner"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "integer"
+              },
+              "owner": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "ownerAlive": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "id",
+              "rev",
+              "owner",
+              "updatedAt",
+              "ownerAlive",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.get",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.get.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Read the current draft body, revision and window owner.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "integer"
+              },
+              "owner": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "ownerAlive": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "id",
+              "rev",
+              "owner",
+              "updatedAt",
+              "ownerAlive",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.list",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.list.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "List saved draft metadata without loading its body into the reply.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "drafts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "rev": {
+                  "type": "integer"
+                },
+                "owner": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "updatedAt": {
+                  "type": "string"
+                },
+                "ownerAlive": {
+                  "type": "boolean"
+                },
+                "bytes": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "rev",
+                "owner",
+                "updatedAt",
+                "ownerAlive",
+                "bytes"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "staleMs": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "drafts",
+          "total",
+          "staleMs"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.put",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.put.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Compare and save a draft revision for its window.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "baseRev": {
+            "type": "integer"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "force": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "owner",
+          "baseRev",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "integer"
+              },
+              "owner": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "ownerAlive": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "id",
+              "rev",
+              "owner",
+              "updatedAt",
+              "ownerAlive",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.remove",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.remove.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Remove a saved draft after checking its owner and active start. Legacy Node start-name reservations are kept.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "draft.touch",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for draft.touch.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Renew the window heartbeat of its saved drafts.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string"
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ids",
+          "owner"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "touched": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "touched"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "events.emit",
