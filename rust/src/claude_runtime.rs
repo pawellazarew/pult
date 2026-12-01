@@ -1,4 +1,4 @@
-//! Owned per-turn Claude orchestration. No warm-process, background, question
+//! Owned per-turn Claude orchestration. No warm-process, autonomous root or question
 //! or ZCode parity is implied. Shared network and daemon Broker are never owned
 //! or shut down by this provider controller.
 use crate::claude_host_services::{ClaudeOwner, OwnerError};
@@ -703,6 +703,12 @@ async fn prepare(
                 add_dirs: vec![],
                 add_dir_roots: vec![],
                 start_timeout: building.limits.start_timeout,
+                background_grace: Duration::from_secs_f64(
+                    building.config.subagent_grace_ms.min(i32::MAX as f64) / 1000.0,
+                ),
+                background_timeout: Duration::from_secs_f64(
+                    building.config.background_max_ms.min(i32::MAX as f64) / 1000.0,
+                ),
                 attachments: input.metadata.attachments.clone(),
             },
             services,

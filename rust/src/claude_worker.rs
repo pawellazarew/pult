@@ -1,7 +1,7 @@
 //! Owned ordinary Claude turns. Trusted host services supply policy, persistence
 //! and scoped MCP; this module is not an RPC spawn or authorization endpoint.
-//! The first integration retires the process after every turn; warm process
-//! reuse, background work and the daemon owner bridge remain separate work.
+//! A turn retains its process through explicitly tracked background work. Warm
+//! reuse and autonomous root turns remain separate ownership profiles.
 use crate::turn_completion::WorkerCompletion;
 use crate::turn_coordinator::{Outcome, Ticket};
 use crate::turn_driver::{
@@ -16,7 +16,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     task::{Context, Poll, Waker},
     time::Duration,
@@ -168,6 +168,8 @@ pub struct Config {
     pub add_dirs: Vec<String>,
     pub add_dir_roots: Vec<String>,
     pub start_timeout: Duration,
+    pub background_grace: Duration,
+    pub background_timeout: Duration,
     pub attachments: Vec<prompt_attachments::PromptAttachment>,
 }
 #[derive(Clone, Copy)]
@@ -226,6 +228,7 @@ struct Job {
     retry: Notify,
     signal: Mutex<Option<StopSignal>>,
     dispatch: AtomicU8,
+    background_visible: AtomicBool,
 }
 impl Job {
     fn cancel(&self) {
@@ -363,6 +366,7 @@ impl Worker for ClaudeWorker {
             retry: Notify::new(),
             signal: Mutex::new(None),
             dispatch: AtomicU8::new(0),
+            background_visible: AtomicBool::new(false),
         });
         let identity = Identity {
             native_id: state.identity.native_id.clone(),
@@ -776,6 +780,14 @@ async fn run(
     )
     .await;
     cleanup(&inner, &job, &mut process).await;
+    if job.background_visible.load(Ordering::Acquire)
+        && let Err(error) = append(&inner, json!({
+            "sessionId":inner.config.session.name, "provider":"claude", "kind":"background.changed",
+            "data":{"count":0, "tasks":[], "reason":"process_exit"}
+        })).await
+    {
+        result = Err(error);
+    }
     #[cfg(test)]
     if result.is_err() {
         let diagnostic = inner
@@ -1046,8 +1058,25 @@ async fn turn(
     let mut pending_bytes = 0usize;
     let mut init_seen = false;
     let mut acknowledged_id = None;
+    let mut terminal = None;
+    let mut evidence_deadline = None;
+    // The delay is reset once, on receipt of the originating root result.
+    let background_cap = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(background_cap);
     loop {
-        let frame = tokio::select! {biased; _=cancel.changed()=>return if accepted {Ok(Outcome::Interrupted.into())}else{Err(interrupted())}, _=&mut deadline,if !accepted=>return Err(error("unknown_send","Claude input acknowledgement timed out")),frame=output.recv()=>frame};
+        let frame = tokio::select! {
+            biased;
+            _ = cancel.changed() => return if accepted { Ok(Outcome::Interrupted.into()) } else { Err(interrupted()) },
+            _ = &mut deadline, if !accepted => return Err(error("unknown_send", "Claude input acknowledgement timed out")),
+            _ = &mut background_cap, if terminal.is_some() => return Ok(failure(
+                "background_timeout", "Claude background work reached its time limit"
+            ).into()),
+            _ = async { tokio::time::sleep_until(evidence_deadline.expect("selected evidence deadline")).await },
+                if evidence_deadline.is_some() => return Ok(failure(
+                    "background_unconfirmed", "Claude did not confirm the background work it reported"
+                ).into()),
+            frame = output.recv() => frame,
+        };
         let Some(frame) = frame else {
             return if accepted {
                 Ok(failure(
@@ -1066,6 +1095,13 @@ async fn turn(
             match frame.get("parent_tool_use_id") {
                 None | Some(Value::Null) => {}
                 Some(Value::String(parent)) if parent.is_empty() => {}
+                Some(Value::String(parent))
+                    if accepted
+                        && frame["session_id"].as_str() == Some(identity.native_id.as_str())
+                        && mapper.owns_child(parent) =>
+                {
+                    continue;
+                }
                 Some(Value::String(_)) => {
                     retire(inner);
                     return Err(error(
@@ -1080,6 +1116,13 @@ async fn turn(
                         "Claude init has invalid parent attribution",
                     ));
                 }
+            }
+            if terminal.is_some() {
+                return Ok(failure(
+                    "not_implemented",
+                    "Claude started an autonomous root turn during background work",
+                )
+                .into());
             }
             let id = frame["session_id"]
                 .as_str()
@@ -1146,16 +1189,19 @@ async fn turn(
                 fork: false,
             };
         }
-        let matching_ack = (frame["type"] == "command_lifecycle"
-            && frame["command_uuid"].as_str() == Some(job.input_id.as_str()))
-            || (frame["type"] == "result"
-                && frame["user_message_uuids"]
-                    .as_array()
-                    .is_some_and(|values| {
-                        values
-                            .iter()
-                            .any(|v| v.as_str() == Some(job.input_id.as_str()))
-                    }));
+        let parent = &frame["parent_tool_use_id"];
+        let root_frame = parent.is_null() || parent.as_str() == Some("");
+        let matching_ack = root_frame
+            && ((frame["type"] == "command_lifecycle"
+                && frame["command_uuid"].as_str() == Some(job.input_id.as_str()))
+                || (frame["type"] == "result"
+                    && frame["user_message_uuids"]
+                        .as_array()
+                        .is_some_and(|values| {
+                            values
+                                .iter()
+                                .any(|v| v.as_str() == Some(job.input_id.as_str()))
+                        })));
         if matching_ack
             && let Some(sid) = frame["session_id"].as_str().filter(|id| native_id(id))
             && (sid == identity.native_id || identity.fork)
@@ -1196,12 +1242,12 @@ async fn turn(
         while let Some(frame) = pending.pop_front() {
             let batch = mapper.push(&callback, &frame);
             let stop_outcome = batch.signals.iter().find_map(|signal| match signal {
-                claude_events::Signal::Deferred(
-                    claude_events::Deferred::Subagent | claude_events::Deferred::Background,
-                ) => Some(failure(
-                    "not_implemented",
-                    "Claude background execution requires the host lifecycle bridge",
-                )),
+                claude_events::Signal::Deferred(claude_events::Deferred::Subagent) => {
+                    Some(failure(
+                        "not_implemented",
+                        "Claude subagent output could not be tied to the owned turn",
+                    ))
+                }
                 claude_events::Signal::Deferred(
                     claude_events::Deferred::CommandLifecycleFallback,
                 ) => Some(failure(
@@ -1219,27 +1265,47 @@ async fn turn(
                 _ => None,
             });
             for draft in batch.drafts {
+                let active = (draft.kind == claude_events::Kind::BackgroundChanged)
+                    .then(|| draft.data["count"].as_u64().is_some_and(|count| count > 0));
                 append(
                     inner,
                     serde_json::to_value(draft).map_err(|_| unavailable())?,
                 )
                 .await?;
+                if let Some(active) = active {
+                    job.background_visible.store(active, Ordering::Release);
+                }
             }
             // Preserve normalized provider evidence before the Driver terminal.
             // A stop signal still takes precedence over a coincident success.
             if let Some(outcome) = stop_outcome {
                 return Ok(outcome.into());
             }
-            if let Some(terminal) = batch.terminal {
-                let mapped = if terminal.ok {
-                    Outcome::Success
-                } else {
-                    failure(
+            if let Some(result) = batch.terminal {
+                if !result.ok {
+                    let mapped = failure(
                         "provider_unavailable",
-                        terminal.message.as_deref().unwrap_or("Claude turn failed"),
-                    )
-                };
-                return Ok(WorkerCompletion::normalized(mapped, terminal));
+                        result.message.as_deref().unwrap_or("Claude turn failed"),
+                    );
+                    return Ok(WorkerCompletion::normalized(mapped, result));
+                }
+                terminal = Some(result);
+                let now = tokio::time::Instant::now();
+                background_cap
+                    .as_mut()
+                    .reset(now + inner.config.background_timeout);
+            }
+            if terminal.is_some() && mapper.awaiting_background_evidence() {
+                evidence_deadline.get_or_insert_with(|| {
+                    tokio::time::Instant::now() + inner.config.background_grace
+                });
+            } else {
+                evidence_deadline = None;
+            }
+            if !mapper.pending_background()
+                && let Some(result) = terminal.take()
+            {
+                return Ok(WorkerCompletion::normalized(Outcome::Success, result));
             }
         }
     }
@@ -1317,6 +1383,7 @@ mod vault_tests {
             retry: Notify::new(),
             signal: Mutex::new(Some(signal.clone())),
             dispatch: AtomicU8::new(0),
+            background_visible: AtomicBool::new(false),
         });
         let polls = Arc::new(AtomicUsize::new(0));
         let frame = Framing::claude().encode(&json!({"fixture":true})).unwrap();

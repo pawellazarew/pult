@@ -369,6 +369,7 @@ impl Normalizer {
             session_id: self.binding.session.name.clone(),
             provider: "zcode",
             kind,
+            parent_id: None,
             data,
         };
         if !fits(&draft, self.limits.event_bytes) {
