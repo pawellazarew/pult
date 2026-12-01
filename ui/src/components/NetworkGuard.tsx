@@ -219,6 +219,7 @@ export function ModelGuardSection({ rules, catalog, onChange, repair }: {
             {rows.map(row => {
               const open = active === row
               const brand = GUARD_PROVIDERS[row.provider]
+              const hasProviderFallback = row.id !== '*' && Object.hasOwn(rules[row.provider] ?? {}, '*')
               return <li key={JSON.stringify([row.provider, row.id])} data-testid="guard-model-row" data-provider={row.provider} data-model={row.id}>
                 <div className="guard-model-row">
                   <div className="guard-model-label">
@@ -231,7 +232,7 @@ export function ModelGuardSection({ rules, catalog, onChange, repair }: {
                 </div>
                 {open && <div className="form-stack guard-model-editor" id="guard-model-editor" data-testid="guard-model-editor">
                   <GuardRuleEditor id="guard-model" rule={row.rule} search={countrySearch} onChange={rule => onChange(setModelGuard(rules, row.provider, row.id, rule))} />
-                  <button type="button" className="btn btn-sm" data-testid="guard-model-remove" onClick={() => remove(row)}>{t('Вернуть общее правило')}</button>
+                  <button type="button" className="btn btn-sm" data-testid="guard-model-remove" onClick={() => remove(row)}>{hasProviderFallback ? t('Вернуть правило провайдера') : t('Вернуть общее правило')}</button>
                 </div>}
               </li>
             })}

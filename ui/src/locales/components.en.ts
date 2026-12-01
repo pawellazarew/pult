@@ -741,6 +741,7 @@ export const componentsEn: Readonly<Record<string, string>> = {
   "Настроить": "Edit",
   "Настроить правило для {0} {1}": "Edit the rule for {0} {1}",
   "Настроить правило для всех моделей {0}": "Edit the rule for all {0} models",
+  "Вернуть правило провайдера": "Use provider rule",
   "Вернуть общее правило": "Use default rule",
   "Сейчас все ходы запрещены: в config.json режим «Разрешать только» без стран. Добавь страну и сохрани — или выбери «Запрещать страны из списка».": "All turns are blocked: config.json is set to Allow only with no countries. Add a country and save, or choose Block listed countries.",
   "Страж выключен: список запрета пуст — ходы пойдут из любой известной страны (неизвестная — по-прежнему отказ).": "Guard disabled: the block list is empty — turns can run from any known country (unknown countries are still blocked).",

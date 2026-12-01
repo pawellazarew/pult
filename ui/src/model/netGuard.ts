@@ -177,5 +177,5 @@ export function modelGuardsDraftError(rules: ModelGuards): string | null {
   const empty = modelGuardRows(rules).find(row => row.rule.mode === 'allow' && !row.rule.countries.length)
   if (!empty) return null
   const target = empty.id === '*' ? tr`всех моделей ${empty.provider}` : `${empty.provider} ${empty.id}`
-  return tr`Добавь разрешённую страну для ${target} или верни общее правило.`
+  return tr`Добавь разрешённую страну для ${target} или убери это правило.`
 }

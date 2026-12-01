@@ -136,7 +136,7 @@ export const modelsEn: Readonly<Record<string, string>> = {
   "Страж сети: в режиме «Разрешать только» нужна хотя бы одна страна": "Network guard: Allow only mode needs at least one country",
   "Правила для моделей изменились снаружи. Открой настройки заново.": "Model rules were changed elsewhere. Reopen Settings.",
   "всех моделей {0}": "all {0} models",
-  "Добавь разрешённую страну для {0} или верни общее правило.": "Add an allowed country for {0}, or use the default rule.",
+  "Добавь разрешённую страну для {0} или убери это правило.": "Add an allowed country for {0}, or remove the rule.",
   "Страж сети: {0}": "Network guard: {0}",
   "режим required без прокси": "required mode without a proxy",
   "страну определить не удалось": "could not determine country",
