@@ -220,6 +220,42 @@ try {
     assert.equal(record('plain').queueDispatch, undefined)
     await done('plain')
   })
+  await check('Claude mid-turn question resolves actual MCP with redacted labels and exact current input', async () => {
+    await client.request('agent.start', { kind: 'claude', name: 'question-test', cwd: project, approval: 'ask' })
+    let previous
+    for (const decision of ['allow', 'deny']) {
+      const current = await client.request('agent.prompt', { name: 'question-test', text: 'question-provider' })
+      let card
+      await until(async () => { card = (await client.request('perm.list', { name: 'question-test' })).pending[0]; return !!card }, 'Claude question card was not published')
+      assert.equal(card.toolName, 'AskUserQuestion')
+      assert.equal(card.input.questions[0].question, 'Color for <token>?')
+      assert.equal((await row('question-test')).status, 'blocked_permission')
+      assert.equal((await client.request('daemon.status')).nativeRuntime.activeTurns, 1)
+      if (previous) {
+        assert.notEqual(card.id, previous.id)
+        assert.notEqual(current.turnId, previous.turnId)
+        await assert.rejects(client.request('perm.resolve', { id: previous.id, decision: 'deny' }), e => e.code === 'not_found')
+        assert.equal((await client.request('perm.list', { name: 'question-test' })).pending[0].id, card.id)
+      }
+      const answers = { [card.input.questions[0].question]: { answers: ['Blue', ' unexpected teal '] }, 'Branch?': { answers: ['Alpha'] } }
+      if (decision === 'allow') {
+        for (const invalid of [{}, { answers: { ...answers, 'Branch?': { answers: ['Alpha', 'Beta'] } } }, { answers, scope: 'session' }]) {
+          await assert.rejects(client.request('perm.resolve', { id: card.id, decision, ...invalid }), e => e.code === 'invalid_params')
+          assert.equal((await client.request('perm.list', { name: 'question-test' })).pending.length, 1)
+        }
+      }
+      const resolved = await client.request('perm.resolve', { id: card.id, decision, ...(decision === 'allow' ? { answers } : {}) })
+      assert.equal(resolved.resolved, true)
+      await done('question-test')
+      const events = journal().filter(event => event.sessionId === 'question-test')
+      const resolution = events.find(event => event.kind === 'permission.resolved' && event.data.id === card.id)
+      assert.equal(resolution.data.decision, decision)
+      assert.ok(!JSON.stringify(events).includes('unexpected teal'), 'human answers went to the public journal')
+      assert.ok(!JSON.stringify(events).includes('sk-ant-not_a_live_token'), 'unredacted question went to the public journal')
+      assert.equal(rows('decisions.jsonl').filter(row => row.name === 'question-test').at(-1).behavior, decision)
+      previous = { id: card.id, turnId: current.turnId }
+    }
+  })
   await check('Claude tracks child output and defers FIFO until background work closes', async () => {
     await client.request('agent.start', { kind: 'claude', name: 'child-test', cwd: project, approval: 'ask' })
     await client.request('agent.prompt', { name: 'child-test', text: 'background-provider' })

@@ -747,6 +747,104 @@ async fn claude_answers_are_trimmed_joined_and_merged_with_original_input() {
     deny_and_drain(&mut rig, handle).await;
 }
 #[tokio::test]
+async fn claude_form_requires_answers_and_uses_visible_question_keys() {
+    let mut rig = rig(Options::default());
+    let original = json!({
+        "questions":[{"question":"For PRIVATE?","multiSelect":true}],
+        "fixture":"untouched"
+    });
+    let mut handle = publish(&mut rig, request("AskUserQuestion", original.clone())).await;
+    assert_eq!(
+        rig.broker.list(None)[0]["input"]["questions"][0]["question"],
+        "For [redacted]?"
+    );
+    for (scope, selection, expected) in [
+        (Scope::Once, None, BrokerError::InvalidAnswers),
+        (
+            Scope::Once,
+            Some(json!({"For PRIVATE?":{"answers":["A"]}})),
+            BrokerError::InvalidAnswers,
+        ),
+        (
+            Scope::Session,
+            Some(json!({"For [redacted]?":{"answers":["A"]}})),
+            BrokerError::InvalidScope,
+        ),
+    ] {
+        let response = rig
+            .broker
+            .resolve(
+                handle.id(),
+                Decision::Allow {
+                    scope,
+                    updated_input: None,
+                    answers: selection,
+                },
+                "human",
+            )
+            .unwrap();
+        assert_eq!(bounded(response.wait()).await, Err(expected));
+        assert_eq!(rig.broker.pending_count(), 1);
+    }
+    let response = rig
+        .broker
+        .resolve(
+            handle.id(),
+            Decision::Allow {
+                scope: Scope::Once,
+                updated_input: None,
+                answers: Some(json!({"For [redacted]?":{"answers":["one", "test answer"]}})),
+            },
+            "human",
+        )
+        .unwrap();
+    let commit = next(&mut rig).await;
+    assert_eq!(commit.draft["kind"], "permission.resolved");
+    assert!(!commit.draft.to_string().contains("test answer"));
+    assert!(!commit.draft.to_string().contains("PRIVATE"));
+    commit.commit();
+    assert!(bounded(response.wait()).await.unwrap());
+    let Decision::Allow {
+        updated_input: Some(native),
+        ..
+    } = bounded(handle.decision()).await
+    else {
+        panic!("Claude should receive its immutable input plus the validated answers");
+    };
+    assert_eq!(native["questions"], original["questions"]);
+    assert_eq!(native["fixture"], original["fixture"]);
+    assert_eq!(
+        native["answers"],
+        json!({"For PRIVATE?":"one, test answer"})
+    );
+}
+#[tokio::test]
+async fn ambiguous_or_empty_claude_forms_never_publish_an_unanswerable_card() {
+    let mut rig = rig(Options::default());
+    for invalid in [
+        json!({"questions":[]}),
+        json!({"questions":[{"question":" " }]}),
+        json!({"questions":[{"question":"same"},{"question":"same"}]}),
+        json!({"questions":[{"question":"PRIVATE"},{"question":"[redacted]"}]}),
+    ] {
+        assert!(matches!(
+            rig.broker.request(request("AskUserQuestion", invalid)),
+            Err(BrokerError::InvalidAnswers)
+        ));
+    }
+    assert!(rig.calls.try_recv().is_err());
+    assert_eq!(rig.broker.pending_count(), 0);
+    let valid = publish(
+        &mut rig,
+        request(
+            "AskUserQuestion",
+            json!({"questions":[{"question":"valid?"}]}),
+        ),
+    )
+    .await;
+    deny_and_drain(&mut rig, valid).await;
+}
+#[tokio::test]
 async fn generations_capacity_input_bounds_and_concealed_are_explicit() {
     let mut first = rig(Options {
         pending: 1,

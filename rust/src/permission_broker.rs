@@ -430,6 +430,9 @@ impl Broker {
         if !input.is_object() {
             return Err(BrokerError::Invalid);
         }
+        if request.tool_name == "AskUserQuestion" {
+            claude_questions(&request.input, &input)?;
+        }
         let mut offers = json!({});
         if request.offers.session {
             offers["session"] = json!(true);
@@ -770,6 +773,42 @@ fn answers<'a>(raw: &'a Value, key: &str) -> Result<&'a Vec<Value>, BrokerError>
         })
         .ok_or(BrokerError::InvalidAnswers)
 }
+fn claude_questions<'a>(
+    original: &'a Value,
+    shown: &'a Value,
+) -> Result<Vec<(&'a str, &'a str, bool)>, BrokerError> {
+    let source = original["questions"]
+        .as_array()
+        .filter(|v| !v.is_empty())
+        .ok_or(BrokerError::InvalidAnswers)?;
+    let display = shown["questions"]
+        .as_array()
+        .filter(|v| v.len() == source.len())
+        .ok_or(BrokerError::InvalidAnswers)?;
+    let mut source_keys = HashSet::new();
+    let mut display_keys = HashSet::new();
+    source
+        .iter()
+        .zip(display)
+        .map(|(original, rendered)| {
+            let question = |item: &'a Value| {
+                item["question"]
+                    .as_str()
+                    .filter(|s| !s.trim_matches(js_space).is_empty())
+                    .ok_or(BrokerError::InvalidAnswers)
+            };
+            let source_key = question(original)?;
+            let visible_key = question(rendered)?;
+            if !source_keys.insert(source_key)
+                || !display_keys.insert(visible_key)
+                || original.get("multiSelect") != rendered.get("multiSelect")
+            {
+                return Err(BrokerError::InvalidAnswers);
+            }
+            Ok((source_key, visible_key, original["multiSelect"] == true))
+        })
+        .collect()
+}
 fn validate(entry: &Entry, decision: Decision, shared: &Shared) -> Result<Decision, BrokerError> {
     let Decision::Allow {
         scope,
@@ -830,28 +869,29 @@ fn validate(entry: &Entry, decision: Decision, shared: &Shared) -> Result<Decisi
             answers: Some(given),
         });
     }
-    if entry.request.tool_name == "AskUserQuestion" && given.is_some() {
-        let questions = entry
-            .request
-            .input
-            .get("questions")
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice);
+    if entry.request.tool_name == "AskUserQuestion" {
+        if scope != Scope::Once {
+            return Err(BrokerError::InvalidScope);
+        }
+        if updated_input.is_some() {
+            return Err(BrokerError::InvalidAnswers);
+        }
+        let questions = claude_questions(&entry.request.input, &entry.card["input"])?;
         let given = given
-            .filter(Value::is_object)
+            .filter(|value| {
+                value
+                    .as_object()
+                    .is_some_and(|answers| answers.len() == questions.len())
+            })
             .ok_or(BrokerError::InvalidAnswers)?;
         let mut out = serde_json::Map::new();
-        for q in questions {
-            let question = q
-                .get("question")
-                .and_then(Value::as_str)
-                .ok_or(BrokerError::InvalidAnswers)?;
-            let selected = answers(&given, question)?;
-            if q.get("multiSelect") != Some(&Value::Bool(true)) && selected.len() > 1 {
+        for (original, shown, multiple) in questions {
+            let selected = answers(&given, shown)?;
+            if !multiple && selected.len() > 1 {
                 return Err(BrokerError::InvalidAnswers);
             }
             out.insert(
-                question.into(),
+                original.into(),
                 Value::String(
                     selected
                         .iter()
@@ -860,14 +900,6 @@ fn validate(entry: &Entry, decision: Decision, shared: &Shared) -> Result<Decisi
                         .join(", "),
                 ),
             );
-        }
-        if given
-            .as_object()
-            .unwrap()
-            .keys()
-            .any(|k| !out.contains_key(k))
-        {
-            return Err(BrokerError::InvalidAnswers);
         }
         let mut updated = entry.request.input.clone();
         updated["answers"] = Value::Object(out);
