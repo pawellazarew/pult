@@ -1239,7 +1239,7 @@
       "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Partial Rust metadata creation or first prompt with a request receipt, optional draft claim and folder identity. Reserve a session name before importing first-prompt attachments. Claude project chats can inherit access after the same effective-mode and consent checks. Explicit approval selection is required for inherited access from links. Worktree setup and active browser execution remain unsupported.",
+      "description": "Partial Rust metadata creation or first prompt with a request receipt, optional draft claim and folder identity. Reserve a session name before importing first-prompt attachments. Claude project chats can inherit access after the same effective-mode and consent checks. Explicit approval selection is required for inherited access from links. A shell start can remember its explicit folder access after the first prompt is accepted. Worktree setup and active browser execution remain unsupported.",
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -1262,6 +1262,7 @@
           },
           "prompt": { "type": "string" },
           "reserveOnly": { "type": "boolean" },
+          "rememberAccess": { "type": "boolean" },
           "attachments": {
             "type": "array",
             "items": {

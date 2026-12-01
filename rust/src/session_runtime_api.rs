@@ -37,6 +37,7 @@ pub(crate) struct Gate {
     slots: Arc<Semaphore>,
     pub(crate) queue: Arc<crate::session_queue::Queue>,
     pub(crate) drafts: Arc<crate::drafts::Gate>,
+    pub(crate) folder_access: Mutex<()>,
     advanced: Mutex<Vec<(String, Weak<tokio::sync::watch::Sender<bool>>)>>,
 }
 const MAX_COMMANDS: usize = 128;
@@ -47,6 +48,7 @@ impl Default for Gate {
             slots: Arc::new(Semaphore::new(MAX_COMMANDS)),
             queue: Arc::default(),
             drafts: Arc::default(),
+            folder_access: Mutex::new(()),
             advanced: Mutex::new(Vec::new()),
         }
     }
@@ -746,9 +748,15 @@ async fn execute_owned(
     match method {
         "agent.preflight" => crate::session_folder::execute(state, params).await,
         "agent.start"
-            if ["prompt", "draft", "reserveOnly", "attachments"]
-                .iter()
-                .any(|key| params.get(*key).is_some()) =>
+            if [
+                "prompt",
+                "draft",
+                "reserveOnly",
+                "attachments",
+                "rememberAccess",
+            ]
+            .iter()
+            .any(|key| params.get(*key).is_some()) =>
         {
             crate::session_compose::start(state, params, client, revoked).await
         }
