@@ -1421,11 +1421,18 @@ case!(
         let w = worker(&host, home.path(), &s, None, true);
         let key = ticket(&s);
         let started = w.start(key.clone(), s, "background".into()).await.unwrap();
-        assert!(
-            matches!(started.done.await.outcome(),Outcome::Failure{code,..} if code=="unsupported_background")
-        );
+        assert_eq!(started.done.await.outcome(), &Outcome::Success);
         w.close(key).await.unwrap();
         until(|| host.status() == HostStatus::Stopped).await;
+        assert!(host.unsupported_background());
+        until(|| {
+            sink.events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "background.changed" && e["data"]["count"] == 0)
+        })
+        .await;
         assert_gone(home.path());
         let background: Vec<_> = sink
             .events
@@ -1439,7 +1446,7 @@ case!(
     }
 );
 case!(
-    confirmed_background_drains_before_parent_result_and_keeps_shared_host,
+    confirmed_parent_result_releases_the_foreground_and_keeps_owned_background,
     {
         let home = tempfile::tempdir().unwrap();
         let sink = Arc::new(MemorySink::default());
@@ -1448,10 +1455,10 @@ case!(
         let worker = worker(&host, home.path(), &parent, None, true);
         let key = ticket(&parent);
         let started = worker
-            .start(key.clone(), parent, "background-drain".into())
+            .start(key.clone(), parent, "background-before-ack".into())
             .await
             .unwrap();
-        let mut done = tokio::spawn(started.done);
+        let done = tokio::spawn(started.done);
         until(|| {
             sink.events
                 .lock()
@@ -1460,14 +1467,17 @@ case!(
                 .any(|e| e["kind"] == "background.changed" && e["data"]["count"] == 2)
         })
         .await;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(40), &mut done)
-                .await
-                .is_err()
-        );
-        std::fs::write(home.path().join("finish-background"), "").unwrap();
         assert_eq!(done.await.unwrap().outcome(), &Outcome::Success);
         worker.close(key).await.unwrap();
+        std::fs::write(home.path().join("finish-background"), "").unwrap();
+        until(|| {
+            sink.events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "background.changed" && e["data"]["count"] == 0)
+        })
+        .await;
         {
             let events = sink.events.lock().unwrap();
             let child = events
