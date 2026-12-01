@@ -41,6 +41,10 @@ import { Dialog } from './Panels.js'
 
 const PROVIDERS: readonly Provider[] = ['claude', 'codex', 'zcode']
 
+function hasCountryQuery(target: EventTarget | null): boolean {
+  return target instanceof HTMLInputElement && target.hasAttribute('data-guard-country-search') && !!target.value
+}
+
 function ProviderDefaultsBox({ provider, draft, catalog, onChange }: {
   provider: Provider; draft: NewSessionSettings; catalog: ProviderCatalog | null; onChange(d: NewSessionSettings): void
 }): ReactElement {
@@ -467,7 +471,7 @@ export function SettingsDialog({ settings, catalog, updates, autoCheck = null, n
   useLayoutEffect(() => {
     if (!active) return
     const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && e.target instanceof HTMLInputElement && e.target.hasAttribute('data-guard-country-search') && e.target.value) return
+      if (e.key === 'Escape' && hasCountryQuery(e.target)) return
       if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.code === 'Comma')) { e.preventDefault(); e.stopImmediatePropagation(); actions.current.close() }
       else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopImmediatePropagation(); void actions.current.save() }
     }
@@ -491,6 +495,7 @@ export function SettingsDialog({ settings, catalog, updates, autoCheck = null, n
   ]
   return (
     <div className="settings-screen" onKeyDownCapture={(e) => {
+      if (e.key === 'Escape' && hasCountryQuery(e.target)) return
       if (e.key === 'Tab') {
         const targets = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')).filter((el) => el.getClientRects().length > 0)
         const first = targets[0], last = targets.at(-1)
