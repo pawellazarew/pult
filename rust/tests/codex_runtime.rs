@@ -303,6 +303,163 @@ fn input(text: &str) -> Input {
         metadata: InputMetadata::default(),
     }
 }
+case!(
+    active_writer_forks_once_and_persists_the_copy_before_native_input,
+    {
+        let f = Fixture::new();
+        f.registry
+            .lock()
+            .unwrap()
+            .update_checked(&key("one"), |row| {
+                row.set_string("providerSessionId", "busy-writer");
+                Ok(())
+            })
+            .unwrap();
+        let (rt, _) = f.runtime(probe("US"), RuntimeConfig::default());
+        let mut first = rt.execute(key("one"), input("one input")).await.unwrap();
+        assert_eq!(first.wait().await.unwrap().turn.outcome, Outcome::Success);
+        let copied = f
+            .registry
+            .lock()
+            .unwrap()
+            .find("one")
+            .unwrap()
+            .scalar("providerSessionId")
+            .unwrap();
+        assert!(copied.starts_with("native-fork-"));
+        let log = f.logs();
+        let methods: Vec<_> = log
+            .iter()
+            .filter_map(|row| row["method"].as_str())
+            .filter(|method| {
+                matches!(
+                    *method,
+                    "thread/resume" | "thread/fork" | "thread/start" | "turn/start"
+                )
+            })
+            .collect();
+        assert_eq!(methods, ["thread/resume", "thread/fork", "turn/start"]);
+        assert_eq!(
+            log.iter()
+                .find(|row| row["method"] == "turn/start")
+                .unwrap()["params"]["threadId"],
+            copied
+        );
+        let notices = f.journal();
+        let copy_notice = notices
+            .iter()
+            .find(|event| {
+                event["kind"] == "session.started"
+                    && event["data"]["reason"] == "active_writer_fork"
+            })
+            .unwrap();
+        assert_eq!(copy_notice["data"]["providerSessionId"], copied);
+        let mut second = rt.execute(key("one"), input("follow up")).await.unwrap();
+        assert_eq!(second.wait().await.unwrap().turn.outcome, Outcome::Success);
+        assert_eq!(
+            f.logs()
+                .iter()
+                .filter(|row| row["method"] == "thread/fork")
+                .count(),
+            1
+        );
+        rt.shutdown().await.unwrap();
+    }
+);
+
+case!(
+    unsafe_or_rejected_fork_keeps_original_binding_and_sends_no_input,
+    {
+        for source in ["busy-writer-reject", "busy-writer-same"] {
+            let f = Fixture::new();
+            f.registry
+                .lock()
+                .unwrap()
+                .update_checked(&key("one"), |row| {
+                    row.set_string("providerSessionId", source);
+                    Ok(())
+                })
+                .unwrap();
+            let (rt, _) = f.runtime(probe("US"), RuntimeConfig::default());
+            let mut handle = rt
+                .execute(key("one"), input("with conflict"))
+                .await
+                .unwrap();
+            assert!(handle.accepted().await.is_err());
+            assert_eq!(
+                f.registry
+                    .lock()
+                    .unwrap()
+                    .find("one")
+                    .unwrap()
+                    .scalar("providerSessionId")
+                    .as_deref(),
+                Some(source)
+            );
+            let log = f.logs();
+            assert_eq!(
+                log.iter()
+                    .filter(|row| row["method"] == "thread/fork")
+                    .count(),
+                1
+            );
+            assert!(
+                !log.iter()
+                    .any(|row| row["method"] == "turn/start" || row["method"] == "thread/start")
+            );
+            rt.shutdown().await.unwrap();
+        }
+    }
+);
+
+case!(
+    fork_cannot_overwrite_a_binding_changed_during_the_native_request,
+    {
+        let f = Fixture::new();
+        f.registry
+            .lock()
+            .unwrap()
+            .update_checked(&key("one"), |row| {
+                row.set_string("providerSessionId", "busy-writer-hold");
+                Ok(())
+            })
+            .unwrap();
+        let (rt, _) = f.runtime(probe("US"), RuntimeConfig::default());
+        let mut handle = rt
+            .execute(key("one"), input("with conflict"))
+            .await
+            .unwrap();
+        until(|| f.home.join("fork-pending").exists()).await;
+        f.registry
+            .lock()
+            .unwrap()
+            .update_checked(&key("one"), |row| {
+                row.set_string("providerSessionId", "rebound-thread");
+                Ok(())
+            })
+            .unwrap();
+        std::fs::write(f.home.join("fork-continue"), "continue").unwrap();
+        assert!(handle.accepted().await.is_err());
+        assert_eq!(
+            f.registry
+                .lock()
+                .unwrap()
+                .find("one")
+                .unwrap()
+                .scalar("providerSessionId")
+                .as_deref(),
+            Some("rebound-thread")
+        );
+        assert!(!f.logs().iter().any(|row| row["method"] == "turn/start"));
+        assert!(
+            !f.journal()
+                .iter()
+                .any(|event| event["data"]["reason"] == "active_writer_fork")
+        );
+        rt.shutdown().await.unwrap();
+    }
+);
+
 fn probe(loc: &'static str) -> Arc<ScriptProbe> {
     Arc::new(ScriptProbe {
         loc,
