@@ -150,6 +150,43 @@ try {
   await until(async () => (await client.request('daemon.status')).nativeRuntime.activeTurns === 0, 'previous stop cleanup')
   const row = async name => (await client.request('agent.list')).sessions.find(row => row.name === name)
   const done = name => until(async () => ['idle', 'done', 'failed', 'interrupted'].includes((await row(name)).status) && (await client.request('daemon.status')).nativeRuntime.activeTurns === 0, `${name}: terminal`)
+  await check('Codex terminal before the start reply keeps the accepted turn and completion', async () => {
+    const name = 'early-terminal'
+    await client.request('agent.start', { name, kind: 'codex', cwd: project, approval: 'ask' })
+    const accepted = await client.request('agent.prompt', { name, text: 'early' })
+    await done(name)
+    const terminal = journal().findLast(event => event.sessionId === name && event.kind === 'status.changed')
+    assert.equal(terminal.data.status, 'idle')
+    assert.equal(terminal.data.turnId, accepted.turnId)
+    assert.equal(terminal.data.completion.outcome.text, 'early text')
+  })
+  await check('retry sends the failed foreground input and marks only its failure seen', async () => {
+    const name = 'retry-fixture'
+    await client.request('agent.start', { name, kind: 'codex', cwd: project, approval: 'ask' })
+    await assert.rejects(client.request('agent.retry', { name }), e => e.code === 'invalid_params')
+    const input = { name, text: 'retry-failure original input' }
+    const failed = await client.request('agent.prompt', input)
+    writeFileSync(join(native, 'retry-terminal'), '')
+    await done(name)
+    const failure = (await row(name)).attention
+    assert.equal(failure.kind, 'failed')
+    assert.equal(failure.turnId, failed.turnId)
+    const retry = await client.request('agent.retry', { name })
+    assert.notEqual(retry.turnId, failed.turnId)
+    writeFileSync(join(native, 'retry-terminal'), '')
+    await done(name)
+    const after = await row(name)
+    assert.equal(after.lastSeenEventId, failure.id)
+    assert.equal(after.attention.turnId, retry.turnId)
+    assert.ok(after.attention.id > failure.id)
+    assert.deepEqual(journal().filter(e => e.sessionId === name && e.kind === 'message.user')
+      .map(e => e.data.text), [input.text, input.text])
+    await client.request('agent.prompt', { name, text: 'hold newer turn' })
+    await assert.rejects(client.request('agent.retry', { name }), e => e.code === 'invalid_params')
+    await client.request('agent.stop', { name })
+    await done(name)
+    await assert.rejects(client.request('agent.retry', { name }), e => e.code === 'invalid_params')
+  })
   const queue = async (text, name = 'one') => client.request('agent.prompt', { name, text, queue: true })
   await check('steering uses same public turn and rejection has no fake receipt', async () => {
     const active = await client.request('agent.prompt', { name: 'one', text: 'hold steering' })
@@ -187,7 +224,23 @@ try {
   await check('successful completion drains FIFO with durable per-item receipts', async () => {
     const second = await queue('fifo second')
     await client.request('agent.prompt', { name: 'one', text: 'complete-steer', steer: true })
-    await until(async () => !(await row('one')).queue?.length && (await row('one')).status === 'idle', 'FIFO did not drain')
+    try {
+      await until(async () => {
+        const current = await row('one')
+        return !current.queue?.length && current.status === 'idle'
+      }, 'FIFO did not drain')
+    } catch (error) {
+      const current = await row('one')
+      const record = JSON.parse(readFileSync(join(home, 'sessions.json'))).sessions.find(r => r.name === 'one')
+      const phases = journal().filter(e => e.sessionId === 'one' && e.kind === 'status.changed').slice(-5)
+        .map(e => ({ status: e.data.status, code: e.data.errorCode, hasTurn: !!e.data.turnId }))
+      const { nativeRuntime: { activeTurns } } = await client.request('daemon.status')
+      console.error('FIFO state', JSON.stringify({
+        status: current.status, items: current.queue?.length ?? 0, paused: current.queuePaused === true,
+        dispatchPending: !!record?.queueDispatch, activeTurns, phases,
+      }))
+      throw error
+    }
     const messages = journal().filter(e => e.sessionId === 'one' && e.kind === 'message.user')
     const first = messages.findIndex(e => e.data.text === 'edited first'), last = messages.findIndex(e => e.data.queueItemId === second.id)
     assert.ok(first >= 0 && last > first); assert.equal(messages.filter(e => e.data.queueItemId === second.id).length, 1)

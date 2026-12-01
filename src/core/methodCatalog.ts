@@ -1093,12 +1093,34 @@ export const RPC_CATALOG = {
     {
       "name": "agent.retry",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "partial",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.retry.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Owner-only explicit retry of the original journaled input for a matched foreground failure. Rust revalidates owned attachments, refuses unknown delivery and advances only the old failure's seen cursor after acceptance.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "turnId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "turnId"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.rm",
@@ -4812,7 +4834,7 @@ export interface RustFoundationResults {
   "usage.get": { "usage": Array<{ "session": string; "provider": string; "totalCostUsd": number | null; "inputTokens": number | null; "outputTokens": number | null; "cacheReadTokens": number | null; "turns": number; "rateLimit": { [key: string]: unknown } | null }> }
 }
 
-export type RustPartialMethod = "agent.list" | "agent.prompt" | "agent.queue.move" | "agent.queue.remove" | "agent.queue.resume" | "agent.queue.send" | "agent.start" | "agent.stop" | "agent.wait" | "perm.list" | "perm.request" | "perm.resolve"
+export type RustPartialMethod = "agent.list" | "agent.prompt" | "agent.queue.move" | "agent.queue.remove" | "agent.queue.resume" | "agent.queue.send" | "agent.retry" | "agent.start" | "agent.stop" | "agent.wait" | "perm.list" | "perm.request" | "perm.resolve"
 
 export interface RustPartialParams {
   "agent.list": Record<string, never>
@@ -4821,6 +4843,7 @@ export interface RustPartialParams {
   "agent.queue.remove": { "name": string; "id": string }
   "agent.queue.resume": { "name": string }
   "agent.queue.send": { "name": string; "id": string }
+  "agent.retry": { "name": string }
   "agent.start": { "requestId"?: string; "kind"?: "claude" | "codex" | "zcode"; "name"?: string; "cwd"?: string; "scope"?: "project" | "general"; "title"?: string; "model"?: string; "effort"?: string; "serviceTier"?: "default" | "fast"; "approval"?: "read-only" | "ask" | "workspace" | "full"; "confirm"?: boolean; "consentRev"?: number; "grant"?: "cli-once"; "mode"?: "turn" | "warm"; "browser"?: false | null; "memory"?: { "read"?: boolean; "write"?: "off" | "ask" } }
   "agent.stop": { "name": string; "turnId"?: string }
   "agent.wait": { "name": string; "until"?: Array<string>; "timeoutMs"?: number; [key: string]: unknown }
@@ -4836,6 +4859,7 @@ export interface RustPartialResults {
   "agent.queue.remove": { "name": string; "queue": Array<{ "id": string; "text": string; "at": string; "attachments"?: Array<{ "path": string; "name": string; "mime": string; "bytes": number; "kind": "file" | "directory" | "file-reference" }> }>; "queuePaused": boolean }
   "agent.queue.resume": { "name": string; "queue": Array<{ "id": string; "text": string; "at": string; "attachments"?: Array<{ "path": string; "name": string; "mime": string; "bytes": number; "kind": "file" | "directory" | "file-reference" }> }>; "queuePaused": boolean }
   "agent.queue.send": { "turnId": string }
+  "agent.retry": { "turnId": string }
   "agent.start": { "requestId"?: string; "phase"?: "registered" | "prompt-accepted" | "running"; "promptSent"?: boolean; "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; "memory"?: { "read": boolean; "write": "off" | "ask" }; [key: string]: unknown }
   "agent.stop": { "stopped": boolean }
   "agent.wait": { "name": string; "status": "cold" | "idle" | "working" | "blocked_permission" | "blocked_question" | "limited" | "interrupted" | "failed" | "done"; "reason": "matched" | "timeout"; "turnId"?: string; "ok"?: boolean; "errorCode"?: string; "message"?: string; "text"?: string }

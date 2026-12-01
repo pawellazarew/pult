@@ -1243,7 +1243,7 @@ async fn route(shared: Arc<Shared>, mut connection: Connection) {
                     }
                     job.approval_closed.send_replace(true);
                     if let Some(memory) = job.memory_turn.get() {
-                        memory.close();
+                        memory.finish_native(turn);
                     }
                     unsupported |= !job.info.lock().expect("Codex job").open_tools.is_empty();
                     terminal_turn = Some(turn.to_owned());

@@ -1372,6 +1372,29 @@ async fn persistent_bridge_requires_native_started_ack_and_ledger_then_consumes_
     f.close().await;
 }
 #[tokio::test]
+async fn persistent_bridge_acknowledges_completed_native_turn_without_reopening_memory() {
+    let mut f = Fixture::new().await;
+    let (registration, turn) = bridge_fixture(&f);
+    turn.native("native-A", false, true).unwrap();
+    turn.ledger(
+        "native-A",
+        &json!({"id":"call-A","server":"pult_memory","tool":"memory_list","arguments":{}}),
+    )
+    .unwrap();
+    turn.finish_native("native-A");
+    turn.native("native-A", true, false).unwrap();
+    assert!(turn.native("native-A", false, true).is_err());
+    assert_eq!(
+        bounded(registration.call(bridge_envelope("native-A", "call-A")))
+            .await
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    f.close().await;
+}
+
+#[tokio::test]
 async fn persistent_bridge_forged_metadata_without_ledger_and_dropped_waiter_do_no_io() {
     use std::{
         future::Future,

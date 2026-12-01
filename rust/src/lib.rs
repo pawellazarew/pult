@@ -70,6 +70,7 @@ mod session_model;
 mod session_queue;
 mod session_read;
 mod session_recovery_api;
+mod session_retry;
 mod session_runtime_api;
 mod session_tree;
 mod session_usage;
@@ -127,12 +128,13 @@ pub const PROTOCOL: u64 = 1;
 pub const MAX_LINE: usize = 1024 * 1024;
 // Catalog inventory spans roles. Owner transport rejects ask-only methods
 // before ordinary session dispatch; scoped hello advertises its own methods.
-pub const PARTIAL: [&str; 12] = [
+pub const PARTIAL: [&str; 13] = [
     "agent.start",
     "agent.list",
     "agent.prompt",
     "agent.stop",
     "agent.wait",
+    "agent.retry",
     "agent.queue.send",
     "agent.queue.resume",
     "agent.queue.remove",

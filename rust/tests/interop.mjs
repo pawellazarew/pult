@@ -21,7 +21,7 @@ const paths = layout(home)
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 let daemon
 let client
-const partialMethods = ['agent.list', 'agent.prompt', 'agent.queue.move', 'agent.queue.remove', 'agent.queue.resume', 'agent.queue.send', 'agent.start', 'agent.stop', 'agent.wait', 'perm.list', 'perm.request', 'perm.resolve']
+const partialMethods = ['agent.list', 'agent.prompt', 'agent.queue.move', 'agent.queue.remove', 'agent.queue.resume', 'agent.queue.send', 'agent.retry', 'agent.start', 'agent.stop', 'agent.wait', 'perm.list', 'perm.request', 'perm.resolve']
 let passed = 0
 async function check(name, run) { await run(); passed++; console.log(`pass ${name}`) }
 function launch(directory = home) {
@@ -105,8 +105,8 @@ try {
     const status = await client.request('daemon.status')
     assert.deepEqual(catalog.methods.filter((m) => m.rust === 'implemented').map((m) => m.name).sort(), [...status.capabilities.supportedMethods].sort())
     assert.deepEqual(catalog.methods.filter((m) => m.rust === 'partial').map((m) => m.name).sort(), partialMethods)
-    assert.ok(catalog.methods.some((m) => m.name === 'agent.retry' && m.rust === 'unported'))
-    await assert.rejects(client.request('agent.retry', { name: 'must-not-start' }), (e) => e.code === 'not_implemented')
+    assert.ok(catalog.methods.some((m) => m.name === 'agent.configure' && m.rust === 'unported'))
+    await assert.rejects(client.request('agent.configure', { name: 'must-not-start' }), (e) => e.code === 'not_implemented')
     // Malformed name fails before metadata creation, runtime initialization or provider IO.
     await assert.rejects(client.request('agent.start', { name: '../must-not-start' }), (e) => e.code === 'invalid_params')
     assert.equal((await client.request('daemon.status')).lastEventId, 0)

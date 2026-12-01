@@ -117,6 +117,7 @@ impl Handle {
 }
 struct TurnState {
     native: Option<String>,
+    terminal: Option<String>,
     ack: bool,
     started: bool,
     ledger: HashMap<String, Call>,
@@ -321,6 +322,7 @@ impl Registration {
             lease,
             state: Mutex::new(TurnState {
                 native: None,
+                terminal: None,
                 ack: false,
                 started: false,
                 ledger: HashMap::new(),
@@ -612,10 +614,16 @@ impl Turn {
             .ok_or_else(denied)?
             .claim_native(self, native)?;
         let mut state = self.state.lock().map_err(|_| denied())?;
-        if self.closed.load(Ordering::Acquire)
-            || !identity(native)
-            || state.native.as_deref().is_some_and(|v| v != native)
-        {
+        if self.closed.load(Ordering::Acquire) {
+            // A matching terminal frame can arrive before the start reply.
+            // Confirm the receipt without reopening access or setting ack.
+            return if ack && !started && state.terminal.as_deref() == Some(native) {
+                Ok(())
+            } else {
+                Err(denied())
+            };
+        }
+        if state.native.as_deref().is_some_and(|v| v != native) {
             return Err(denied());
         }
         state.native = Some(native.into());
@@ -675,6 +683,18 @@ impl Turn {
         }
         result
     }
+    pub(crate) fn finish_native(&self, native: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            if !self.closed.load(Ordering::Acquire)
+                && state.native.as_deref().is_none_or(|v| v == native)
+            {
+                state.terminal = Some(native.into());
+            }
+            self.closed.store(true, Ordering::Release);
+        }
+        self.close();
+    }
+
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);
         if let Some(backend) = self.backend.upgrade() {
