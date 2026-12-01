@@ -557,7 +557,7 @@ async fn native_request_reaches_actual_inbox_once_and_shared_helper_after_accept
     let mut h = bounded(f.runtime.execute(
         f.key.clone(),
         Input {
-            text: json!({"id":f.note["id"]}).to_string(),
+            text: json!({"id":f.note["id"], "case":"reannounced_permission"}).to_string(),
             metadata: Default::default(),
         },
     ))
@@ -607,6 +607,9 @@ async fn native_request_reaches_actual_inbox_once_and_shared_helper_after_accept
     let card = card.unwrap();
     stage.0.set(6);
     assert_eq!(card["toolName"], "ZCodePermission");
+    let cards = crate::permission_state::list(&f.state, Some(&f.key.name));
+    assert_eq!(cards.len(), 1);
+
     crate::permission_state::resolve(
         &f.state,
         card["id"].as_str().unwrap(),
@@ -1380,7 +1383,7 @@ async fn exact_actual_pending_rejects_wrong_ticket_generation_request_arc_and_ex
 async fn native_duplicate_ids_changed_same_rpc_and_local_ninth_call_fail_closed() {
     for (case, count, expected) in [
         ("duplicate_rpc", 1, "protocol_error"),
-        ("duplicate_request", 1, "protocol_error"),
+        ("changed_request", 1, "protocol_error"),
         ("changed_same_rpc", 1, "protocol_error"),
         ("normal", 9, "capacity"),
     ] {

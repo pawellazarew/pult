@@ -180,11 +180,13 @@ for line in sys.stdin:
             permission['requestId'] = 'native-permission-request'+suffix
             permission['toolCallId'] = 'native-memory-call'+suffix
             output(dict(id='native-permission-rpc'+suffix, method='interaction/requestPermission', params=permission))
-        if case in ('duplicate_rpc','duplicate_request','changed_same_rpc'):
+        if case in ('duplicate_rpc','changed_request','changed_same_rpc','reannounced_permission'):
             duplicate=dict(permission)
             rpc='native-permission-rpc'
-            if case=='duplicate_request':
+            if case in ('changed_request','reannounced_permission'):
                 rpc='second-native-rpc'
+                if case=='changed_request':
+                    duplicate['reason']='Changed after the first permission'
             elif case=='changed_same_rpc':
                 duplicate['input']=dict(id='changed-after-original')
             output(dict(id=rpc,method='interaction/requestPermission',params=duplicate))
