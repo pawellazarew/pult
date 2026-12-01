@@ -13,7 +13,7 @@ use crate::turn_driver::{
 use crate::turn_snapshot::{Provider, SessionKey, TurnSnapshot};
 use crate::worker_env::{self, Environment};
 use crate::worker_process::{Launch, SpawnDenied, SpawnGate, SpawnPermit};
-use crate::zcode_appserver_protocol::{SessionMode, Workspace};
+use crate::zcode_appserver_protocol::Workspace;
 use crate::zcode_appserver_worker::{self, ZcodeAppServerWorker};
 use crate::zcode_host_services::{
     AppServerAttempt, Attempt, Error as OwnerError, IdleRecoveryPermit, MissingAfterJoin,
@@ -1043,13 +1043,8 @@ async fn prepare(
             } else {
                 DispatchRoute::Ordinary
             };
-            let native_mode = match snapshot.settings.approval {
-                crate::turn_snapshot::Approval::ReadOnly => SessionMode::Plan,
-                crate::turn_snapshot::Approval::Ask => SessionMode::Guarded,
-                crate::turn_snapshot::Approval::Full => SessionMode::Yolo,
-                _ if selected == DispatchRoute::AppServer => return Err(RuntimeError::Unsupported),
-                _ => SessionMode::Edit, // Only the legacy Ordinary path uses Workspace.
-            };
+            let native_mode = zcode_appserver_worker::session_mode(snapshot.settings.approval)
+                .ok_or(RuntimeError::Unsupported)?;
             if selected == DispatchRoute::AppServer {
                 if reading.memory.is_none()
                     || snapshot.settings.model.is_some()

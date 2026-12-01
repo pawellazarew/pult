@@ -287,6 +287,16 @@ impl NativeInteractions for DenyInteractions {
     }
     fn revoke(&self, _: &Ticket, _: u64) {}
 }
+pub(crate) fn session_mode(approval: Approval) -> Option<SessionMode> {
+    match approval {
+        Approval::ReadOnly => Some(SessionMode::Plan),
+        Approval::Ask => Some(SessionMode::Guarded),
+        Approval::Workspace => Some(SessionMode::Edit),
+        Approval::Full => Some(SessionMode::Yolo),
+        Approval::Inherit => None,
+    }
+}
+
 pub struct Config {
     pub session: SessionKey,
     pub home: PathBuf,
@@ -1590,14 +1600,7 @@ async fn turn(
         || snapshot.settings.effort.is_some()
         || snapshot.settings.service_tier.is_some()
         || snapshot.settings.browser.is_some()
-        || !matches!(
-            inner.config.native_mode,
-            SessionMode::Plan | SessionMode::Guarded | SessionMode::Yolo
-        )
-        || (inner.config.native_mode == SessionMode::Yolo
-            && snapshot.settings.approval != Approval::Full)
-        || (snapshot.settings.approval == Approval::ReadOnly
-            && inner.config.native_mode != SessionMode::Plan)
+        || session_mode(snapshot.settings.approval) != Some(inner.config.native_mode)
     {
         return Err(unavailable());
     }

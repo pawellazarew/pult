@@ -126,7 +126,9 @@ for line in sys.stdin:
         record('bootstrap', method=method, mode=mode, workspace=workspace)
         snapshot(request)
     elif method == 'session/setMode':
+        assert params['sessionId'] == session and params['expectedRevision'] == 7
         mode = params['mode']
+        record('set-mode', mode=mode, expectedRevision=params['expectedRevision'])
         snapshot(request)
     elif method == 'session/subscribe':
         output(dict(id=request['id'], result=dict(sessionId=session, eventSeq=sequence, events=[])))
