@@ -98,6 +98,8 @@ pub struct Draft {
     pub session_id: String,
     pub provider: &'static str,
     pub kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
     pub data: Value,
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -160,6 +162,7 @@ pub struct Normalizer {
     redactor: Box<dyn Redactor>,
     settled: bool,
     completed: HashSet<String>,
+    child_messages: HashSet<(String, String)>,
     tools: HashSet<String>,
     subagents: Subagents,
     text: String,
@@ -342,6 +345,7 @@ impl Normalizer {
             redactor,
             settled: false,
             completed: HashSet::new(),
+            child_messages: HashSet::new(),
             tools: HashSet::new(),
             subagents: Subagents::default(),
             text: String::new(),
@@ -420,6 +424,73 @@ impl Normalizer {
             Err(error) => self.fault(error),
         }
     }
+    pub(crate) fn child_message(
+        &mut self,
+        callback: &TrustedCallback,
+        node: &str,
+        method: &str,
+        params: &Value,
+    ) -> Batch {
+        let ignored = || Batch {
+            ignored: true,
+            ..Batch::default()
+        };
+        if self.settled
+            || callback.generation != self.binding.generation
+            || callback.ticket != self.binding.ticket
+            || !params["threadId"]
+                .as_str()
+                .and_then(|thread| self.subagents.0.get(thread))
+                .is_some_and(|child| child.node == node && child.terminal.is_none())
+        {
+            return ignored();
+        }
+        let item = &params["item"];
+        let (kind, item_id, text) = match method {
+            "item/agentMessage/delta" => (Kind::MessageDelta, &params["itemId"], &params["delta"]),
+            "item/completed" if item["type"] == "agentMessage" => {
+                (Kind::MessageDone, &item["id"], &item["text"])
+            }
+            _ => return ignored(),
+        };
+        let Some(item_id) = item_id.as_str().filter(|v| short_id(v)) else {
+            return ignored();
+        };
+        if kind == Kind::MessageDelta && !text.is_string() {
+            return ignored();
+        }
+        let key = (node.to_owned(), item_id.to_owned());
+        if self.child_messages.contains(&key) {
+            return ignored();
+        }
+        if !fits(params, self.limits.input_bytes) {
+            return self.fault(Error::Capacity);
+        }
+        if kind == Kind::MessageDone {
+            if self.child_messages.len() >= self.limits.completed {
+                return self.fault(Error::Capacity);
+            }
+            self.child_messages.insert(key);
+        }
+        let mut batch = Batch::default();
+        let result = (|| {
+            let text = self.safe_text(text.as_str().unwrap_or(""))?;
+            let mut data = json!({"text": text, "itemId": item_id});
+            if kind == Kind::MessageDone
+                && let Some(phase) = item["phase"].as_str().filter(|v| !v.is_empty())
+            {
+                data["phase"] = json!(phase);
+            }
+            self.draft(&mut batch, kind, data)?;
+            batch.drafts[0].parent_id = Some(node.to_owned());
+            Ok(())
+        })();
+        match result {
+            Ok(()) => batch,
+            Err(error) => self.fault(error),
+        }
+    }
+
     fn safe(&mut self, value: &Value) -> Result<Value, Error> {
         let safe =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.redactor.redact(value)))
@@ -448,6 +519,7 @@ impl Normalizer {
             session_id: self.binding.session.name.clone(),
             provider: "codex",
             kind,
+            parent_id: None,
             data: data.clone(),
         });
         Ok(data)
@@ -472,6 +544,7 @@ impl Normalizer {
     fn fault(&mut self, error: Error) -> Batch {
         self.settled = true;
         self.completed.clear();
+        self.child_messages.clear();
         self.tools.clear();
         self.text.clear();
         self.capacity_error = None;
@@ -522,6 +595,7 @@ impl Normalizer {
         self.settled = true;
         self.tools.clear();
         self.completed.clear();
+        self.child_messages.clear();
         self.text.clear();
         self.capacity_error = None;
         Ok(())

@@ -163,9 +163,16 @@ try {
     assert.equal(child.id, opened[0].data.toolUseId)
     assert.equal(child.status, 'done')
     assert.equal(child.subagentType, '/root/checker')
-    const final = events.filter(row => row.kind === 'message.done').at(-1)
+    const childMessages = events.filter(row => row.parentId === opened[0].data.toolUseId)
+    assert.deepEqual(childMessages.map(row => [row.kind, row.data.text]), [
+      ['message.delta', 'child-only '],
+      ['message.done', 'child-only text'],
+    ])
+    assert.ok(childMessages.every(row => !Object.hasOwn(row.data, 'questions')))
+    assert.ok(childMessages[1].id < closed[0].id)
+    assert.ok(!events.some(row => ['wrong native turn', 'text after child terminal'].includes(row.data?.text)))
+    const final = events.filter(row => row.kind === 'message.done' && !row.parentId).at(-1)
     assert.equal(final.data.text, 'parent final')
-    assert.ok(!events.some(row => row.data?.text === 'child-only text'))
     assert.equal((await client.request('daemon.status')).nativeRuntime.hosts, 1)
   })
   await check('permission resolution is durable and rejects input rewriting', async () => {
