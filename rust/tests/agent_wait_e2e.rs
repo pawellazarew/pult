@@ -66,10 +66,10 @@ fn zombie_members(bytes: &[u8], leader: i32) -> Result<std::collections::BTreeSe
 }
 
 #[cfg(target_os = "macos")]
-async fn process_snapshot(deadline: tokio::time::Instant) -> Result<Vec<u8>> {
+async fn process_snapshot(leader: i32, deadline: tokio::time::Instant) -> Result<Vec<u8>> {
     const MAX_SNAPSHOT: u64 = 2 * 1024 * 1024;
     let mut child = Command::new("/bin/ps")
-        .args(["-axo", "pid=,pgid=,stat="])
+        .args(["-xg", &leader.to_string(), "-o", "pid=,pgid=,stat="])
         .env_clear()
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
@@ -117,8 +117,8 @@ async fn confirm_zombie_group(leader: i32) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
     // Retain the unreaped leader through two bounded enumerations. Any live,
     // missing, ambiguous or changing membership stays cleanup-unconfirmed.
-    let first = zombie_members(&process_snapshot(deadline).await?, leader)?;
-    let second = zombie_members(&process_snapshot(deadline).await?, leader)?;
+    let first = zombie_members(&process_snapshot(leader, deadline).await?, leader)?;
+    let second = zombie_members(&process_snapshot(leader, deadline).await?, leader)?;
     ensure!(
         first == second,
         "process group membership changed during proof"
