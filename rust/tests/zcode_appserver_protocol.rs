@@ -261,6 +261,47 @@ fn turn_started_unknown_and_malformed_fields_fail_closed() {
     assert!(decode_frame(&wire(s)).is_err());
 }
 #[test]
+fn startup_notifications_are_advisory_only() {
+    let storage = json!({"method":"startup/storageState","params":{
+        "schemaVersion":1,"attemptId":"boot","sequence":1,"databaseId":"sessions",
+        "databaseKind":"session","phase":"ready","elapsedMs":1.5
+    }});
+    let lifecycle = json!({"method":"session/lifecycle/changed","params":{
+        "sessionId":"s1","state":"ready","generation":1,"revision":2,"lastError":null
+    }});
+    for frame in [storage.clone(), lifecycle.clone()] {
+        assert!(matches!(decode_frame(&wire(frame)), Ok(Incoming::Advisory)));
+    }
+    let mut invalid_lifecycle = lifecycle;
+    invalid_lifecycle["params"]["readyForInput"] = json!(true);
+    assert!(decode_frame(&wire(invalid_lifecycle)).is_err());
+    let mut invalid_storage = storage;
+    invalid_storage["params"]["sequence"] = json!(0);
+    assert!(decode_frame(&wire(invalid_storage)).is_err());
+}
+
+#[test]
+fn only_pristine_create_may_have_a_pending_projection() {
+    let mut pending = snapshot();
+    pending["projection"]["sessionId"] = json!("unknown");
+    let ack = |value, method| {
+        response(json!({"id":"rpc-1","result":value})).snapshot_ack(&id(), "s1", method)
+    };
+    assert!(
+        !ack(pending.clone(), SnapshotMethod::Create)
+            .unwrap()
+            .projection_ready
+    );
+    assert!(ack(pending.clone(), SnapshotMethod::Resume).is_err());
+    assert!(ack(pending.clone(), SnapshotMethod::SetMode).is_err());
+    let mut wrong = pending.clone();
+    wrong["projection"]["sessionId"] = json!("foreign");
+    assert!(ack(wrong, SnapshotMethod::Create).is_err());
+    pending["runtime"]["activeTurnId"] = json!("untrusted-current");
+    assert!(ack(pending, SnapshotMethod::Create).is_err());
+}
+
+#[test]
 fn runtime_preferences_reverse_defaults_disable_host_capabilities() {
     let request = json!({"id":17,"method":"session/requestRuntimePreferences","params":{"sessionId":"s1","scope":"runtime-materialization","workspace":{"workspacePath":"/project","workspaceKey":"workspace-1"}}});
     match decode_frame(&wire(request)).unwrap() {
@@ -273,6 +314,35 @@ fn runtime_preferences_reverse_defaults_disable_host_capabilities() {
         _ => panic!("expected reverse"),
     }
 }
+#[test]
+fn official_mcp_auth_reverse_never_replies_with_headers() {
+    let request = json!({"id":18,"method":"interaction/requestOfficialMcpAuthHeaders","params":{
+        "requestId":"official-mcp-auth:1","workspace":{"workspacePath":"/project","workspaceKey":"workspace-1"},
+        "pluginId":"private-plugin","mcpKey":"private-server","targetOrigin":"https://example.invalid"
+    }});
+    let mut command = request.clone();
+    command["params"].as_object_mut().unwrap().remove("mcpKey");
+    command["params"]["consumer"] = json!("plugin-command");
+    for frame in [request.clone(), command] {
+        let Incoming::Reverse(reply) = decode_frame(&wire(frame)).unwrap() else {
+            panic!("expected reverse request");
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply.default_deny().unwrap()).unwrap(),
+            json!({"id":18,"result":{"ok":false,"reason":"official_auth_unavailable"}})
+        );
+    }
+    let mut invalid = request;
+    invalid["params"]["consumer"] = json!("plugin-command");
+    assert!(decode_frame(&wire(invalid.clone())).is_err());
+    invalid["params"].as_object_mut().unwrap().remove("mcpKey");
+    invalid["params"]["consumer"] = json!("unknown");
+    assert!(decode_frame(&wire(invalid.clone())).is_err());
+    invalid["params"]["consumer"] = json!("plugin-command");
+    invalid["params"]["headers"] = json!({"authorization":"untrusted"});
+    assert!(decode_frame(&wire(invalid)).is_err());
+}
+
 #[test]
 fn permission_reverse_never_uses_offered_allow_or_persistent_rules() {
     match decode_frame(&wire(permission())).unwrap() {

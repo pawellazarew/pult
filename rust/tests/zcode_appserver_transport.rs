@@ -224,6 +224,7 @@ async fn actual_holder_bootstrap_accepts_both_native_ack_started_orders_and_keep
                     order.push("started");
                 }
                 Incoming::Reverse(_) => panic!("unexpected reverse after bootstrap"),
+                Incoming::Advisory => panic!("unexpected startup advisory after bootstrap"),
             }
         }
         assert_eq!(notifications, 1);

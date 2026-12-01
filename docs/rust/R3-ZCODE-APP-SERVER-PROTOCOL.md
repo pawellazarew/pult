@@ -56,6 +56,22 @@ The profile validates exact bounded params for `session/requestRuntimePreference
 - Permissions: `{decision:"deny",reason:"Host approval is unavailable"}`; never echoes proposed persistent rules or modified input.
 - Questions: `{action:"cancel",reason:"Host input is unavailable"}`.
 
+- Official MCP auth headers: an exact owned workspace may receive
+  `{ok:false,reason:"official_auth_unavailable"}`. The app-server worker replies
+  directly and does not consult the user's account or header providers.
+
+Installed ZCode 0.18.3 emits `startup/storageState` and
+`session/lifecycle/changed` during bootstrap. The codec validates these bounded
+notifications and discards their payloads. They grant no dispatch or cleanup
+authority. Its create header can identify the requested session while the
+projection reports the pristine placeholder `unknown`. The worker confirms the
+same workspace, session and nondecreasing revision through `session/setMode`
+before storing the native identity or sending model input. When repeating the
+initial mode would leave the projection empty, it first requests a narrower
+mode and then re-confirms the selected one. Read-only never requests a wider
+mode. A foreign projection or a placeholder on resume or mode confirmation
+fails closed.
+
 A future transport handles unsupported/malformed reverse requests with its own static protocol-error policy. A JSON request's session/origin/model/permission fields never authorize host operations.
 
 ## Required future integration work

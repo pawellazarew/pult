@@ -360,6 +360,7 @@ pub enum Incoming {
     TurnStarted(TurnStartedCandidate),
     Reverse(ReverseRequest),
     Notification(BoundedNotification),
+    Advisory,
 }
 /// Recognized, bounded observability only. It must never mint Driver or owner authority.
 pub struct BoundedNotification {
@@ -421,6 +422,7 @@ pub struct SnapshotAcknowledgement {
     pub state_revision: u64,
     pub event_seq: u64,
     pub active_turn_id: Option<String>,
+    pub projection_ready: bool,
     opaque_snapshot: Value,
 }
 impl SnapshotAcknowledgement {
@@ -597,9 +599,8 @@ impl Response {
         let workspace_key = id_field(w, "workspaceKey")?.to_owned();
         object(&o["settings"])?;
         let projection = object(&o["projection"])?;
-        if id_field(projection, "sessionId")? != session_id {
-            return Err(ProtocolError::CorrelationMismatch);
-        }
+        let projection_id = id_field(projection, "sessionId")?;
+        let projection_ready = projection_id == session_id;
         let runtime = object(&o["runtime"])?;
         fields(
             runtime,
@@ -626,8 +627,33 @@ impl Response {
         for id in array(&runtime["pendingRequestIds"], 0, MAX_NODES)? {
             identifier(id.as_str().ok_or(ProtocolError::InvalidShape)?)?;
         }
-        if !o["messages"].is_array() {
-            return Err(ProtocolError::InvalidShape);
+        let messages = o["messages"]
+            .as_array()
+            .ok_or(ProtocolError::InvalidShape)?;
+        // Installed ZCode 0.18.3 initially returns a blank projection while
+        // the authoritative create header already matches. Only a pristine
+        // create may defer projection correlation to a follow-up setMode.
+        if !(projection_ready
+            || (method == SnapshotMethod::Create
+                && projection_id == "unknown"
+                && session["status"] == "idle"
+                && active_turn_id.is_none()
+                && runtime["pendingRequestIds"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                && messages.is_empty()
+                && projection.get("status").is_some_and(|v| v == "idle")
+                && projection.get("turnCount").and_then(Value::as_u64) == Some(0)
+                && ["pendingPermissions", "activeToolCalls", "backgroundJobs"]
+                    .into_iter()
+                    .all(|key| {
+                        projection
+                            .get(key)
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                    })))
+        {
+            return Err(ProtocolError::CorrelationMismatch);
         }
         for k in ["todos", "todoGroups", "slashCommands"] {
             if let Some(v) = o.get(k)
@@ -648,6 +674,7 @@ impl Response {
             state_revision,
             event_seq,
             active_turn_id,
+            projection_ready,
             opaque_snapshot: v,
         })
     }
@@ -677,6 +704,11 @@ pub enum ReverseRequest {
         id: RequestId,
         session_id: String,
         request_id: String,
+    },
+    OfficialMcpAuthHeaders {
+        id: RequestId,
+        workspace_path: String,
+        workspace_key: String,
     },
 }
 /// Strictly validated but UNTRUSTED native data. Neither state authorizes a reply.
@@ -879,7 +911,8 @@ impl ReverseRequest {
         match self {
             Self::RuntimePreferences { id, .. }
             | Self::Permission { id, .. }
-            | Self::UserInput { id, .. } => id,
+            | Self::UserInput { id, .. }
+            | Self::OfficialMcpAuthHeaders { id, .. } => id,
         }
     }
     /// Static conservative reply. Never reflect JSON-provided options into authority.
@@ -894,6 +927,9 @@ impl ReverseRequest {
             }
             Self::UserInput { .. } => {
                 json!({"action":"cancel","reason":"Host input is unavailable"})
+            }
+            Self::OfficialMcpAuthHeaders { .. } => {
+                json!({"ok":false,"reason":"official_auth_unavailable"})
             }
         };
         encode(json!({"id":self.id().value(),"result":result}))
@@ -1010,6 +1046,14 @@ pub fn decode_frame_with_limits(frame: &[u8], limits: DecodeLimits) -> Result<In
                     params: o["params"].clone(),
                 }))
             }
+            "startup/storageState" => {
+                storage_startup(&o["params"])?;
+                Ok(Incoming::Advisory)
+            }
+            "session/lifecycle/changed" => {
+                session_lifecycle(&o["params"])?;
+                Ok(Incoming::Advisory)
+            }
             "startup/pluginsDegraded" => {
                 let p = object(&o["params"])?;
                 fields(p, &["reason"], &[])?;
@@ -1027,6 +1071,88 @@ pub fn decode_frame_with_limits(frame: &[u8], limits: DecodeLimits) -> Result<In
     let id = RequestId::parse(o.get("id").ok_or(ProtocolError::Unsupported)?)?;
     reverse(id, method, &o["params"], body).map(Incoming::Reverse)
 }
+// Observed v1 notifications are discarded after bounded validation. Even a
+// ready/unloaded state carries no creation, routing or process-cleanup proof.
+fn storage_startup(value: &Value) -> Result<()> {
+    let o = object(value)?;
+    fields(
+        o,
+        &[
+            "schemaVersion",
+            "attemptId",
+            "sequence",
+            "databaseId",
+            "databaseKind",
+            "phase",
+            "elapsedMs",
+        ],
+        &[
+            "migration",
+            "completed",
+            "total",
+            "migrationId",
+            "errorCode",
+        ],
+    )?;
+    string_field(o, "attemptId", 128, true)?;
+    string_field(o, "databaseId", 128, true)?;
+    enum_string(&o["databaseKind"], &["session", "tasks-index"])?;
+    enum_string(
+        &o["phase"],
+        &[
+            "checking",
+            "waiting_for_lock",
+            "migrating",
+            "committing",
+            "ready",
+            "failed",
+        ],
+    )?;
+    if o["schemaVersion"] != 1
+        || uint(&o["sequence"])? == 0
+        || !o["elapsedMs"]
+            .as_f64()
+            .is_some_and(|ms| ms.is_finite() && ms >= 0.0)
+    {
+        return Err(ProtocolError::InvalidShape);
+    }
+    for key in ["completed", "total"] {
+        if let Some(count) = o.get(key) {
+            uint(count)?;
+        }
+    }
+    for key in ["migrationId", "errorCode"] {
+        optional_text(o, key, 256)?;
+    }
+    if let Some(migration) = o.get("migration") {
+        object(migration)?;
+    }
+    if o["phase"] == "failed" && !o.contains_key("errorCode") {
+        return Err(ProtocolError::InvalidShape);
+    }
+    Ok(())
+}
+
+fn session_lifecycle(value: &Value) -> Result<()> {
+    let o = object(value)?;
+    fields(
+        o,
+        &["sessionId", "state", "generation", "revision", "lastError"],
+        &[],
+    )?;
+    id_field(o, "sessionId")?;
+    enum_string(
+        &o["state"],
+        &["unloaded", "starting", "ready", "stopping", "failed"],
+    )?;
+    uint(&o["generation"])?;
+    uint(&o["revision"])?;
+    if !o["lastError"].is_null() {
+        string_field(o, "lastError", 4096, false)?;
+    }
+    Ok(())
+}
+
 const SESSION_EVENT_TYPES: &[&str] = &[
     "session.created",
     "session.resumed",
@@ -1231,6 +1357,33 @@ fn reverse(id: RequestId, method: &str, v: &Value, body: &[u8]) -> Result<Revers
                 id,
                 session_id: id_field(o, "sessionId")?.into(),
                 scope,
+            })
+        }
+        "interaction/requestOfficialMcpAuthHeaders" => {
+            fields(
+                o,
+                &["requestId", "workspace", "pluginId", "targetOrigin"],
+                &["consumer", "mcpKey"],
+            )?;
+            id_field(o, "requestId")?;
+            id_field(o, "pluginId")?;
+            string_field(o, "targetOrigin", 4096, true)?;
+            match (o.get("consumer"), o.get("mcpKey")) {
+                (Some(consumer), None) if consumer == "plugin-command" => {}
+                (None, Some(_)) => {
+                    id_field(o, "mcpKey")?;
+                }
+                (Some(consumer), Some(_)) if consumer == "mcp-server" => {
+                    id_field(o, "mcpKey")?;
+                }
+                _ => return Err(ProtocolError::InvalidShape),
+            }
+            workspace(&o["workspace"])?;
+            let workspace = object(&o["workspace"])?;
+            Ok(ReverseRequest::OfficialMcpAuthHeaders {
+                id,
+                workspace_path: string_field(workspace, "workspacePath", 4096, true)?.into(),
+                workspace_key: id_field(workspace, "workspaceKey")?.into(),
             })
         }
         "interaction/requestPermission" => {

@@ -15,7 +15,7 @@ use crate::{
     },
     zcode_appserver_protocol::{
         self as codec, Incoming, OutboundRequest, RequestId, Response, ReverseRequest, SessionMode,
-        SnapshotMethod, StdioMcpServer, Workspace,
+        SnapshotAcknowledgement, SnapshotMethod, StdioMcpServer, Workspace,
     },
     zcode_events::{self, HostBinding, Normalizer, TrustedCallback},
     zcode_host_services::{
@@ -1135,6 +1135,38 @@ async fn rpc(
     }
     tokio::select! {r=recv=>r.map_err(|_|protocol()),_=cancel.changed()=>Err(interrupted()),_=failure_rx.changed()=>Err(failure_rx.borrow().clone().unwrap_or_else(protocol)),_=tokio::time::sleep_until(inner.config.start_deadline.into())=>Err(error("start_unknown"))}
 }
+async fn set_mode(
+    inner: &Inner,
+    job: &Job,
+    wire: &Mutex<Wire>,
+    writes: &mpsc::Sender<Write>,
+    prior: &SnapshotAcknowledgement,
+    mode: SessionMode,
+    request_id: &str,
+) -> Result<SnapshotAcknowledgement, WorkerError> {
+    let id = RequestId::string(request_id).map_err(|_| protocol())?;
+    let request = OutboundRequest::set_mode(
+        id.clone(),
+        &prior.session_id,
+        mode,
+        Some(prior.state_revision),
+    )
+    .map_err(|_| protocol())?;
+    let reply = rpc(inner, job, wire, writes, request, request_id)
+        .await?
+        .snapshot_ack(&id, &prior.session_id, SnapshotMethod::SetMode)
+        .map_err(|_| protocol())?;
+    if reply.workspace_path != prior.workspace_path
+        || reply.workspace_key != prior.workspace_key
+        || reply.active_turn_id.is_some()
+        || reply.state_revision < prior.state_revision
+        || reply.event_seq < prior.event_seq
+    {
+        return Err(protocol());
+    }
+    Ok(reply)
+}
+
 async fn owned_blocking<T: Send + 'static>(
     inner: &Arc<Inner>,
     job: &Arc<Job>,
@@ -1302,7 +1334,8 @@ fn reverse(
     wire: Arc<Mutex<Wire>>,
     tx: mpsc::Sender<Write>,
 ) -> Result<(), WorkerError> {
-    if job.closing.load(Ordering::Acquire) {
+    let static_auth_denial = matches!(&request, ReverseRequest::OfficialMcpAuthHeaders { .. });
+    if job.closing.load(Ordering::Acquire) && !static_auth_denial {
         return queue_deny(&request, &tx);
     }
     let id = request.id().clone();
@@ -1313,12 +1346,20 @@ fn reverse(
         if w.reverse_ids.len() >= 128 || w.reverse_ids.contains(&id) {
             return Err(protocol());
         }
-        let sid = match &request {
+        let exact_scope = match &request {
             ReverseRequest::RuntimePreferences { session_id, .. }
             | ReverseRequest::Permission { session_id, .. }
-            | ReverseRequest::UserInput { session_id, .. } => session_id,
+            | ReverseRequest::UserInput { session_id, .. } => session_id == &w.sid,
+            ReverseRequest::OfficialMcpAuthHeaders {
+                workspace_path,
+                workspace_key,
+                ..
+            } => {
+                inner.config.launch.cwd.to_str() == Some(workspace_path.as_str())
+                    && &inner.config.workspace_key == workspace_key
+            }
         };
-        if sid != &w.sid {
+        if !exact_scope {
             return Err(protocol());
         }
         w.reverse_ids.push(id.clone());
@@ -1345,7 +1386,9 @@ fn reverse(
             true
         }
     };
-    if !eligible {
+    // Official MCP auth is a same-workspace compatibility reply only.
+    // It never invokes an interaction handler, account store or network client.
+    if static_auth_denial || !eligible {
         return queue_deny(&request, &tx);
     }
     // This short clock snapshot defines admission: publication cannot change
@@ -1457,6 +1500,7 @@ fn reader(
                 let frame = frame.map_err(|_| protocol())?;
                 let incoming = codec::decode_frame(frame.as_bytes()).map_err(|_| protocol())?;
                 match incoming {
+                    Incoming::Advisory => {}
                     Incoming::Response(response) => {
                         let key = match response.id() {
                             RequestId::String(s) => s.clone(),
@@ -1794,6 +1838,58 @@ async fn turn(
     {
         return Err(protocol());
     }
+    let mut ready = ack;
+    let desired_mode = inner.config.native_mode;
+    if !ready.projection_ready {
+        // With the installed CLI, repeating the initial mode does not produce
+        // a projection. Ask for a narrower mode to materialize it without
+        // raising authority. Some versions report the pre-transition mode.
+        let narrower = match desired_mode {
+            SessionMode::Guarded => Some(SessionMode::Plan),
+            SessionMode::Edit | SessionMode::Yolo => Some(SessionMode::Guarded),
+            _ => None,
+        };
+        if let Some(narrower) = narrower {
+            ready = set_mode(
+                &inner,
+                &job,
+                &wire,
+                &writes,
+                &ready,
+                narrower,
+                "prepare-mode",
+            )
+            .await?;
+            if ready.session_mode != narrower && ready.session_mode != desired_mode {
+                return Err(protocol());
+            }
+        }
+        // Always request the original mode once and require its exact projection.
+        ready = set_mode(
+            &inner,
+            &job,
+            &wire,
+            &writes,
+            &ready,
+            desired_mode,
+            "set-mode",
+        )
+        .await?;
+    } else if ready.session_mode != desired_mode {
+        ready = set_mode(
+            &inner,
+            &job,
+            &wire,
+            &writes,
+            &ready,
+            desired_mode,
+            "set-mode",
+        )
+        .await?;
+    }
+    if ready.session_mode != desired_mode {
+        return Err(protocol());
+    }
     let service = inner.services.store.clone();
     let a = attempt.clone();
     let sid = native_sid.clone();
@@ -1803,32 +1899,12 @@ async fn turn(
         Box::pin(async move { service.record_session(a, sid).await }),
     )
     .await?;
-    if ack.session_mode != inner.config.native_mode {
-        let id = RequestId::string("set-mode").map_err(|_| protocol())?;
-        let request = OutboundRequest::set_mode(
-            id.clone(),
-            &native_sid,
-            inner.config.native_mode,
-            Some(ack.state_revision),
-        )
-        .map_err(|_| protocol())?;
-        let mode = rpc(&inner, &job, &wire, &writes, request, "set-mode")
-            .await?
-            .snapshot_ack(&id, &native_sid, SnapshotMethod::SetMode)
-            .map_err(|_| protocol())?;
-        if mode.session_mode != inner.config.native_mode
-            || mode.workspace_path != ack.workspace_path
-            || mode.workspace_key != ack.workspace_key
-        {
-            return Err(protocol());
-        }
-    }
     let id = RequestId::string("subscribe").map_err(|_| protocol())?;
     let request = OutboundRequest::subscribe(
         id.clone(),
         &native_sid,
         codec::DeliveryKind::DesktopContinuous,
-        Some(ack.event_seq),
+        Some(ready.event_seq),
     )
     .map_err(|_| protocol())?;
     let subscribed = rpc(&inner, &job, &wire, &writes, request, "subscribe")
