@@ -186,12 +186,38 @@ export const RPC_CATALOG = {
     {
       "name": "agent.export",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.export.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Write the complete current session history as a private Markdown file.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "bytes"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.import",
@@ -5549,10 +5575,11 @@ export const RPC_CATALOG = {
 } as const
 
 export type RpcMethodName = typeof RPC_CATALOG.methods[number]['name']
-export type RustFoundationMethod = "agent.archive" | "agent.preflight" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.startStatus" | "agent.tree" | "daemon.status" | "daemon.stop" | "draft.claim" | "draft.get" | "draft.list" | "draft.put" | "draft.remove" | "draft.touch" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "folders.clearHistory" | "folders.forget" | "folders.list" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "schedule.enable" | "schedule.list" | "schedule.put" | "schedule.remove" | "schedule.run" | "usage.get"
+export type RustFoundationMethod = "agent.archive" | "agent.export" | "agent.preflight" | "agent.read" | "agent.recovery.confirm" | "agent.recovery.get" | "agent.rename" | "agent.seen" | "agent.startStatus" | "agent.tree" | "daemon.status" | "daemon.stop" | "draft.claim" | "draft.get" | "draft.list" | "draft.put" | "draft.remove" | "draft.touch" | "events.emit" | "events.get" | "events.history" | "events.snapshot" | "events.subscribe" | "events.tail" | "events.unsubscribe" | "folders.clearHistory" | "folders.forget" | "folders.list" | "memory.add" | "memory.catalog" | "memory.configure" | "memory.context.bind" | "memory.context.issue" | "memory.context.revoke" | "memory.context.status" | "memory.forget" | "memory.get" | "memory.history" | "memory.list" | "memory.projects" | "memory.search" | "memory.update" | "project.add" | "project.list" | "project.remove" | "protocol.catalog" | "schedule.enable" | "schedule.list" | "schedule.put" | "schedule.remove" | "schedule.run" | "usage.get"
 
 export interface RustFoundationParams {
   "agent.archive": { "name": string; "archived": boolean; [key: string]: unknown }
+  "agent.export": { "name": string }
   "agent.preflight": { "cwd": string; "worktree"?: boolean }
   "agent.read": { "name": string; "since"?: number; "format"?: "text" | "json" }
   "agent.recovery.confirm": { "name": string; "recoveryId": string; "acknowledgePossibleExecution": true }
@@ -5607,6 +5634,7 @@ export interface RustFoundationParams {
 
 export interface RustFoundationResults {
   "agent.archive": { "name": string; "provider": string; "cwd": string; "mode": string; "createdAt": string; "lastStatus": string; "lastEventId": number; [key: string]: unknown }
+  "agent.export": { "path": string; "bytes": number }
   "agent.preflight": { "cwd": string; "ok": boolean; "refusal"?: "missing" | "covers_pult_home"; "home"?: string; "folder"?: null | { "key": string; "display": string; "dev": string; "ino": string; "mapped"?: boolean; "changed"?: boolean; "access"?: "read-only" | "ask" | "workspace" | "full" | "inherit"; "accessSetAt"?: string; "lastUsedAt"?: string }; "inheritMode"?: string }
   "agent.read": { "cursor": number; "text"?: string; "events"?: Array<{ "id": number; "ts": string; "sessionId": string; "parentId"?: string; "provider": string; "kind": string; "data": { [key: string]: unknown }; [key: string]: unknown }>; "worktree"?: { "path": string; "branch": string; "repo": string }; "truncated"?: boolean }
   "agent.recovery.confirm": { "provider": "zcode"; "reset": true; "mayHaveExecuted": true; "requestedEventId": number; "committedEventId": number; "queuePaused": true; "startsNewConversation": true }

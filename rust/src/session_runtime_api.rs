@@ -13,9 +13,10 @@ use std::sync::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-pub(crate) const METHODS: [&str; 16] = [
+pub(crate) const METHODS: [&str; 17] = [
     "agent.configure",
     "agent.preflight",
+    "agent.export",
     "agent.start",
     "agent.list",
     "agent.prompt",
@@ -382,8 +383,10 @@ pub(crate) fn diagnostic_available(state: &State) -> Result<()> {
     Ok(())
 }
 fn method_available(state: &State, method: &str) -> Result<()> {
-    if matches!(method, "agent.recovery.get" | "agent.preflight")
-        || crate::drafts::METHODS.contains(&method)
+    if matches!(
+        method,
+        "agent.recovery.get" | "agent.preflight" | "agent.export"
+    ) || crate::drafts::METHODS.contains(&method)
     {
         diagnostic_available(state)
     } else {
@@ -749,6 +752,7 @@ async fn execute_owned(
     match method {
         "agent.configure" => crate::session_configuration::execute(state, params, client).await,
         "agent.preflight" => crate::session_folder::execute(state, params).await,
+        "agent.export" => crate::session_export::execute(state, params).await,
         "agent.start"
             if [
                 "prompt",

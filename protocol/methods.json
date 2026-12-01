@@ -138,12 +138,22 @@
     {
       "name": "agent.export",
       "node": "implemented",
-      "rust": "unported",
+      "rust": "implemented",
       "access": "owner",
       "testOnly": false,
-      "description": "Migration inventory for agent.export.",
-      "paramsSchema": null,
-      "resultSchema": null
+      "description": "Write the complete current session history as a private Markdown file.",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {"path": {"type": "string"}, "bytes": {"type": "integer"}},
+        "required": ["path", "bytes"],
+        "additionalProperties": false
+      }
     },
     {
       "name": "agent.import",

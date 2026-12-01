@@ -68,6 +68,7 @@ mod session_api;
 mod session_compose;
 mod session_configuration;
 pub mod session_create;
+mod session_export;
 mod session_folder;
 pub mod session_live;
 mod session_memory;
@@ -155,6 +156,7 @@ pub const PARTIAL: [&str; 16] = [
 ];
 pub const SUPPORTED: &[&str] = &[
     "agent.archive",
+    "agent.export",
     "agent.preflight",
     "agent.read",
     "agent.recovery.confirm",
