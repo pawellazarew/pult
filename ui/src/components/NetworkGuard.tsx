@@ -63,7 +63,7 @@ function GuardRuleEditor({ id, rule, onChange, search }: {
       </div>
       <label className="field" htmlFor={`${id}-search`}>
         <span className="lbl">{t("добавить страну")}</span>
-        <input id={`${id}-search`} type="search" ref={search} value={q} placeholder={t("Германия, DE…")} autoComplete="off" data-testid={`${id}-search`}
+        <input id={`${id}-search`} type="search" ref={search} value={q} placeholder={t("Германия, DE…")} autoComplete="off" data-guard-country-search data-testid={`${id}-search`}
           aria-controls={q.trim() ? `${id}-found` : undefined}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {

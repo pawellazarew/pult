@@ -228,6 +228,7 @@ describe('окно: настройки сессии M8f', () => {
       }
     }
     await h.scheme('light')
+    await h.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800))
     await save.click()
     await dlg.waitFor({ state: 'detached' })
     const readNetwork = async () => (await c.request('settings.get') as { network: { guard: unknown; modelGuards: unknown } }).network
@@ -250,7 +251,7 @@ describe('окно: настройки сессии M8f', () => {
     await h.win.keyboard.press('Meta+,')
     const dlg = h.win.getByTestId('settings-dialog')
     await dlg.getByTestId('settings-nav-network').click()
-    await dlg.getByTestId('guard-model-edit').click()
+    await dlg.getByRole('button', { name: 'Настроить правило для Codex opus' }).click()
     await dlg.getByTestId('guard-model-chip-remove-RU').waitFor()
     await c.request('settings.set', { network: { modelGuards: concurrent } })
     await dlg.getByTestId('guard-model-remove').click()
