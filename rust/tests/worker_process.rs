@@ -597,7 +597,13 @@ async fn owned_startup_failure_retains_unconfirmed_process_for_quarantine() {
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let holder = home.path().join("bad-holder");
-    std::fs::write(&holder, "#!/bin/sh\nprintf 'not-json\\n'\nexit 125\n").unwrap();
+    // The test targets an observed exit 125. Once the bad frame is visible,
+    // a racing TERM must not substitute a different holder outcome.
+    std::fs::write(
+        &holder,
+        "#!/bin/sh\ntrap '' TERM\nprintf 'not-json\\n'\nexit 125\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut request = launch(home.path(), "echo");
     request.holder = holder;
