@@ -291,6 +291,6 @@ async fn zcode_uses_the_same_memory_and_approval_backend_as_claude_and_codex() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("ZCode shared memory interop passed 9")
+        String::from_utf8_lossy(&output.stdout).contains("ZCode shared memory interop passed 10")
     );
 }

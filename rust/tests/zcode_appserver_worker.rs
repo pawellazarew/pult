@@ -578,7 +578,7 @@ async fn cold_resume_applies_captured_mode_and_never_creates_a_new_session() {
 }
 #[tokio::test]
 async fn memory_off_and_unsupported_options_are_unavailable_before_os_spawn() {
-    for mode in 0..5 {
+    for mode in 0..7 {
         let f = Rig::new(false);
         if mode == 0 {
             f.registry
@@ -600,6 +600,16 @@ async fn memory_off_and_unsupported_options_are_unavailable_before_os_spawn() {
                 })
                 .unwrap();
         }
+        if mode == 6 {
+            f.registry
+                .lock()
+                .unwrap()
+                .update_checked(&f.key, |r| {
+                    r.set_string("approval", "workspace");
+                    Ok(())
+                })
+                .unwrap();
+        }
         let w = f.worker_with("ack-first", |c, _| {
             if mode == 2 {
                 c.native_mode = SessionMode::Yolo;
@@ -609,6 +619,12 @@ async fn memory_off_and_unsupported_options_are_unavailable_before_os_spawn() {
             }
             if mode == 4 {
                 c.launch.cwd = c.home.clone();
+            }
+            if mode == 5 {
+                c.native_mode = SessionMode::Edit;
+            }
+            if mode == 6 {
+                c.captured_approval = Approval::Workspace;
             }
         });
         let mut h = f.start(w.clone());

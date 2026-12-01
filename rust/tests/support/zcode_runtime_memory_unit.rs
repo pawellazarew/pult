@@ -225,7 +225,7 @@ impl Rig {
                         home: home.clone(),
                         launch,
                         workspace_key: cwd.to_str().unwrap().into(),
-                        native_mode: SessionMode::Guarded,
+                        native_mode: crate::zcode_appserver_protocol::SessionMode::Guarded,
                         captured_approval: snapshot.settings.approval,
                         start_deadline: Instant::now() + Duration::from_secs(30),
                         reverse_timeout: Duration::from_secs(1),

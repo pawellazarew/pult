@@ -13,10 +13,15 @@ State initialization does not start an MCP helper or provider or change accounts
 
 Selection compares the existing identity/config fields plus memory, private and
 temporary before and after Owner snapshot selection. Policy parsing is strict.
-ReadOnly/Ask/Full map exactly to Plan/Guarded/Yolo. Workspace maps to Edit in the
-existing launch contract and is explicitly unsupported by memory-on V1. It is not
-silently substituted with Guarded. Unsupported model/effort/service-tier/browser
-options are not ignored. A future qualified extension can add their semantics.
+ReadOnly, Ask, Workspace and Full map exactly to Plan, Guarded, Edit and Yolo.
+The Worker independently checks the selected native mode against the captured
+approval. A cold resume confirms the existing workspace and native session and
+applies a differing mode with the snapshot revision before sending any input.
+Workspace does not change the scoped memory write policy.
+
+A daemon/holder/MCP interop case verifies Workspace on create and cold resume,
+including a Plan-to-Edit mode update and a separately denied memory proposal.
+Model, effort, service tier and browser remain unsupported with app-server memory.
 
 For local execution native workspacePath and workspaceKey both use the trusted
 canonical snapshot cwd. Pinned upstream buildWorkspaceRef (workspace.ts:5–14,
