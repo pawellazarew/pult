@@ -18,6 +18,8 @@ import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { AttachmentRetentionDays, ProviderName, PultConfig } from '../core/config.js'
+import { effectiveNetworkGuard, parseModelGuards, sameModelGuards } from '../core/modelGuard.js'
+import type { ModelGuards } from '../core/modelGuard.js'
 import type { EventDraft, PultEvent } from '../core/events.js'
 import { DAEMON_SESSION, isEventKind } from '../core/events.js'
 import type { Logger } from '../core/log.js'
@@ -56,7 +58,7 @@ import { codexConfigPath } from '../env/codexConfig.js'
 import type { DoctorDeps, DoctorReport } from '../env/doctor.js'
 import { serviceDoctorItemsAsync } from '../service/doctor.js'
 import { versionDoctorItems } from '../update/doctor.js'
-import { checkNetwork, clearNetCache, lastNetExits, netGeneration, recordNetCheck } from '../env/net.js'
+import { checkNetworkForModel, clearNetCache, lastNetExits, netGeneration, recordNetCheck } from '../env/net.js'
 import type { NetCheck } from '../env/net.js'
 import { locateToolPath, testLocate } from '../env/locate.js'
 import { captureProviderIdentity } from '../env/providerIdentity.js'
@@ -107,7 +109,7 @@ import type { BrowserInstaller, InstallResult } from '../mcp/browser.js'
 import { browserDoctorItems, bypassDoctorItems, mcpDoctorItems } from '../mcp/doctor.js'
 import { createMcpExtras } from '../mcp/session.js'
 import { listServers, RESERVED_MCP_NAMES } from '../mcp/servers.js'
-import { MCP_SERVER_NAME_RE, MCP_SERVERS_MAX, isAttachmentRetentionDays, writeDiskSettings, writeAttachmentRetention, writeMcpSelection, writeNetworkGuard, writeLanguage, writeNewSession, writeUpdatesCheck } from '../core/config.js'
+import { MCP_SERVER_NAME_RE, MCP_SERVERS_MAX, isAttachmentRetentionDays, writeDiskSettings, writeAttachmentRetention, writeMcpSelection, writeNetworkGuards, writeLanguage, writeNewSession, writeUpdatesCheck } from '../core/config.js'
 import { GuardError, guardLine, guardVerdict, parseGuardShape, parseGuardStrict, sameGuard } from '../core/guard.js'
 import type { GuardRule } from '../core/guard.js'
 import type { SessionBrowser, SessionRecord, SessionStatus } from '../sessions/registry.js'
@@ -162,7 +164,7 @@ export interface DaemonOptions {
    * тест инъецирует — иначе сквозной прогон CLI дёргает настоящий `curl` и зависит от того,
    * где сейчас выход VPN у хозяина машины.
    */
-  netCheck?: (provider: ProviderName) => Promise<NetCheck>
+  netCheck?: (provider: ProviderName, model?: string) => Promise<NetCheck>
   /**
    * Подмена поиска и запуска CLI в `doctor.run` — только для тестов, которые меряют, что доктор
    * не останавливает демона: им нужны МЕДЛЕННЫЕ фальшивые CLI, а тестовый режим CLI не ищет вовсе.
@@ -362,15 +364,16 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
     // M8e: `PULT_TEST_NET_DELAY_MS` — страж «думает» столько, как настоящий curl до api.anthropic.com
     // (0,25–0,4 с, висящий прокси — до 8 с): e2e окна видит реплику «отправляется…», пока ход заводится.
     const delayMs = Math.min(30_000, Math.max(0, Number(process.env['PULT_TEST_NET_DELAY_MS']) || 0))
-    return async (provider: ProviderName): Promise<NetCheck> => {
+    return async (provider: ProviderName, model?: string): Promise<NetCheck> => {
       if (delayMs) await new Promise<void>((r) => { const t = setTimeout(r, delayMs); t.unref?.() })
-      const check = netResult(provider)
+      const check = netResult(provider, model)
       recordNetCheck(check)
       return check
     }
-    function netResult(provider: ProviderName): NetCheck {
+    function netResult(provider: ProviderName, model?: string): NetCheck {
+      const { rule } = effectiveNetworkGuard(config, provider, model)
       const loc = forced ? 'RU' : testLoc
-      const v = forced ? { ok: false, reason: 'blocked_country' as const } : guardVerdict(config.guard, loc)
+      const v = forced ? { ok: false, reason: 'blocked_country' as const } : guardVerdict(rule, loc)
       return {
         provider,
         mode: 'auto',
@@ -380,8 +383,8 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
         ok: v.ok,
         reason: v.reason,
         fellBack: false,
-        guard: [...config.guard.countries],
-        guardMode: config.guard.mode,
+        guard: [...rule.countries],
+        guardMode: rule.mode,
         attempts: [],
         ms: 0,
         checkedAt: new Date().toISOString(),
@@ -597,7 +600,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
         return codexCommandsFromSkills(await codex.listSkills(key.cwd, force), key.cwd)
       }
       if (key.provider !== 'claude') return []
-      const check = await (netCheck ?? ((p: 'claude') => checkNetwork(p, config.network[p], config.guard, {})))('claude')
+      const check = await (netCheck ?? ((p: 'claude') => checkNetworkForModel(p, config)))('claude')
       if (!check.ok) throw new Error('страж сети не пустил claude — список команд не снят')
       return await probeClaudeCommands({
         bin: claudeBin, cwd: key.cwd,
@@ -750,16 +753,16 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
     workspaceRoot: temporaryWorkspaceRoot,
     factory: opts.temporary?.factory ?? temporaryProvider,
     capabilities: opts.temporary?.capabilities ?? privateCapabilities,
-    beforeTurn: async (provider, id) => {
+    beforeTurn: async (provider, id, model) => {
       if (updaterRef?.applying()) throw new TemporaryChatError('shutting_down')
       const generation = netGeneration()
-      const profile = JSON.stringify([config.network[provider], config.guard])
+      const profile = JSON.stringify([config.network[provider], effectiveNetworkGuard(config, provider, model)])
       let check: NetCheck
       try {
-        check = await (netCheck ? netCheck(provider) : checkNetwork(provider, config.network[provider], config.guard, { fresh: true }))
+        check = await (netCheck ? netCheck(provider, model) : checkNetworkForModel(provider, config, model, { fresh: true }))
       } catch { throw new TemporaryChatError('blocked_network') }
       if (updaterRef?.applying()) throw new TemporaryChatError('shutting_down')
-      if (!check.ok || netGeneration() !== generation || profile !== JSON.stringify([config.network[provider], config.guard])) throw new TemporaryChatError('blocked_network')
+      if (!check.ok || netGeneration() !== generation || profile !== JSON.stringify([config.network[provider], effectiveNetworkGuard(config, provider, model)])) throw new TemporaryChatError('blocked_network')
       // Check the route actually pinned to the live CLI, not a newly selected route.
       const signature = JSON.stringify([check.path, check.proxy, check.loc, generation])
       const previous = temporaryRoutes.get(id)
@@ -896,7 +899,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
   // и идут тем же стражем сети, что и ходы: `model/list` ходит в сеть, а прямой путь из страны под
   // запретом закрыт для него так же, как для реплики (инвариант 2).
   const codexEnv = async (): Promise<Record<string, string>> => {
-    const check = await (netCheck ?? ((p: 'codex') => checkNetwork(p, config.network[p], config.guard, {})))('codex')
+    const check = await (netCheck ?? ((p: 'codex') => checkNetworkForModel(p, config)))('codex')
     if (!check.ok) throw new ManagerError('provider_unavailable', `страж сети не пускает Codex: ${check.reason}${check.loc ? ` (выход ${check.loc})` : ''}`)
     return buildChildEnv(process.env, { network: codexNetworkEnv(check), extra: {} })
   }
@@ -934,7 +937,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
     disk: { settings: { ...config.disk }, status: checkDisk() },
     attachments: { ...config.attachments },
     newSession: config.newSession, lastUsed: readLastUsed(), updates: { check: config.updates.check },
-    network: { guard: { mode: config.guard.mode, countries: [...config.guard.countries] }, exits: lastNetExits() },
+    network: { guard: { mode: config.guard.mode, countries: [...config.guard.countries] }, modelGuards: config.modelGuards, ...(config.modelGuardsClosed ? { modelGuardsClosed: true } : {}), exits: lastNetExits() },
     codexRules: rules.list(),
     // Шаг A: согласие на полный доступ и действующий `defaultMode` Claude владельца (уровень «Как в настройках Claude»).
     // Ревью PR #39, m3: папка формы ещё не выбрана — только файлы владельца (свой и управляемые), без «проекта» PULT_HOME.
@@ -1027,7 +1030,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
     const hit = doctorNetLast.get(provider)
     if (hit && hit.gen === netGeneration() && Date.now() - hit.at < DOCTOR_NET_MIN_MS) return { ...hit.check, cached: true }
     const gen = netGeneration()
-    const check = await (netCheck ? netCheck(provider) : checkNetwork(provider, config.network[provider], config.guard, { fresh: true }))
+    const check = await (netCheck ? netCheck(provider) : checkNetworkForModel(provider, config, undefined, { fresh: true }))
     doctorNetLast.set(provider, { at: Date.now(), gen, check })
     return check
   }
@@ -1556,12 +1559,11 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
         return { consent: consentView(c) }
       }
       case 'settings.set': {
-        // Окно пишет ТОЛЬКО раздел `newSession`, флаг `updates.check` (автопроверка обновлений) и правило стража
-        // `network.guard` (0.3.6): профили сети, прокси, noProxy, команды, адрес канала (`updates.url`) и всё прочее
-        // config.json отсюда не достать. Разбор строгий — кривое поле отказывает целиком, и тогда файл не трогается вовсе.
+        // The owner UI can change guard rules. Provider network profiles, proxy
+        // credentials and unrelated config fields stay outside this RPC.
         const keys = Object.keys(p)
         if (!keys.length || keys.some((k) => k !== 'language' && k !== 'newSession' && k !== 'updates' && k !== 'network' && k !== 'codexRules' && k !== 'attachments' && k !== 'disk')) {
-          throw new ManagerError(ERROR_CODES.invalidParams, 'settings.set: можно менять только language, newSession, updates.check, network.guard, attachments.retentionDays, disk и codexRules.revoke')
+          throw new ManagerError(ERROR_CODES.invalidParams, 'settings.set: можно менять только language, newSession, updates.check, network.guard, network.modelGuards, attachments.retentionDays, disk и codexRules.revoke')
         }
         // План 16, № 11: «Отозвать» из «Настроек» — через уже разрешённый оболочке метод (Pult.app не меняется).
         // Только `{revoke: id}` и только отдельным вызовом: отзыв — живая кнопка, а не часть черновика «Сохранить».
@@ -1608,23 +1610,29 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
           check = (u as { check: boolean }).check
         }
         let guard: GuardRule | undefined
-        let expect: GuardRule | undefined
+        let modelGuards: ModelGuards | undefined
         if (p['network'] !== undefined) {
           const n = p['network']
-          const nk = n !== null && typeof n === 'object' && !Array.isArray(n) ? Object.keys(n) : null
-          if (!nk || !nk.includes('guard') || nk.some((k) => k !== 'guard' && k !== 'expect')) {
-            throw new ManagerError(ERROR_CODES.invalidParams, 'settings.set: network — только {guard: {mode, countries}, expect?}; прокси и профили сети — в config.json руками')
+          const nk = n !== null && typeof n === 'object' && !Array.isArray(n) ? Object.keys(n) : []
+          if ((!nk.includes('guard') && !nk.includes('modelGuards'))
+            || nk.some((k) => !['guard', 'expect', 'modelGuards', 'expectModelGuards'].includes(k))
+            || (nk.includes('expect') && !nk.includes('guard'))
+            || (nk.includes('expectModelGuards') && !nk.includes('modelGuards'))) {
+            throw new ManagerError(ERROR_CODES.invalidParams, 'settings.set: network — guard and/or modelGuards with optional expected values')
           }
+          const input = n as Record<string, unknown>
           try {
-            guard = parseGuardStrict((n as Record<string, unknown>)['guard'])
-            // `expect` — правило, которое видело окно (сравнить-и-записать): оно может быть и закрытым (allow без стран).
-            if (nk.includes('expect')) expect = parseGuardShape((n as Record<string, unknown>)['expect'], 'network.expect')
+            if (nk.includes('guard')) guard = parseGuardStrict(input['guard'])
+            if (nk.includes('modelGuards')) modelGuards = parseModelGuards(input['modelGuards'])
+            if (nk.includes('expect') && !sameGuard(parseGuardShape(input['expect'], 'network.expect'), config.guard)) {
+              throw new ManagerError(ERROR_CODES.guardChanged, `settings.set: правило стража изменилось снаружи (сейчас: ${guardLine(config.guard)}) — открой «Настройки» заново`)
+            }
+            if (nk.includes('expectModelGuards') && !sameModelGuards(parseModelGuards(input['expectModelGuards'], true), config.modelGuards)) {
+              throw new ManagerError(ERROR_CODES.guardChanged, 'settings.set: model country rules changed; reopen Settings')
+            }
           } catch (e) {
             if (e instanceof GuardError) throw new ManagerError(ERROR_CODES.invalidParams, `settings.set: ${e.message}`)
             throw e
-          }
-          if (expect && !sameGuard(expect, config.guard)) {
-            throw new ManagerError(ERROR_CODES.guardChanged, `settings.set: правило стража изменилось снаружи (сейчас: ${guardLine(config.guard)}) — открой «Настройки» заново`)
           }
         }
         try {
@@ -1633,7 +1641,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
           if (language !== undefined) writeLanguage(paths.config, language)
           if (ns !== undefined) writeNewSession(paths.config, ns)
           if (check !== undefined) writeUpdatesCheck(paths.config, check)
-          if (guard !== undefined) writeNetworkGuard(paths.config, guard)
+          if (guard !== undefined || modelGuards !== undefined) writeNetworkGuards(paths.config, guard, modelGuards)
         } catch (e) { throw new ManagerError(ERROR_CODES.internal, (e as Error).message) }
         if (disk !== undefined) config.disk = disk
         if (retentionDays !== undefined) config.attachments.retentionDays = retentionDays
@@ -1647,12 +1655,14 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
           updater.setEnabled(check)
         }
         if (guard !== undefined) {
-          // Сразу, без рестарта демона: адаптеры читают `config.guard` на каждой проверке, а сброс кэша двигает
-          // поколение правил — следующий ход КАЖДОЙ сессии проверит выход заново. Идущий ход не прерывается.
           config.guard = guard
-          clearNetCache()
           logger.info('правило стража сети сменено', { guard: guardLine(guard) })
         }
+        if (modelGuards !== undefined) {
+          config.modelGuards = modelGuards
+          config.modelGuardsClosed = false
+        }
+        if (guard !== undefined || modelGuards !== undefined) clearNetCache()
         return settingsReply()
       }
       case 'project.list':

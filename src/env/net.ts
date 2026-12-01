@@ -12,9 +12,10 @@
 // инъецируется — тест не ходит в сеть вообще.
 
 import { spawn } from 'node:child_process'
-import type { NetMode, ProviderName } from '../core/config.js'
+import type { NetMode, ProviderName, PultConfig } from '../core/config.js'
 import { guardVerdict } from '../core/guard.js'
 import type { GuardMode, GuardRule } from '../core/guard.js'
+import { effectiveNetworkGuard } from '../core/modelGuard.js'
 import { buildChildEnv } from './allowlist.js'
 
 export const EGRESS_URLS = [
@@ -119,6 +120,7 @@ export interface NetOptions {
   urls?: readonly string[]
   /** Пропустить кэш: ручной `pult doctor` всегда хочет свежий ответ. */
   fresh?: boolean
+  matchRoute?: boolean
 }
 
 interface CacheEntry {
@@ -212,7 +214,7 @@ export async function checkNetwork(
   const rule = toGuardRule(guardRule)
   // noProxy в ключе: проба от него не зависит, но результат несёт его ребёнку — правка конфига
   // не должна ждать минуту, пока истечёт кэш.
-  const key = `${provider}|${profile.mode}|${profile.proxy}|${rule.mode}:${rule.countries.join(',')}|${noProxy.join(',')}`
+  const key = `${provider}|${opts.matchRoute === true}|${profile.mode}|${profile.proxy}|${rule.mode}:${rule.countries.join(',')}|${noProxy.join(',')}`
   if (!opts.fresh) {
     const hit = cache.get(key)
     if (hit && now() - hit.at < CACHE_TTL_MS) return { ...hit.check, cached: true }
@@ -251,7 +253,7 @@ export async function checkNetwork(
     }
     // И в auto, и в required сначала пробуем прокси — НАСТОЯЩИМ запросом.
     loc = profile.proxy ? await traceVia('proxy', profile.proxy, probe, timeoutMs, urls, attempts) : null
-    if (loc) {
+    if (loc && (profile.mode === 'required' || !opts.matchRoute || guardVerdict(rule, loc).ok)) {
       path = 'proxy'
       proxy = profile.proxy
     } else if (profile.mode === 'required') {
@@ -264,7 +266,7 @@ export async function checkNetwork(
       recordNetCheck(check)
       return check
     } else {
-      // auto: прокси не отвечает — идём напрямую, но страж действует и здесь.
+      // Auto checks direct when the proxy fails or its exit cannot serve the model.
       fellBack = true
       path = 'direct'
       proxy = null
@@ -293,6 +295,13 @@ export async function checkNetwork(
   cache.set(key, { at: now(), check })
   recordNetCheck(check)
   return check
+}
+
+export function checkNetworkForModel(
+  provider: ProviderName, config: PultConfig, model?: string, opts: NetOptions = {},
+): Promise<NetCheck> {
+  const { rule, matchRoute } = effectiveNetworkGuard(config, provider, model)
+  return checkNetwork(provider, config.network[provider], rule, { ...opts, matchRoute })
 }
 
 /**

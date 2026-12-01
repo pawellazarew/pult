@@ -12,12 +12,15 @@
 use crate::network_guard;
 use crate::turn_snapshot::Provider;
 use serde_json::{Value, json};
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 pub use network_guard::{GuardMode, Mode as NetMode, Profile as NetworkProfile};
 pub const DEFAULT_UPDATE_URL: &str =
     "https://github.com/pawellazarew/pult/releases/latest/download/latest.json";
 pub const MCP_SERVERS_MAX: usize = 32;
+const ANY_MODEL: &str = "*";
+const MAX_MODEL_GUARDS: usize = 64;
+const MAX_MODEL_GUARD_ID_BYTES: usize = 256;
 const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WarningCode {
@@ -314,6 +317,8 @@ pub struct RuntimeConfig {
     pub language: Language,
     pub network: NetworkProfiles,
     pub guard: GuardRule,
+    pub model_guards: BTreeMap<String, BTreeMap<String, GuardRule>>,
+    pub model_guards_closed: bool,
     pub warm_ttl_ms: f64,
     pub perm_timeout_ms: f64,
     pub subagent_grace_ms: f64,
@@ -348,6 +353,8 @@ impl Default for RuntimeConfig {
             language: Language::Auto,
             network: NetworkProfiles::default(),
             guard: GuardRule::default(),
+            model_guards: BTreeMap::new(),
+            model_guards_closed: false,
             warm_ttl_ms: 1_200_000.0,
             perm_timeout_ms: 600_000.0,
             subagent_grace_ms: 30_000.0,
@@ -388,9 +395,45 @@ fn profile_value(profile: &NetworkProfile) -> Value {
     value
 }
 impl RuntimeConfig {
+    pub fn network_rule_for_model(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+    ) -> (network_guard::GuardRule, bool) {
+        if self.model_guards_closed {
+            return (GuardRule::closed().as_network_rule(), false);
+        }
+        let override_rule = self.model_guards.get(provider).and_then(|rules| {
+            model
+                .and_then(|id| rules.get(id))
+                .or_else(|| rules.get(ANY_MODEL))
+        });
+        (
+            override_rule.unwrap_or(&self.guard).as_network_rule(),
+            override_rule.is_some(),
+        )
+    }
+
     /// Node configToFile shape. This is not a surgical update of a raw document.
     pub fn to_file(&self) -> Value {
-        json!({"version":1,"language":self.language.as_str(),"network":{"claude":profile_value(&self.network.claude),"codex":profile_value(&self.network.codex),"opencode":profile_value(&self.network.opencode),"zcode":profile_value(&self.network.zcode),"guard":self.guard.value()},"warmTtlMs":jsnum(self.warm_ttl_ms),"permTimeoutMs":jsnum(self.perm_timeout_ms),"subagentGraceMs":jsnum(self.subagent_grace_ms),"backgroundMaxMs":jsnum(self.background_max_ms),"autoTitle":self.auto_title,"notify":{"minTurnSeconds":jsnum(self.notify.min_turn_seconds),"sound":self.notify.sound},"notifyCommand":self.notify_command,"watchdog":{"silenceMinutes":jsnum(self.watchdog.silence_minutes)},"mcp":{"servers":self.mcp.servers},"updates":{"check":self.updates.check,"url":self.updates.url},"newSession":self.new_session.value(),"disk":{"thresholdGb":self.disk.threshold_gb,"prompt":self.disk.prompt},"attachments":{"retentionDays":self.attachments.retention_days.value()}})
+        let mut value = json!({"version":1,"language":self.language.as_str(),"network":{"claude":profile_value(&self.network.claude),"codex":profile_value(&self.network.codex),"opencode":profile_value(&self.network.opencode),"zcode":profile_value(&self.network.zcode),"guard":self.guard.value()},"warmTtlMs":jsnum(self.warm_ttl_ms),"permTimeoutMs":jsnum(self.perm_timeout_ms),"subagentGraceMs":jsnum(self.subagent_grace_ms),"backgroundMaxMs":jsnum(self.background_max_ms),"autoTitle":self.auto_title,"notify":{"minTurnSeconds":jsnum(self.notify.min_turn_seconds),"sound":self.notify.sound},"notifyCommand":self.notify_command,"watchdog":{"silenceMinutes":jsnum(self.watchdog.silence_minutes)},"mcp":{"servers":self.mcp.servers},"updates":{"check":self.updates.check,"url":self.updates.url},"newSession":self.new_session.value(),"disk":{"thresholdGb":self.disk.threshold_gb,"prompt":self.disk.prompt},"attachments":{"retentionDays":self.attachments.retention_days.value()}});
+        if self.model_guards_closed {
+            value["network"]["modelGuards"] = Value::Null;
+        } else if !self.model_guards.is_empty() {
+            let groups: serde_json::Map<String, Value> = self
+                .model_guards
+                .iter()
+                .map(|(provider, models)| {
+                    let rules: serde_json::Map<String, Value> = models
+                        .iter()
+                        .map(|(id, rule)| (id.clone(), rule.value()))
+                        .collect();
+                    (provider.clone(), Value::Object(rules))
+                })
+                .collect();
+            value["network"]["modelGuards"] = Value::Object(groups);
+        }
+        value
     }
 }
 #[derive(Clone, Debug)]
@@ -535,6 +578,50 @@ pub fn parse_guard_lenient(raw: &Value) -> ParsedGuard {
         },
         warnings,
     }
+}
+fn valid_guard_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != ANY_MODEL
+        && id.len() <= MAX_MODEL_GUARD_ID_BYTES
+        && trim(id) == id
+        && !matches!(id, "__proto__" | "constructor" | "prototype")
+        && !id.chars().any(|c| c.is_control() || matches!(c, ' ' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+}
+
+fn parse_model_guards(
+    raw: &Value,
+    warnings: &mut Vec<Warning>,
+) -> Option<BTreeMap<String, BTreeMap<String, GuardRule>>> {
+    let mut groups = BTreeMap::new();
+    let mut count = 0;
+    for (provider, models) in raw.as_object()? {
+        if !matches!(provider.as_str(), "claude" | "codex" | "opencode" | "zcode") {
+            return None;
+        }
+        let mut rules = BTreeMap::new();
+        for (id, value) in models.as_object()? {
+            count += 1;
+            if count > MAX_MODEL_GUARDS || (id != ANY_MODEL && !valid_guard_model_id(id)) {
+                return None;
+            }
+            let parsed = parse_guard_lenient(value);
+            let rule = if parsed.warnings.is_empty() {
+                parsed.rule
+            } else {
+                warn(
+                    warnings,
+                    WarningCode::GuardClosed,
+                    "network.modelGuards.rule",
+                );
+                GuardRule::closed()
+            };
+            rules.insert(id.clone(), rule);
+        }
+        if !rules.is_empty() {
+            groups.insert(provider.clone(), rules);
+        }
+    }
+    Some(groups)
 }
 fn model_name(raw: &str) -> bool {
     let b = raw.as_bytes();
@@ -876,6 +963,18 @@ pub fn parse(raw: &Value) -> Parsed {
                 WarningCode::LegacyGuardOverridden,
                 "network.guard",
             );
+        }
+    }
+    if let Some(raw) = network.and_then(|value| value.get("modelGuards")) {
+        if let Some(model_guards) = parse_model_guards(raw, &mut warnings) {
+            cfg.model_guards = model_guards;
+        } else {
+            warn(
+                &mut warnings,
+                WarningCode::GuardClosed,
+                "network.modelGuards",
+            );
+            cfg.model_guards_closed = true;
         }
     }
     if let Some(value) = raw.get("autoTitle") {

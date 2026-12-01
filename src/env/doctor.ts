@@ -28,7 +28,7 @@ import { codexInsideChatGPTApp, locateAllAsync, zcodeInsideApp } from './locate.
 import { loginShellPath } from './loginShell.js'
 import { zcodeCredsFile, zcodeLoginState } from './zcodeLogin.js'
 import type { NetCheck } from './net.js'
-import { checkNetwork, netLine } from './net.js'
+import { checkNetworkForModel, netLine } from './net.js'
 import { guardLine, guardOff } from '../core/guard.js'
 
 export type DoctorStatus = 'ok' | 'warn' | 'fail'
@@ -472,7 +472,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
     // Провайдеры проверяются разом: у каждого своя проба (и свой прокси), ждать их очередью незачем.
     const checks = await Promise.all(PROVIDERS.map((provider) => (deps.net
       ? deps.net(provider)
-      : checkNetwork(provider, deps.config.network[provider], deps.config.guard, { fresh: true }))))
+      : checkNetworkForModel(provider, deps.config, undefined, { fresh: true }))))
     for (const [i, provider] of PROVIDERS.entries()) {
       const check = checks[i] as NetCheck
       items.push({

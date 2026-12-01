@@ -15,6 +15,9 @@ import type { NewSessionSettings } from '../sessions/settings.js'
 import { DEFAULT_GUARD_COUNTRIES, defaultGuard, parseGuardLenient } from './guard.js'
 import type { GuardRule } from './guard.js'
 
+import { parseModelGuardsFile } from './modelGuard.js'
+import type { ModelGuards } from './modelGuard.js'
+
 export { DEFAULT_GUARD_COUNTRIES }
 export type { GuardRule }
 
@@ -51,6 +54,8 @@ export interface PultConfig {
    * По умолчанию — запретительный список Пульта (src/core/guard.ts), НЕ официальный список провайдеров.
    */
   guard: GuardRule
+  modelGuards: ModelGuards
+  modelGuardsClosed: boolean
   /** Сколько тёплый процесс (`--warm`) живёт без реплик, потом его снимает жнец. */
   warmTtlMs: number
   /** Сколько брокер ждёт человека, прежде чем ответить ОТКАЗОМ (инвариант 5). */
@@ -151,6 +156,8 @@ export function defaultConfig(): PultConfig {
       zcode: { ...DEFAULT_NETWORK_PROFILE },
     },
     guard: defaultGuard(),
+    modelGuards: {},
+    modelGuardsClosed: false,
     warmTtlMs: DEFAULT_WARM_TTL_MS,
     permTimeoutMs: DEFAULT_PERM_TIMEOUT_MS,
     subagentGraceMs: DEFAULT_SUBAGENT_GRACE_MS,
@@ -290,6 +297,14 @@ export function validateConfig(raw: unknown): { config: PultConfig; warnings: st
     cfg.guard = parsed.rule
   }
 
+  const modelGuards = net !== null && typeof net === 'object' && !Array.isArray(net) ? (net as Record<string, unknown>)['modelGuards'] : undefined
+  if (modelGuards !== undefined) {
+    const parsed = parseModelGuardsFile(modelGuards)
+    cfg.modelGuards = parsed.rules
+    cfg.modelGuardsClosed = parsed.closed
+    warnings.push(...parsed.warnings)
+  }
+
   if (o['autoTitle'] !== undefined) {
     if (typeof o['autoTitle'] === 'boolean') cfg.autoTitle = o['autoTitle']
     else warnings.push('config.json: autoTitle не true/false — взято значение по умолчанию')
@@ -399,8 +414,9 @@ export function loadConfig(file: string): LoadedConfig {
 
 /** Конфиг в форме файла: страж живёт в `network.guard`. */
 export function configToFile(cfg: PultConfig): Record<string, unknown> {
-  const { guard, ...rest } = cfg
-  return { ...rest, network: { ...cfg.network, guard: { mode: guard.mode, countries: [...guard.countries] } } }
+  const { guard, modelGuards, modelGuardsClosed, ...rest } = cfg
+  return { ...rest, network: { ...cfg.network, guard: { mode: guard.mode, countries: [...guard.countries] },
+    ...(modelGuardsClosed ? { modelGuards: null } : Object.keys(modelGuards).length ? { modelGuards } : {}) } }
 }
 
 export function writeConfig(file: string, cfg: PultConfig): void {
@@ -453,7 +469,15 @@ export function writeUpdatesCheck(file: string, check: boolean): void {
  * каждом старте. Правило сюда приходит уже проверенным (`parseGuardStrict`).
  */
 export function writeNetworkGuard(file: string, rule: GuardRule): void {
-  writeConfigSubtree(file, 'network', (prev) => ({ ...prev, guard: { mode: rule.mode, countries: [...rule.countries] } }), 'правило стража сети не записано', ['guardCountries'])
+  writeNetworkGuards(file, rule)
+}
+
+export function writeNetworkGuards(file: string, guard?: GuardRule, modelGuards?: ModelGuards): void {
+  writeConfigSubtree(file, 'network', (prev) => ({
+    ...prev,
+    ...(guard === undefined ? {} : { guard }),
+    ...(modelGuards === undefined ? {} : { modelGuards }),
+  }), 'правила стража сети не записаны', guard === undefined ? [] : ['guardCountries'])
 }
 
 /**

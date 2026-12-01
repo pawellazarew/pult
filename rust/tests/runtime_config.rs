@@ -130,6 +130,56 @@ fn no_proxy_normalizes_wildcards_deduplicates_and_uses_js_whitespace() {
     );
 }
 #[test]
+fn exact_model_then_provider_wide_then_global_country_rules() {
+    let input = json!({"network": {
+        "guard":{"mode":"allow","countries":["DE"]},
+        "modelGuards":{
+            "claude":{"opus":{"mode":"allow","countries":["FI"]},"*":{"mode":"deny","countries":["US"]}},
+            "zcode":{"*":{"mode":"allow","countries":["CA"]}},
+            "codex":{"broken":{"mode":"deny","countries":["BAD"]}}
+        }
+    }});
+    let parsed = parse(&input);
+    let config = parsed.config;
+    for (provider, model, expected_mode, country, select) in [
+        ("claude", Some("opus"), GuardMode::Allow, "FI", true),
+        ("claude", Some("Opus"), GuardMode::Deny, "US", true),
+        ("zcode", None, GuardMode::Allow, "CA", true),
+        ("codex", Some("opus"), GuardMode::Allow, "DE", false),
+    ] {
+        let (rule, match_route) = config.network_rule_for_model(provider, model);
+        assert_eq!(
+            (rule.mode, rule.countries, match_route),
+            (expected_mode, vec![country.to_owned()], select)
+        );
+    }
+    assert!(
+        config
+            .network_rule_for_model("codex", Some("broken"))
+            .0
+            .countries
+            .is_empty()
+    );
+    assert_eq!(parsed.warnings[0].field, "network.modelGuards.rule");
+    let encoded = config.to_file();
+    assert_eq!(
+        encoded["network"]["modelGuards"]["zcode"],
+        input["network"]["modelGuards"]["zcode"]
+    );
+    for bad in [
+        Value::Null,
+        json!({"claude":{"constructor":{"mode":"deny","countries":[]}}}),
+        json!({"extra":{}}),
+    ] {
+        let parsed =
+            parse(&json!({"network":{"guard":{"mode":"deny","countries":[]},"modelGuards":bad}}));
+        assert!(parsed.config.model_guards_closed);
+        let closed = parsed.config.network_rule_for_model("claude", Some("opus"));
+        assert_eq!(closed, (GuardRule::closed().as_network_rule(), false));
+    }
+}
+
+#[test]
 fn malformed_new_guard_is_closed_instead_of_legacy_or_default_fallback() {
     for guard in [
         Value::Null,

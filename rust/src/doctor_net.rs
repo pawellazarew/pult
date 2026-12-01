@@ -145,6 +145,7 @@ pub(super) async fn check(
     let profile = provider.profile(config);
     let mode = mode(profile.mode);
     let provider = provider.name();
+    let (rule, match_route) = config.network_rule_for_model(provider, None);
     let mut proxy = None;
     let mut loc = None;
     let mut fell_back = false;
@@ -160,7 +161,11 @@ pub(super) async fn check(
     } else {
         loc = trace(&bin, provider, Some(&profile.proxy), exec).await?;
         proxy = Some(profile.proxy.as_str());
-        if loc.is_some() {
+        if loc.is_some()
+            && (profile.mode == NetMode::Required
+                || !match_route
+                || net::guard_verdict(&rule, loc.as_deref()).0)
+        {
             path = "proxy"
         } else if profile.mode == NetMode::Required {
             reason = "proxy_dead"
@@ -173,7 +178,7 @@ pub(super) async fn check(
     }
     let mut ok = false;
     if reason == "ok" {
-        let (allow, r) = net::guard_verdict(&config.guard.as_network_rule(), loc.as_deref());
+        let (allow, r) = net::guard_verdict(&rule, loc.as_deref());
         ok = allow;
         reason = match r {
             net::Reason::Ok => "ok",
@@ -220,7 +225,7 @@ pub(super) async fn check(
         .data(json!({"mode":mode,"path":path,"loc":loc,"reason":reason,"ms":ms,"checkedAt":now()}));
     item.title = t.t("Сеть {0}", &[provider]);
     if !ok {
-        let countries = config.guard.countries.join(",");
+        let countries = rule.countries.join(",");
         let location = loc.clone().unwrap_or_else(|| t.t("неизвестен", &[]));
         let config_path = display.join("config.json").display().to_string();
         item.fix=Some(match reason{"no_proxy"=>t.t("network.{0}.mode = \"required\" без proxy — ходы запрещены: укажи network.{1}.proxy или поставь mode = \"off\" в {2}",&[provider,provider,&config_path]),"proxy_dead"=>if let Some(proxy)=proxy.filter(|s|!s.is_empty()){t.t("подними прокси {0} или поставь network.{1}.mode = \"auto\" в {2}",&[&redact(proxy),provider,&config_path])}else{t.t("укажи network.{0}.proxy или поставь network.{1}.mode = \"off\" в {2}",&[provider,provider,&config_path])},"not_allowed_country"=>t.t("выход {0} не в списке разрешённых ({1}): смени выход VPN или правило — «Настройки» → «Страж сети», pult net guard",&[&location,&countries]),_=>t.t("подними VPN: выход {0}, список-страж {1}",&[&location,&countries])});

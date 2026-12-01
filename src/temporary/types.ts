@@ -92,7 +92,7 @@ export interface TemporaryLimits {
 export interface TemporaryServiceOptions {
   factory: TemporaryTransportFactory
   capabilities(): Promise<readonly TemporaryCapability[]>
-  beforeTurn(provider: TemporaryProvider, id: string): Promise<void>
+  beforeTurn(provider: TemporaryProvider, id: string, model?: string): Promise<void>
   /** Dedicated, non-project directory. No chat data is written here. */
   workspaceRoot?: string
   limits?: Partial<TemporaryLimits>

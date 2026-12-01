@@ -31,7 +31,7 @@ import type { Logger } from '../../core/log.js'
 import { redactString } from '../../core/log.js'
 import { createLineSplitter } from '../../core/ndjson.js'
 import { buildChildEnv } from '../../env/allowlist.js'
-import { checkNetwork, netGeneration, netRefusal, noProxyValue } from '../../env/net.js'
+import { checkNetworkForModel, netGeneration, netRefusal, noProxyValue } from '../../env/net.js'
 import type { NetCheck } from '../../env/net.js'
 import type { SessionRecord } from '../../sessions/registry.js'
 import type {
@@ -122,7 +122,7 @@ export interface ZcodeAdapterOptions extends AdapterDeps {
   /** Путь к `zcode` (node-скрипт с shebang — запускается напрямую). Тест подсовывает фальшивый CLI. */
   bin: string
   /** Инъекция стража сети: тест не ходит в сеть вообще. */
-  netCheck?: (provider: 'zcode') => Promise<NetCheck>
+  netCheck?: (provider: 'zcode', model?: string) => Promise<NetCheck>
   now?: () => number
 }
 
@@ -163,8 +163,7 @@ export function createZcodeAdapter(opts: ZcodeAdapterOptions): ProviderAdapter {
     emit({ sessionId, provider: 'zcode', kind: 'status.changed', data: { status: s, ...extra } })
 
   const netProbe = opts.netCheck
-    ?? ((provider: 'zcode'): Promise<NetCheck> =>
-      checkNetwork(provider, config.network[provider], config.guard, {}))
+    ?? ((provider: 'zcode', model?: string): Promise<NetCheck> => checkNetworkForModel(provider, config, model))
   /** Поколение правил сети, при котором сессия последний раз проходила стража. */
   const netSeen = new WeakMap<Live, number>()
 
@@ -229,6 +228,7 @@ export function createZcodeAdapter(opts: ZcodeAdapterOptions): ProviderAdapter {
     if (!l.started || now() - l.lastTurnAt > IDLE_RECHECK_MS || netSeen.get(l) !== netGeneration()) {
       const gen = netGeneration()
       const check = await netProbe('zcode')
+      if (gen !== netGeneration()) return fail('blocked_network', 'network guard changed during the check')
       if (!check.ok) {
         emitL({
           sessionId: name, provider: 'zcode', kind: 'net.blocked',
