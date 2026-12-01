@@ -127,6 +127,47 @@ fn recorded_simple_turn_matches_independent_journal_shapes() {
     );
 }
 #[test]
+fn recorded_child_lifecycle_closes_original_node_and_keeps_parent_text() {
+    let batches = play("04-subagent.jsonl");
+    assert!(batches.iter().all(|batch| batch.fault.is_none()));
+    let mut lifecycle = batches
+        .iter()
+        .flat_map(|batch| &batch.drafts)
+        .filter(|draft| matches!(draft.kind, Kind::AgentSpawned | Kind::AgentFinished));
+    let opened = lifecycle.next().unwrap();
+    let closed = lifecycle.next().unwrap();
+    assert!(lifecycle.next().is_none());
+    assert_eq!(opened.kind, Kind::AgentSpawned);
+    assert_eq!(opened.data["subagentType"], "/root/ping");
+    assert_eq!(closed.kind, Kind::AgentFinished);
+    assert_eq!(closed.data["toolUseId"], opened.data["toolUseId"]);
+    assert_eq!(closed.data["agentThreadId"], opened.data["agentThreadId"]);
+    assert_eq!(closed.data["status"], "completed");
+
+    let frames = fixture("04-subagent.jsonl");
+    let thread = &frames
+        .iter()
+        .find(|frame| frame["method"] == "turn/started")
+        .unwrap()["params"]["threadId"];
+    let expected_text = frames
+        .iter()
+        .filter(|frame| {
+            frame["method"] == "item/completed"
+                && &frame["params"]["threadId"] == thread
+                && frame["params"]["item"]["type"] == "agentMessage"
+        })
+        .map(|frame| frame["params"]["item"]["text"].as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let terminal = batches
+        .iter()
+        .find_map(|batch| batch.terminal.as_ref())
+        .unwrap();
+    assert!(terminal.ok);
+    assert_eq!(terminal.text.as_deref(), Some(expected_text.as_str()));
+}
+
+#[test]
 fn recorded_permission_decline_maps_tool_outcome_without_deciding_permissions() {
     let batches = play("02-permission-decline.jsonl");
     let calls: Vec<_> = batches

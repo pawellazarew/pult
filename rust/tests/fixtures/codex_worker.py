@@ -178,6 +178,33 @@ for line in sys.stdin:
             ident = 'permit-' + turn
             permissions[ident] = thread
             send({'id': ident, 'method': 'item/commandExecution/requestApproval', 'params': {'threadId': thread, 'turnId': turn, 'itemId': 'tool-' + turn, 'command': 'true'}})
+        elif behavior in ('subagent', 'subagent-open', 'subagent-unmatched', 'subagent-nested', 'subagent-open-wait'):
+            child = 'child-' + turn
+            child_turn = 'turn-' + child
+            activity = {'type': 'subAgentActivity', 'id': 'spawn-' + turn,
+                        'kind': 'started', 'agentThreadId': child, 'agentPath': '/root/checker'}
+            notification('item/started', thread, turn, item=activity)
+            notification('item/completed', thread, turn, item=activity)
+            notification('turn/started', child, child_turn, turn={'id': child_turn, 'status': 'inProgress'})
+            if behavior == 'subagent-nested':
+                notification('item/started', child, child_turn, item={
+                    **activity, 'id': 'spawn-nested-' + turn, 'agentThreadId': 'nested-' + turn})
+            wait_item = {'type': 'collabAgentToolCall', 'id': 'wait-' + turn, 'tool': 'wait',
+                         'status': 'inProgress', 'senderThreadId': thread, 'receiverThreadIds': []}
+            notification('item/started', thread, turn, item=wait_item)
+            completion = {**activity, 'id': 'close-' + turn, 'kind': 'completed'}
+            notification('item/started', thread, turn, item=completion)
+            if behavior != 'subagent-open':
+                notification('item/completed', child, child_turn,
+                    item={'type': 'agentMessage', 'id': 'child-answer-' + turn,
+                          'text': 'child-only text', 'phase': 'final_answer'})
+                notification('turn/completed', child, child_turn, turn={'id': child_turn, 'status': 'completed'})
+                if behavior == 'subagent-unmatched':
+                    completion['agentThreadId'] = 'unrelated-' + turn
+                notification('item/completed', thread, turn, item=completion)
+                if behavior != 'subagent-open-wait':
+                    notification('item/completed', thread, turn, item={**wait_item, 'status': 'completed'})
+            finish(thread, text='parent final')
         elif behavior == 'background':
             notification('item/started', thread, turn, item={'type': 'commandExecution', 'id': 'background-' + turn, 'command': 'background', 'cwd': str(home)})
             finish(thread, text='unsupported background')

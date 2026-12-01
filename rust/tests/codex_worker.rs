@@ -1430,6 +1430,62 @@ case!(
         assert_gone(home.path());
     }
 );
+case!(incomplete_or_nested_subagent_work_waits_for_host_cleanup, {
+    for prompt in [
+        "subagent-open",
+        "subagent-unmatched",
+        "subagent-nested",
+        "subagent-open-wait",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let sink = Arc::new(MemorySink::default());
+        let host = host(home.path(), sink.clone());
+        let other = snapshot(home.path(), "other", Approval::Ask);
+        let b = worker(&host, home.path(), &other, None, true);
+        let tb = ticket(&other);
+        let held = b.start(tb.clone(), other, "hold".into()).await.unwrap();
+
+        let parent = snapshot(home.path(), "parent", Approval::Ask);
+        let a = worker(&host, home.path(), &parent, None, true);
+        let ta = ticket(&parent);
+        match a.start(ta.clone(), parent.clone(), prompt.into()).await {
+            Ok(started) => assert!(matches!(
+                started.done.await.outcome(),
+                Outcome::Failure { code, .. } if code == "unsupported_background"
+            )),
+            Err(error) => assert_eq!(error.code, "unsupported_background"),
+        }
+        let mut closed = Box::pin(a.close(ta));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut closed)
+                .await
+                .is_err()
+        );
+        assert_eq!(host.status(), HostStatus::Retiring);
+        assert!(host.unsupported_background());
+        assert!(
+            a.start(ticket(&parent), parent, "next".into())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            sink.events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "agent.finished"),
+            prompt == "subagent-open-wait"
+        );
+
+        std::fs::write(home.path().join("release"), "yes").unwrap();
+        assert_eq!(held.done.await.outcome(), &Outcome::Success);
+        b.close(tb).await.unwrap();
+        closed.await.unwrap();
+        assert_eq!(host.status(), HostStatus::Stopped);
+        assert_gone(home.path());
+    }
+});
+
 struct Stash(Arc<Mutex<Option<pult_core::codex_worker::ScopedResponder>>>);
 impl pult_core::codex_worker::ApprovalHandler for Stash {
     fn handle(&self, context: pult_core::codex_worker::ApprovalContext) -> Task<()> {

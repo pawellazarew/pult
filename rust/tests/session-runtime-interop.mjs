@@ -142,6 +142,32 @@ try {
     assert.notDeepEqual(identity(selectedProvider), retained.installation)
     assert.deepEqual((await client.request('daemon.status')).providerInstallations.codex, retained, 'status must retain the selected runtime snapshot after a same-path update')
   })
+  await check('Codex subagent lifecycle is visible in the persisted tree', async () => {
+    await client.request('agent.prompt', { name: 'one', text: 'subagent' })
+    await until(async () => {
+      const current = (await client.request('agent.list')).sessions.find(row => row.name === 'one')
+      const phases = journal().filter(row => row.sessionId === 'one' && row.kind === 'status.changed')
+      assert.notEqual(phases.at(-1)?.data.errorCode, 'unsupported_background', 'foreground subagent was rejected on the shared daemon host')
+      return current.status === 'idle'
+    }, 'subagent turn did not finish')
+    const events = journal().filter(row => row.sessionId === 'one')
+    const opened = events.filter(row => row.kind === 'agent.spawned')
+    const closed = events.filter(row => row.kind === 'agent.finished')
+    assert.equal(opened.length, 1)
+    assert.equal(closed.length, 1)
+    assert.equal(closed[0].data.toolUseId, opened[0].data.toolUseId)
+    assert.equal(closed[0].data.agentThreadId, opened[0].data.agentThreadId)
+    assert.equal(closed[0].data.status, 'completed')
+    const tree = await client.request('agent.tree', { name: 'one' })
+    const child = tree.roots.find(node => node.kind === 'agent')
+    assert.equal(child.id, opened[0].data.toolUseId)
+    assert.equal(child.status, 'done')
+    assert.equal(child.subagentType, '/root/checker')
+    const final = events.filter(row => row.kind === 'message.done').at(-1)
+    assert.equal(final.data.text, 'parent final')
+    assert.ok(!events.some(row => row.data?.text === 'child-only text'))
+    assert.equal((await client.request('daemon.status')).nativeRuntime.hosts, 1)
+  })
   await check('permission resolution is durable and rejects input rewriting', async () => {
     await client.request('agent.prompt', { name: 'ask', text: 'permit' })
     let card
