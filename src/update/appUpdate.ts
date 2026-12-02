@@ -477,6 +477,7 @@ export interface ShellHello {
 }
 
 export interface AppUpdaterOptions {
+  externallyManaged?: boolean
   paths: PultPaths
   config: PultConfig
   logger: Logger
@@ -1371,7 +1372,7 @@ export function createAppUpdater(o: AppUpdaterOptions): AppUpdater {
       })
     }
   }
-  const ready: Promise<void> = (existsSync(o.paths.apps) ? recover() : Promise.resolve())
+  const ready: Promise<void> = o.externallyManaged ? Promise.resolve() : (existsSync(o.paths.apps) ? recover() : Promise.resolve())
     .catch((e: unknown) => { o.logger.error('восстановление обновления окна упало', { error: (e as Error).message }) })
     .then(() => { armPending() })
 

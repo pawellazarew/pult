@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
 import type { PultPaths } from '../core/paths.js'
+import { readActiveRuntime } from '../env/nodeBin.js'
 import { cmd } from '../env/fixCmd.js'
 import type { DoctorItem } from '../env/doctor.js'
 import { serviceContext } from './context.js'
@@ -22,6 +23,8 @@ export const EXIT_CONFIG = 78
 // Команды починки — через cmd(): окно рисует моноширинный блок и кнопку «копировать» только по
 // fixCmd, а голый `fix` показывает прозой. С плейсхолдером (<другое имя>) — проза: копировать нечего.
 function nodePathItem(paths: PultPaths): DoctorItem {
+  const own = readActiveRuntime(paths.runtimeActive)
+  if (own) return { id: 'service.node', title: t('Node для службы'), status: 'ok', detail: own }
   let saved = ''
   try { saved = (readFileSync(paths.nodePath, 'utf8').split('\n')[0] ?? '').trim() } catch { /* нет файла */ }
   if (!saved) {

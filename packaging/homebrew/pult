@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+# Homebrew links this executable from its bin directory.
+self=$0
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case "$target" in /*) self=$target ;; *) self=$(dirname "$self")/$target ;; esac
+done
+resources=$(cd "$(dirname "$self")" && pwd -P)
+home_dir=${PULT_HOME:-"$HOME/.pult"}
+version=$(cat "$resources/version")
+if [ "$(readlink "$home_dir/current" || :)" != "versions/$version" ] || [ ! -x "$home_dir/bin/pult" ] || [ ! -x "$(cat "$home_dir/runtime/active" 2>/dev/null || :)" ]; then
+  "$resources/node/bin/node" "$resources/activate.mjs"
+fi
+exec "$home_dir/bin/pult" "$@"

@@ -831,6 +831,22 @@ ${prepared.plan.command}` }
 
 async function boot(): Promise<void> {
   refreshLanguage(process.env['PULT_HOME'] || path.join(app.getPath('home'), '.pult'), app.getLocale())
+  const bundledCli = path.join(process.resourcesPath, 'homebrew/pult')
+  if (app.isPackaged && existsSync(bundledCli)) {
+    const run = async (args: string[]): Promise<void> => {
+      const result = await execAsync(bundledCli, args, { timeoutMs: 180_000 })
+      if (result.status !== 0) throw new Error(result.stderr || result.error || result.stdout)
+    }
+    await run(['--version'])
+    const home = process.env['PULT_HOME'] || path.join(app.getPath('home'), '.pult')
+    const preference = path.join(home, 'homebrew-login-prompt')
+    if (!existsSync(preference) && !existsSync(path.join(app.getPath('home'), 'Library/LaunchAgents/dev.pult.daemon.plist'))) {
+      const answer = await dialog.showMessageBox({ type: 'question', message: tr('Запускать Пульт при входе в систему?'),
+        buttons: [tr('Включить автозапуск'), tr('Только по запросу')], defaultId: 1, cancelId: 1 })
+      if (answer.response === 0) await run(['daemon', 'install'])
+      writeFileSync(preference, String(answer.response), { mode: 0o600 })
+    }
+  }
   const located = locatePackage(process.env, realFs, { packaged: app.isPackaged })
   if ('error' in located) {
     // В лог тоже: диалог в безголовом прогоне (check-app) никто не видит, а причина нужна.
@@ -859,7 +875,8 @@ async function boot(): Promise<void> {
     setPackageLanguage = locale.setLanguage
     setPackageLanguage(getLanguage())
   } catch { /* older packages predate localization */ }
-  const nodePath = resolveNode(process.env, paths.nodePath, realFs)
+  const nodePath = (app.isPackaged && existsSync(bundledCli) ? path.join(process.resourcesPath, 'homebrew/node/bin/node') : null)
+    ?? resolveNode(process.env, paths.nodePath, realFs)
   const locate = await load<typeof import('../../src/env/locate.js')>('env/locate.js')
   const login = await load<typeof import('../../src/env/loginShell.js')>('env/loginShell.js')
   const maintenanceInfo = { home: paths.home, packageRoot: pkg, node: nodePath, logs: paths.logs, serviceLog: paths.serviceLog }

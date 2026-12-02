@@ -218,6 +218,17 @@ macOS asks for microphone access. Temporary audio is removed after transcription
 
 ## Install
 
+### Homebrew on Apple Silicon
+
+For releases with a published cask in `pawellazarew/homebrew-tap`:
+
+```sh
+brew install --cask pawellazarew/tap/pult
+open -a Pult
+```
+
+The first launch sets up the CLI and private Node and offers to start the daemon at login. Update with `brew upgrade --cask pult`. When migrating from the script installer, finish active turns, quit Pult and move the existing Pult.app aside before installing the cask. Keep `~/.pult` for your chats and settings.
+
 The installer lists the five most recent stable releases. Type a number, press Enter for the newest,
 or type `q` to exit. Without a terminal, the installer picks the newest release.
 

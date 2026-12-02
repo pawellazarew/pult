@@ -137,6 +137,9 @@ export function UpdatesSection({ panel, auto, onAuto }: {
   auto: boolean | null
   onAuto(on: boolean): void
 }): ReactElement {
+  if (panel.status?.managedBy === 'homebrew') return <section className="settings-sec" data-testid="settings-updates">
+    <h3>{t("Обновления")} · Homebrew</h3><code>brew upgrade --cask pult</code>
+  </section>
   const v = updateSection(panel.status, panel.windowVersion, { checking: panel.checking, error: panel.error }, panel.now)
   const tone = v.state === 'error' || v.state === 'failed' || v.state === 'bad' ? ' upd-warn' : v.state === 'available' ? ' upd-new' : ''
   // 0.3.16: окно обновляется той же кнопкой; строка про окно — только когда с ним что-то не так.

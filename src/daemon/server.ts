@@ -47,7 +47,7 @@ import { createTemporaryProviderFactory, readTemporaryProviderCapabilities } fro
 import { TemporaryChatError } from '../temporary/types.js'
 import type { TemporaryCapability, TemporaryChatService, TemporaryConfigureRequest, TemporaryDraftRequest, TemporaryIdentity, TemporaryPromptRequest, TemporaryReadRequest, TemporaryServiceOptions, TemporaryStartRequest } from '../temporary/types.js'
 import { rotateToken, tokenEquals } from '../core/token.js'
-import { VERSION } from '../core/version.js'
+import { BREW_UPGRADE, HOMEBREW_MANAGED, VERSION } from '../core/version.js'
 import { createClaudeAdapter } from '../adapters/claude/adapter.js'
 import { codexNetworkEnv, createCodexAdapter, shellJoin } from '../adapters/codex/adapter.js'
 import { createZcodeAdapter } from '../adapters/zcode/adapter.js'
@@ -807,12 +807,14 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
     // Тестовый демон готовит в фоне только со швом подготовки или в сквозном прогоне с «релизом» из папки.
     ...(opts.testMode && !opts.updates?.spawnStage && !process.env['PULT_TEST_UPDATE_DIR'] ? { stage: false } : {}),
     ...(opts.updates ?? {}),
+    ...(HOMEBREW_MANAGED ? { schedule: false, stage: false } : {}),
   })
   updaterRef = updater
   const liveChannel: LiveChannel = createLiveChannel({ phase: (name) => manager.phase(name), names: () => manager.phaseNames() })
   liveRef = liveChannel
   // 0.3.4: окно обновляется само — демон качает, проверяет и меняет Pult.app, сессии не трогаются.
   const appUpdater: AppUpdater = createAppUpdater({
+    externallyManaged: HOMEBREW_MANAGED,
     paths, config, logger,
     testMode: opts.testMode === true,
     ...(opts.updates?.keys ? { keys: opts.updates.keys } : {}),
@@ -852,6 +854,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
   let continuing: { to: string } | null = null
   /** Статус канала вместе с окном: одним объектом в `update.*` и `daemon.status.update`. */
   const updateStatus = (u: UpdateStatus = updater.status(), conn?: Connection): UpdateStatus => {
+    if (HOMEBREW_MANAGED) return { managedBy: 'homebrew', current: VERSION, enabled: false, available: false, latest: null, checking: false, checkedAt: null, error: null, failure: null, bad: false, apply: { state: 'idle' } }
     const app = appUpdater.status()
     const here = hereOf(conn, app.path)
     const stale = conn?.client === 'shell' && conn.app ? appUpdater.isStale(conn.app) : null
@@ -887,7 +890,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
       continuing = null
     }
   }
-  void continueApply()
+  if (!HOMEBREW_MANAGED) void continueApply()
   /** Спрашивающее окно — из поставленного бандла? Только для оболочки с путём. */
   const hereOf = (conn: Connection | undefined, app: string | null): boolean | null =>
     conn?.client === 'shell' && conn.app?.execPath && app ? insideApp(conn.app.execPath, app) : null
@@ -2126,7 +2129,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
     // 0.3.4: первый вызов интерфейса окна — окно готово (обновление окна ждёт этого, а не одного hello main).
     if (conn.client === 'shell' && conn.app && !conn.rendererSeen && RENDERER_METHODS.has(req.method)) {
       conn.rendererSeen = true
-      appUpdater.onShellReady(conn.app)
+      if (!HOMEBREW_MANAGED) appUpdater.onShellReady(conn.app)
     }
 
     if (req.method.startsWith('temporary.')) {
@@ -2186,6 +2189,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
         return
 
       case 'update.check': {
+        if (HOMEBREW_MANAGED) { send({ id: req.id, result: updateStatus() }); return }
         // Без параметров — ручная «Проверить сейчас». `ifOlderThanMs` — просьба окна по фокусу: демон сам решает,
         // идти ли в сеть (автопроверка включена, последняя попытка старше, не чаще раза в 10 минут).
         const older = params['ifOlderThanMs']
@@ -2198,6 +2202,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
       }
 
       case 'update.apply': {
+        if (HOMEBREW_MANAGED) { fail(ERROR_CODES.invalidParams, BREW_UPGRADE); return }
         if (params['force'] !== undefined && typeof params['force'] !== 'boolean') { fail(ERROR_CODES.invalidParams, 'update.apply: force — true или false'); return }
         const target = params['target']
         if (target !== undefined && target !== 'package' && target !== 'app' && target !== 'all') { fail(ERROR_CODES.invalidParams, "update.apply: target — 'all', 'package' или 'app'"); return }
@@ -2573,7 +2578,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
             // 0.3.4: оболочка называет свою версию и путь — обновление окна ждёт hello НОВОЙ версии.
             if (conn.client === 'shell' && role === 'owner') {
               conn.app = shellHelloOf(msg['app'])
-              appUpdater.onShellHello(conn.app)
+              if (!HOMEBREW_MANAGED) appUpdater.onShellHello(conn.app)
             }
             socket.write(encodeLine({
               type: 'hello_ok',

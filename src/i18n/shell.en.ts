@@ -1,4 +1,7 @@
 export const shellEn: Readonly<Record<string, string>> = {
+  "Запускать Пульт при входе в систему?": "Start Pult when you log in?",
+  "Включить автозапуск": "Start at login",
+  "Только по запросу": "On demand",
   "Неверная команда": "Invalid command",
   "Браузер занят; повтори действие": "Browser is busy; try again",
   "Крупный кадр превышает предел качества": "Large frame exceeds the quality budget",
