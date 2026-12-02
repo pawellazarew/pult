@@ -1,0 +1,20 @@
+cask "pult" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/pawellazarew/pult/releases/download/v#{version}/Pult-#{version}-homebrew-arm64.zip"
+  name "Pult"
+  desc "Control local coding agents from one desktop window"
+  homepage "https://github.com/pawellazarew/pult"
+
+  depends_on arch: :arm64
+
+  app "Pult.app"
+  binary "#{appdir}/Pult.app/Contents/Resources/homebrew/pult"
+
+  caveats <<~EOS
+    Open Pult to finish setup. If you previously installed Pult manually,
+    quit and move the old Pult.app aside before installing the cask.
+    To remove an enabled login service, run pult daemon uninstall first.
+  EOS
+end

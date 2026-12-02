@@ -1052,12 +1052,12 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
    * Открыть черновик (§3.1): в этой папке (или без папки — «Где работаем?»). Пустой черновик той же папки не дублируется —
    * фокус возвращается в него. Ссылка всегда заводит новый черновик `origin: link`.
    */
-  const openDraft = (cwd: string | null, link?: NewSessionPrefill): void => {
+  const openDraft = (cwd: string | null, link?: NewSessionPrefill, provider?: DraftChat['provider']): void => {
     showConversation()
     temporaryChats.activate(null)
     setMobileNavOpen(false)
     if (!link) {
-      const same = drafts.find((x) => x.origin.kind === 'user' && x.cwd === cwd && draftEmpty(x) && !foreignDrafts.has(x.id))
+      const same = drafts.find((x) => x.origin.kind === 'user' && (!provider || x.provider === provider) && x.cwd === cwd && draftEmpty(x) && !foreignDrafts.has(x.id))
       if (same) {
         if (activeDraft !== same.id) { leaveDraft(); setActiveDraft(same.id) }
         setDraftMenuReset((n) => n + 1)
@@ -1066,11 +1066,12 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
       }
     }
     const env = envFor(cwd)
-    const d = fitEffort(createDraft({
+    const fresh = createDraft({
       cwd,
       origin: link ? { kind: 'link', ...(link.provider ? { provider: link.provider } : {}), ...(link.pathRejected ? { pathRejected: true } : {}) } : { kind: 'user' },
       ...(link?.prompt ? { text: link.prompt } : {}),
-    }, env), providers)
+    }, env)
+    const d = fitEffort(provider ? resolveDraft({ ...fresh, provider, picked: { ...fresh.picked, provider: true } }, env) : fresh, providers)
     const prev = activeDraftRef.current
     setDrafts((ds) => [d, ...ds.filter((x) => x.id !== prev || !draftEmpty(x))])
     setActiveDraft(d.id)
@@ -1899,6 +1900,10 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
           <section className="conv"><header className="conv-head"><div className="conv-title"><h2>{tr("Пульт")}</h2></div>{workspaceActions}</header>
             <div className="conv-empty" data-testid="conv-empty">
               <h3>{conn.state !== 'up' ? tr('Жду демона') : agents.length ? tr('Открой сессию слева') : tr('Здесь будет разговор')}</h3>
+              {conn.state === 'up' && !agents.length && providers && (['codex', 'claude', 'zcode'] as const).filter(p => providers[p]?.state === 'ready').map(p =>
+                <button key={p} type="button" className="btn btn-primary" onClick={() => openDraft(null, undefined, p)}>
+                  {p} · {tr('Создать чат')}
+                </button>)}
               <div>{agents.length
                 ? tr('Выбери беседу слева. Вверху списка — агенты, которые ждут ответа, затем работающие и недавние.')
                 : tr('Нажми «Новый чат» и напиши, что сделать — папка и настройки уже подставлены. Разрешения всех чатов собираются в Inbox справа.')}</div>

@@ -335,10 +335,19 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   })
 
   // --- CLI -------------------------------------------------------------------
-  const requiredTools: ToolName[] = ['claude', 'codex', 'opencode', 'zcode', 'node']
+  const optionalToolMessage = t('Не установлен · можно подключить при необходимости')
+  const selected = deps.config.newSession.defaults.provider
+  if (!PROVIDERS.some(provider => tools[provider]?.path)) {
+    items.push({ id: 'providers.missing', title: 'CLI', status: 'fail', detail: t('Установи CLI провайдера, чтобы начать чат.') })
+  }
   for (const name of Object.keys(tools) as ToolName[]) {
     const t = tools[name]
-    if (t) items.push(toolItem(t, requiredTools.includes(name), deps.home ?? homedir(), deps.linkState ?? defaultLinkState))
+    if (!t) continue
+    const provider = PROVIDERS.some(provider => provider === name)
+    const item = toolItem(t, name === selected, deps.home ?? homedir(), deps.linkState ?? defaultLinkState)
+    if (!t.path && name !== selected && (provider || name === 'node' || name === 'npm')) {
+      items.push({ id: item.id, title: item.title, status: 'ok', detail: optionalToolMessage })
+    } else items.push(item)
   }
 
   // --- вход ------------------------------------------------------------------
@@ -421,14 +430,11 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   if (deps.codexConfig) items.push(...codexNetworkItems(deps.codexConfig))
 
   const opencode = tools.opencode
-  items.push({
+  if (opencode?.path) items.push({
     id: 'login.opencode',
     title: t('Вход opencode'),
-    status: opencode?.path ? 'ok' : 'warn',
-    detail: opencode?.path
-      ? t('проверяется только наличие CLI: ключи opencode живут в его конфиге, отдельной команды входа Пульт не дёргает')
-      : t('CLI не найден — проверять нечего'),
-    ...(opencode?.path ? {} : cmd('brew install sst/tap/opencode')),
+    status: 'ok',
+    detail: t('проверяется только наличие CLI: ключи opencode живут в его конфиге, отдельной команды входа Пульт не дёргает'),
   })
 
   // --- вход zcode ------------------------------------------------------------
@@ -470,10 +476,11 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   })
   if (!deps.skipNet) {
     // Провайдеры проверяются разом: у каждого своя проба (и свой прокси), ждать их очередью незачем.
-    const checks = await Promise.all(PROVIDERS.map((provider) => (deps.net
+    const installed = PROVIDERS.filter(provider => tools[provider]?.path || provider === selected)
+    const checks = await Promise.all(installed.map((provider) => (deps.net
       ? deps.net(provider)
       : checkNetworkForModel(provider, deps.config, undefined, { fresh: true }))))
-    for (const [i, provider] of PROVIDERS.entries()) {
+    for (const [i, provider] of installed.entries()) {
       const check = checks[i] as NetCheck
       items.push({
         id: `net.${provider}`,

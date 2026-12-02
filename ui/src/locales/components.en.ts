@@ -1,5 +1,6 @@
 /** English translations of application-owned component text. Placeholder values remain untouched. */
 export const componentsEn: Readonly<Record<string, string>> = {
+  "Создать чат": "Create chat",
   "Потоки": "Flows",
   "К беседам": "Back to chats",
   "Редактор флоу": "Workflow editor",

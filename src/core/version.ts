@@ -16,6 +16,8 @@ function read(): string {
 }
 
 export const VERSION: string = read()
+export const HOMEBREW_MANAGED = VERSION.endsWith('+homebrew')
+export const BREW_UPGRADE = 'brew upgrade --cask pult'
 
 /**
  * `app.minVersion` в latest.json. С 0.3.16 окно выходит с тем же номером, что пакет (shell/package.json = package.json,

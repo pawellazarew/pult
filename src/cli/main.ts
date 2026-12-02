@@ -15,7 +15,7 @@ import type { PultEvent } from '../core/events.js'
 import { coversDir, ensureLayout, paths as resolvePaths } from '../core/paths.js'
 import type { PultPaths } from '../core/paths.js'
 import type { DaemonStatus } from '../core/rpc.js'
-import { VERSION } from '../core/version.js'
+import { BREW_UPGRADE, HOMEBREW_MANAGED, VERSION } from '../core/version.js'
 import { formatDoctor, runDoctor } from '../env/doctor.js'
 import { codexConfigPath } from '../env/codexConfig.js'
 import { askDaemon, runMcpAsk, stdioIo } from '../perm/mcpAsk.js'
@@ -1016,6 +1016,7 @@ async function cmdUpdate(paths: PultPaths, args: ParsedArgs): Promise<number> {
   if (args.flags.has('rollback') && !app) { err(tr('pult update: --rollback — только вместе с --app')); return EXIT.error }
   if (app && args.flags.has('check')) { err(tr('pult update --app: проверить окно — pult update --check (строка «окно: …»)')); return EXIT.error }
   // 0.3.4: окно — через демона (он закрывает окно, меняет Pult.app и ждёт hello нового), сессии не трогаются.
+  if (HOMEBREW_MANAGED && !args.flags.has('list')) { err(BREW_UPGRADE); return EXIT.error }
   if (app) return updateAppCli(cliIo, { force: args.flags.has('force'), rollback: args.flags.has('rollback'), connect: async () => (await ensureDaemon(paths)).client })
   if (args.flags.has('list')) return updateList(paths, cliIo, opts)
   if (args.flags.has('check')) return updateCheck(paths, cliIo, { json: opts.json })

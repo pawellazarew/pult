@@ -373,10 +373,24 @@ describe('доктор', () => {
     }
   })
 
-  it('пропавший claude — fail; пропавший gh — всего лишь warn', async () => {
+  it('Codex alone is sufficient, without a system Node or unused provider routes', async () => {
+    const home = tempHome()
+    try {
+      const tools = fakeTools()
+      for (const name of ['claude', 'opencode', 'zcode', 'node', 'npm'] as const) tools[name] = tool(name, null)
+      const report = await runDoctor(deps(home, { locate: () => tools }))
+      for (const name of ['claude', 'opencode', 'zcode', 'node', 'npm']) assert.equal(find(report.items, 'cli.' + name).status, 'ok')
+      assert.deepEqual(report.items.filter(i => i.id.startsWith('net.')).map(i => i.id), ['net.codex'])
+      tools.codex = tool('codex', null)
+      assert.equal(find((await runDoctor(deps(home, { locate: () => tools }))).items, 'providers.missing').status, 'fail')
+    } finally { home.remove() }
+  })
+
+  it('пропавший выбранный claude — fail; пропавший gh — всего лишь warn', async () => {
     const home = tempHome()
     try {
       const report = await runDoctor(deps(home, {
+        config: { ...defaultConfig(), newSession: { rememberLast: true, defaults: { claude: {}, codex: {}, zcode: {}, provider: 'claude' } } },
         locate: () => fakeTools({ claude: tool('claude', null), gh: tool('gh', null) }),
       }))
       assert.equal(find(report.items, 'cli.claude').status, 'fail')

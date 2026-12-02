@@ -235,6 +235,7 @@ try {
       run('ditto', ['-c', '-k', '--keepParent', app, zip])
       copyFileSync(zip, join(out, appAliasName))
       appAsset = zip
+      run('node', ['scripts/homebrew-package.mjs', zip, tgz, join(out, `Pult-${version}-homebrew-arm64.zip`)], { inherit: true })
     }
 
     // --- 5. манифест и подпись ---------------------------------------------------------------

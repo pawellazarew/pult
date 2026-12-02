@@ -236,6 +236,7 @@ export function updateSection(
   now: number,
 ): UpdateSectionView {
   const base = { notes: null, action: null, canCheck: true, note: null }
+  if (u?.managedBy === 'homebrew') return { ...base, state: 'local', text: 'brew upgrade --cask pult', canCheck: false, checked: '' }
   if (!u) {
     return {
       ...base, state: local.checking ? 'checking' : local.error ? 'error' : 'unsupported',
