@@ -12,6 +12,8 @@ export function recoveryIndex(events, graphs) {
     let record = attempts.get(event.attemptId)
     if (!record) attempts.set(event.attemptId, record = {})
     if (event.status === 'running') record.started = event
+    if (event.status === 'waiting_decision') record.waitId = event.waitId
+    if (event.status === 'decision_resolved' && record.waitId === event.waitId) record.approved = event.approved
     if (event.effect === 'dispatch') record.intent = event
     if (event.turnId && event.status === 'running') record.turn = event
     if (!event.edgeId && ['succeeded','failed','retrying'].includes(event.status)) record.done = event

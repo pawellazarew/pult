@@ -76,6 +76,17 @@ const messages = {
   Значение: "Value",
   Поле: "Field",
   Условие: "Condition",
+  "Решение в Inbox": "Inbox decision",
+  "Вопрос для Inbox": "Inbox question",
+  "Продолжить выполнение?": "Continue this workflow?",
+  "При любом решении": "For either decision",
+  "При одобрении": "If approved",
+  "При отклонении": "If declined",
+  "Ожидает решения": "Awaiting decision",
+  "Решение получено": "Decision received",
+  "Одобрено": "Approved",
+  "Отклонено": "Declined",
+  "Попытка отсутствует в журнале": "Attempt missing from run history",
   существует: "exists",
   содержит: "contains",
   "Не задано": "Unset",
@@ -196,6 +207,7 @@ const paths = {
   pass: "M4 12h16m-6-6 6 6-6 6",
   constant: "M7 4H4v16h3m10-16h3v16h-3M9 10h6m-6 4h6",
   pick: "M4 5h16M4 12h8m-8 7h8m5-10 3 3-3 3",
+  approval: "M3 5h18v12H9l-6 4zM8 11l3 3 5-6",
   condition: "M5 20v-7a5 5 0 0 1 5-5h8m-4-4 4 4-4 4M5 14c0 3 2 4 5 4h8",
   parallel: "M4 12h4m0 0V5h8m-3-3 3 3-3 3M8 12v7h8m-3-3 3 3-3 3",
   loop: "M3 10a8 8 0 0 1 13-4l4 3m0-6v6h-6M21 14a8 8 0 0 1-13 4l-4-3m0 6v-6h6",
@@ -239,6 +251,7 @@ const kinds = {
   constant: t("Значение"),
   pick: t("Поле"),
   condition: t("Условие"),
+  approval: t("Решение в Inbox"),
   loop: t("Цикл"),
   parallel: t("Параллельно"),
   fail: t("Ошибка"),
@@ -251,6 +264,7 @@ const ops = ["equals", "contains", "exists", "gt"];
 const defaults = {
   constant: { value: t("Готово") },
   pick: { path: "value" },
+  approval: { question: t("Продолжить выполнение?") },
   condition: { path: "value", op: "exists" },
   loop: { limit: 3 },
   parallel: { branches: [], wait: "all", onBranchError: "fail" },
@@ -411,7 +425,10 @@ function fit() {
   };
   view();
 }
-const portY = (n, side) => n.y + cardHeight / 2 + (side === "error" ? 24 : 0);
+function portY(node, side) {
+  const offset = side === "error" ? 24 : node.kind === "approval" && side === "true" ? -24 : 0;
+  return node.y + cardHeight / 2 + offset;
+}
 function wires() {
   const svg = $("wires");
   svg.replaceChildren();
@@ -452,8 +469,9 @@ function wires() {
     const hit = elem("path", { d, class: "hit" });
     hit.onpointerdown = (ev) => ev.stopPropagation();
     if (!preview) hit.onclick = () => choose(e.id);
-    const label =
-      e.label || { error: t("ошибка"), true: t("да"), false: t("нет") }[e.on];
+    const label = e.label || (a.kind === "approval"
+      ? {true: t("Одобрено"), false: t("Отклонено"), success: t("При любом решении"), error: t("ошибка")}
+      : {error: t("ошибка"), true: t("да"), false: t("нет")})[e.on];
     const txt = [change && assistant.labels[change], label].filter(Boolean).join(" · ");
     if (txt) {
       const p = hit.getPointAtLength(hit.getTotalLength() * 0.5);
@@ -521,7 +539,7 @@ function connect(to) {
   const a = graph.nodes.find((n) => n.id === pending.id),
     b = graph.nodes.find((n) => n.id === to),
     e = link(a, b);
-  if (pending.side === "error") e.on = "error";
+  if (["error", "true", "false"].includes(pending.side)) e.on = pending.side;
   else if (a.kind === "condition" || a.kind === "loop")
     e.on = graph.edges.some((v) => v.from === a.id && v.on === "true")
       ? "false"
@@ -556,6 +574,8 @@ function actionSummary(node) {
   const c = node.config;
   const path = c.path || t("Вход");
   switch (node.kind) {
+    case "approval":
+      return c.question;
     case "constant":
       return JSON.stringify(c.value) ?? t("Не задано");
     case "pick":
@@ -617,6 +637,7 @@ function draw() {
     }
     const sockets =
       n.kind === "end" ? ["in"] : n.kind === "start" ? ["out"] : ["in", "out"];
+    if (n.kind === "approval") sockets.splice(1, 1, "true", "false");
     sockets.push("error");
     for (const side of sockets) {
       const s = button(
@@ -627,11 +648,12 @@ function draw() {
           (pending?.id === n.id && side === pending.side ? " pending" : ""),
       );
       s.title =
-        { in: t("Вход"), out: t("Выход"), error: t("Выход ошибки") }[side] +
+        { in: t("Вход"), out: t("Выход"), error: t("Выход ошибки"), true: t("При одобрении"), false: t("При отклонении") }[side] +
         " · " +
         n.label;
       s.setAttribute("aria-label", s.title);
       if (side === "error") s.append(icon("fail"));
+      if (side === "true" || side === "false") s.textContent = side === "true" ? "✓" : "×";
       s.onpointerdown = (e) => {
         e.stopPropagation();
         if (side !== "in") {
@@ -929,22 +951,26 @@ function inspect() {
     for (const [key, title] of [
       ["inputType", t("Тип входа")],
       ["outputType", t("Тип выхода")],
-    ])
+    ]) {
+      if (n.kind === "approval" && key === "outputType") continue;
       f(
         title,
         n[key],
         (v) => {
           n[key] = v;
+          if (n.kind === "approval") n.outputType = v;
           draw();
         },
         { options: types },
       );
+    }
     const c = n.config;
     const cfg = (key, title, opts = {}) =>
       f(title, opts.json ? json(c[key]) : c[key], (v) => {
         c[key] = v;
         draw();
       }, opts);
+    if (n.kind === "approval") cfg("question", t("Вопрос для Inbox"), {multi: 2});
     if (n.kind === "parallel") parallelFields(side, c);
     if (n.kind === "constant")
       cfg("value", t("Значение JSON"), { json: true, multi: 3 });
@@ -1006,7 +1032,7 @@ function inspect() {
       const kind = graph.nodes.find((n) => n.id === e.from)?.kind;
       return kind === "end"
         ? ["error"]
-        : ["condition", "loop"].includes(kind)
+        : ["condition", "loop", "approval"].includes(kind)
           ? outcomes
           : ["success", "error"];
     };
@@ -1042,7 +1068,9 @@ function inspect() {
         wires();
         inspect();
       },
-      { options: sourceRoutes() },
+      { options: graph.nodes.find(n => n.id === e.from)?.kind === "approval"
+          ? sourceRoutes().map(route => [route, t({true: "При одобрении", false: "При отклонении", success: "При любом решении", error: "Выход ошибки"}[route])])
+          : sourceRoutes() },
     );
     if (e.on === "error")
       side.append(
@@ -1325,6 +1353,8 @@ $("togglelog").onclick = () => {
   $("togglelog").textContent = full ? t("Свернуть") : t("Развернуть");
 };
 const statusNames = {
+  waiting_decision: t("Ожидает решения"),
+  decision_resolved: t("Решение получено"),
   running: t("В работе"),
   succeeded: t("Готово"),
   success: t("Готово"),
@@ -1461,6 +1491,8 @@ function showAttempt() {
   const route = entries.find((event) => event.route)?.route;
   if (route) field("Маршрут", route);
   for (const event of entries) {
+    if (event.status === "waiting_decision") field("Вопрос для Inbox", event.question);
+    if (event.status === "decision_resolved") lines.push(t(event.approved ? "Одобрено" : "Отклонено"), "");
     if (Object.hasOwn(event, "input")) field("Вход", json(event.input));
     if (Object.hasOwn(event, "output")) field("Выход", json(event.output));
     if (event.edgeId) field("Переход", edgeName(flow, event));
@@ -1513,7 +1545,7 @@ function showRun(data) {
     const state = statusNames[ev.status] || ev.status || "";
     if (
       matchesEditor && ev.nodeId && ev.flowId === graph.id &&
-      ["running", "succeeded", "failed", "retrying", "cancelled"].includes(ev.status)
+      ["running", "waiting_decision", "decision_resolved", "succeeded", "failed", "retrying", "cancelled"].includes(ev.status)
     ) nextStates[ev.nodeId] = ev.status;
     const owner = snapshotFlows.get(ev.flowId);
     rows.push([
@@ -1546,12 +1578,23 @@ function showRun(data) {
     draw();
   }
 }
-async function watch(id, token) {
+async function watch(id, token, targetAttempt) {
   try {
     for (;;) {
       const data = await api("GET", "/api/runs/" + encodeURIComponent(id));
       if (token !== runToken) return;
       showRun(data);
+      if (targetAttempt) {
+        if (!attempts.has(targetAttempt)) throw Error(t("Попытка отсутствует в журнале"));
+        picker.value = targetAttempt;
+        $("run-snapshot").open = false;
+        document.querySelector(".console").classList.add("expanded");
+        $("togglelog").textContent = t("Свернуть");
+        showAttempt();
+        $("attempt-detail").scrollTop = 0;
+        picker.focus();
+        targetAttempt = null;
+      }
       if (!["running", "queued", "pending"].includes(data.status)) break;
       await new Promise((r) => setTimeout(r, 350));
     }
@@ -1720,4 +1763,14 @@ new MutationObserver(syncCardSize).observe(document.documentElement, {
 new ResizeObserver(([entry]) => {
   if (autoFit && entry.contentRect.width && entry.contentRect.height) fit();
 }).observe($("board"));
-init();
+init().then(() => {
+  window.addEventListener("message", handler(async (event) => {
+    if (event.source !== window.parent || event.data?.type !== "pult:flow-open-attempt") return;
+    const { runId, attemptId } = event.data;
+    if (typeof runId !== "string" || typeof attemptId !== "string" || !attemptId) return;
+    window.parent.postMessage({type: "pult:flow-attempt-received", runId, attemptId}, "*");
+    await watch(runId, ++runToken, attemptId);
+    await historyList();
+  }));
+  window.parent.postMessage({type: "pult:flow-ready"}, "*");
+});
