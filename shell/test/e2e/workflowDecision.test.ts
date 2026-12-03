@@ -4,8 +4,9 @@ import { launch, waitFor } from './harness.js'
 
 it('решение из Inbox открывает точную попытку и направляет флоу по выбранному переходу один раз', async () => {
   const h = await launch({name:'workflow-decision'})
-  const client = await h.client()
   try {
+    await h.win.locator('.app[data-conn="up"]').waitFor()
+    const client = await h.client()
     const api = (method: string, path: string, body?: unknown) => client.request('flow.request', {method,path,body})
     const block = (id: string, kind: string, label: string, config = {}) =>
       ({id,kind,label,config,x:0,y:0,inputType:'any',outputType:'any'})
@@ -52,5 +53,5 @@ it('решение из Inbox открывает точную попытку и 
     assert.equal((await read()).output,'changes')
     assert.deepEqual(await api('POST','/api/decisions/resolve',{waitId:item!.waitId,runId,attemptId:item!.attemptId,approved:true}),{resolved:false})
     assert.equal((await read()).output,'changes')
-  } finally { client.close(); await h.close() }
+  } finally { await h.close() }
 })
