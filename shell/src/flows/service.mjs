@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync, re
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { runFlow } from './engine.mjs'
+import { askFlowAssistant } from './assistant.mjs'
 
 const safeId = /^[a-zA-Z0-9_-]{1,100}$/
 export function createFlowService(home, call) {
@@ -45,7 +46,7 @@ export function createFlowService(home, call) {
     const {signal, branchIndex, branchFlowId, branchLabel, branchPath} = context
     const turn = {flowId:context.flowId, nodeId:context.nodeId, attempt:context.attempt,
       depth:context.depth, session:name, turnId, branchIndex, branchFlowId, branchLabel, branchPath}
-    const log = (status, message) => onEvent({...turn,time:new Date().toISOString(),status,message})
+    const log = (status, message) => onEvent?.({...turn,time:new Date().toISOString(),status,message})
     let cancelWait
     const cancelled = new Promise((_, reject) => { cancelWait = () => reject(signal.reason) })
     let reply
@@ -55,7 +56,8 @@ export function createFlowService(home, call) {
       signal?.addEventListener('abort',cancelWait,{once:true})
       log('running', `Сессия ${name}, ход ${turnId}`)
       // agent.wait follows the session; verify its completion ID below.
-      reply = await Promise.race([call('agent.wait',{name,until:['idle','done'],timeoutMs:600000}),cancelled])
+      const until = context.stopOnBlocked ? ['idle','done','blocked'] : ['idle','done']
+      reply = await Promise.race([call('agent.wait',{name,until,timeoutMs:600000}),cancelled])
       signal?.throwIfAborted()
     } catch (error) {
       if (signal?.aborted) {
@@ -71,6 +73,9 @@ export function createFlowService(home, call) {
       signal?.removeEventListener('abort',cancelWait)
     }
     if (reply.reason === 'timeout') throw Error(`${name}: истекло время ожидания хода ${turnId} (${reply.status})`)
+    if (context.stopOnBlocked && ['blocked_permission','blocked_question'].includes(reply.status)) {
+      throw Error('Агенту требуется уточнение или разрешение. Уточните поручение в чате потока.')
+    }
     if (reply.turnId !== turnId) throw Error(`${name}: ожидали ход ${turnId}, получен ${reply.turnId ?? 'ответ без ID'}`)
     if (reply.ok !== true || reply.errorCode || !['idle', 'done'].includes(reply.status)) {
       throw Error(reply.message || [name, turnId, reply.status, reply.errorCode].filter(Boolean).join(' · '))
@@ -83,6 +88,7 @@ export function createFlowService(home, call) {
     }
   }
   return async function request(method, path, body) {
+    if (method === 'POST' && path === '/api/assistant') return askFlowAssistant(body, call, model)
     if (method === 'GET' && path === '/api/library') return list()
     if (method === 'GET' && path === '/api/sessions') return (await call('agent.list', {})).sessions
     if (method === 'PUT' && path === '/api/library') {
