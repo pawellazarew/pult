@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import type { Server } from 'node:http'
+import type { Server, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { after, before, describe, it } from 'node:test'
 import { launch, waitFor } from './harness.js'
@@ -11,12 +11,27 @@ describe('runtime web: user and agent share one isolated browser page', () => {
   let h: Harness
   let server: Server
   let url: string
+  const slowAssets = new Set<ServerResponse>()
   const perform = async (action: string, input: Record<string, unknown> = {}): Promise<RuntimeResult> => {
     const c = await h.client()
     return await c.request('runtime.perform', { sessionId: 'web-test', targetId: 'web:web-test', action, input }) as RuntimeResult
   }
   before(async () => {
     server = createServer((req, res) => {
+      if (req.url === '/slow-asset') {
+        res.writeHead(200, { 'Content-Type': 'image/png' })
+        res.flushHeaders()
+        slowAssets.add(res)
+        res.once('close', () => slowAssets.delete(res))
+        return
+      }
+      if (req.url === '/waiting-for-asset') {
+        res.writeHead(200, { 'Content-Type': 'text/html' })
+        res.end('<!doctype html><title>DOM ready</title><h1>Page can be inspected</h1><img src="/slow-asset">')
+        return
+      }
+      if (req.url === '/redirect-to-slow-page') { res.writeHead(302, { Location: '/waiting-for-asset' }); res.end(); return }
+      if (req.url === '/connection-lost') { req.socket.destroy(); return }
       if (req.url === '/redirect') { res.writeHead(302, { Location: 'file:///etc/passwd' }); res.end(); return }
       res.writeHead(200, { 'Content-Type': 'text/html' })
       res.end('<!doctype html><title>Shared preview</title><h1>Preview test</h1><input aria-label="Message"><button onclick="document.querySelector(\'output\').textContent=\'Clicked by agent\'">Change</button><output>Ready</output><script>window.probe={pult:typeof window.pult,node:typeof require,process:typeof process};console.log("runtime-console-proof")</script>')
@@ -115,6 +130,32 @@ describe('runtime web: user and agent share one isolated browser page', () => {
     assert.notEqual(fresh.id, oldId)
     assert.ok(!fresh.cookie.includes('runtimeProof'))
     assert.equal(fresh.local, null)
+    await perform('detach')
+  })
+
+  it('lets the agent use the main document while an image is still loading', async () => {
+    const target = new URL('/redirect-to-slow-page', url).href
+    let page: RuntimeResult | undefined
+    const navigation = perform('attach', { url: target }).then(result => { page = result })
+    // The test owns the stalled response and releases it even when the assertion fails.
+    void navigation.catch(() => {})
+    try {
+      assert.ok(await waitFor(async () => slowAssets.size > 0), 'the page requested its image')
+      assert.ok(await waitFor(async () => page !== undefined, 3_000), 'attach should finish without the image')
+      assert.equal(page?.['url'], new URL('/waiting-for-asset', url).href)
+      assert.match((await perform('inspect')).text ?? '', /Page can be inspected/)
+      assert.ok(slowAssets.size > 0, 'the image is still loading')
+    } finally {
+      for (const response of slowAssets) response.end()
+      await navigation
+      await perform('detach')
+    }
+  })
+
+  it('reports a main-document network error and allows the browser to attach again', async () => {
+    await assert.rejects(perform('attach', { url: new URL('/connection-lost', url).href }), /ERR_EMPTY_RESPONSE|ERR_CONNECTION_RESET/)
+    await perform('attach', { url })
+    assert.match((await perform('inspect')).text ?? '', /Preview test/)
     await perform('detach')
   })
 

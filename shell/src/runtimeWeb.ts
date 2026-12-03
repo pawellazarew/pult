@@ -23,6 +23,14 @@ type BrowserPage = {
   viewport: { width: number; height: number }
   scale: number
 }
+function captureDeadline<T>(capture: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(tr('Браузер не вернул кадр за 3 секунды'))), 3_000)
+  })
+  return Promise.race([capture, deadline]).finally(() => clearTimeout(timer))
+}
+
 interface AxNode {
   ignored?: boolean
   backendDOMNodeId?: number
@@ -47,7 +55,7 @@ export class RuntimeWeb {
 
   private pending: Promise<unknown> = Promise.resolve()
   private queued = 0
-  private readonly localFrames = new Map<string, Promise<RuntimeResult>>()
+  private readonly localFrames = new WeakMap<BrowserPage, Promise<RuntimeResult>>()
   private serial<T>(run: () => Promise<T>): Promise<T> {
     if (this.queued >= 16) return Promise.reject(new Error(tr('Браузер занят; повтори действие')))
     ++this.queued
@@ -120,39 +128,52 @@ export class RuntimeWeb {
     return this.serial(async () => { const page = this.get(runtimeSessionId(sessionId), instanceId); if (!page.view.webContents.debugger.isAttached()) await this.layout(); return { ...this.status(page), coordinateWidth: page.viewport.width, coordinateHeight: page.viewport.height } })
   }
   preview(sessionId: string, instanceId: string): Promise<RuntimeResult> {
-    const key = JSON.stringify([sessionId, instanceId])
-    const current = this.localFrames.get(key)
+    let page: BrowserPage
+    try { page = this.get(runtimeSessionId(sessionId), instanceId) }
+    catch (error) { return Promise.reject(error) }
+    const current = this.localFrames.get(page)
     if (current) return current
-    const frame: Promise<RuntimeResult> = this.serial<RuntimeResult>(async () => {
-      const page = this.get(runtimeSessionId(sessionId), instanceId)
+    const copy = this.serial(async () => {
+      const currentPage = (): void => {
+        if (this.get(sessionId, instanceId) !== page) throw new Error(tr('Экземпляр сессии изменился; подключи браузер заново'))
+      }
+      currentPage()
       const wc = page.view.webContents
       const metadata = (): RuntimeResult => ({ ...this.status(page), coordinateWidth: page.viewport.width, coordinateHeight: page.viewport.height })
       // Human contents must never be hidden, resized, or captured by an observer poll.
-      if (page.view.getVisible()) return metadata()
+      if (page.view.getVisible()) return { result: metadata() }
       const bounds = page.view.getBounds()
-      if (bounds.width !== page.viewport.width || bounds.height !== page.viewport.height || page.scale !== 1 || !wc.debugger.isAttached()) {
-        // A null-hide can precede a rejected/full queue. Repair only this hidden page;
-        // a global layout would disturb another session's visible human contents.
-        page.view.setBounds({ x: 0, y: 0, ...page.viewport })
-        await this.command(page, 'Emulation.setDeviceMetricsOverride', { ...page.viewport, deviceScaleFactor: 1, mobile: false, scale: 1 })
-        if (this.get(sessionId, instanceId) !== page) throw new Error(tr('Экземпляр сессии изменился; подключи браузер заново'))
+      const viewport = page.viewport
+      if (bounds.width !== viewport.width || bounds.height !== viewport.height || page.scale !== 1 || !wc.debugger.isAttached()) {
+        // Repair only this hidden page. A global layout could disturb another session's visible contents.
+        page.view.setBounds({ x: 0, y: 0, ...viewport })
+        await this.command(page, 'Emulation.setDeviceMetricsOverride', { ...viewport, deviceScaleFactor: 1, mobile: false, scale: 1 })
+        currentPage()
         page.scale = 1
       }
-      if (page.view.getVisible()) return metadata()
-      // Electron 45.3.3 copies the available surface without waiting on the CDP
-      // screenshot command that can hold this queue for its entire 10s timeout.
-      const captured = await wc.capturePage(undefined, { stayHidden: true, stayAwake: true })
-      if (this.get(sessionId, instanceId) !== page) throw new Error(tr('Экземпляр сессии изменился; подключи браузер заново'))
-      const raw = captured.getSize()
-      if (captured.isEmpty() || raw.width < page.viewport.width || raw.height < page.viewport.height) throw new Error(tr('Размер области страницы ещё недоступен'))
-      const jpeg = captured.resize({ width: page.viewport.width, height: page.viewport.height }).toJPEG(90)
-      const data = jpeg.toString('base64')
-      const pixels = imageHeaderSize(jpeg)
-      if (data.length > 2_800_000 || pixels?.width !== page.viewport.width || pixels.height !== page.viewport.height) throw new Error(tr('Крупный кадр превышает предел качества'))
-      return { ...this.status(page), coordinateWidth: page.viewport.width, coordinateHeight: page.viewport.height,
-        image: { data, mimeType: 'image/jpeg' }, width: pixels.width, height: pixels.height }
-    }).finally(() => { if (this.localFrames.get(key) === frame) this.localFrames.delete(key) })
-    this.localFrames.set(key, frame)
+      if (page.view.getVisible()) return { result: metadata() }
+      const revision = this.presentationRevision.get(sessionId)
+      const documentRevision = page.invalidation
+      // Start the native copy under the queue, then release the queue while Electron copies the surface.
+      const result = wc.capturePage(undefined, { stayHidden: true, stayAwake: true }).then((captured): RuntimeResult => {
+        currentPage()
+        if (page.view.getVisible() || page.viewport !== viewport || page.invalidation !== documentRevision
+          || this.presentationRevision.get(sessionId) !== revision) return metadata()
+        const raw = captured.getSize()
+        if (captured.isEmpty() || raw.width < viewport.width || raw.height < viewport.height) throw new Error(tr('Размер области страницы ещё недоступен'))
+        const jpeg = captured.resize({ width: viewport.width, height: viewport.height }).toJPEG(90)
+        const data = jpeg.toString('base64')
+        const pixels = imageHeaderSize(jpeg)
+        if (data.length > 2_800_000 || pixels?.width !== viewport.width || pixels.height !== viewport.height) throw new Error(tr('Крупный кадр превышает предел качества'))
+        return { ...metadata(), image: { data, mimeType: 'image/jpeg' }, width: pixels.width, height: pixels.height }
+      })
+      return { result }
+    }).then(({ result }) => result)
+    const frame = captureDeadline(copy)
+    this.localFrames.set(page, frame)
+    // Keep deduplicating even after the caller times out, until Electron settles the native copy.
+    const clear = (): void => { this.localFrames.delete(page) }
+    void copy.then(clear, clear)
     return frame
   }
 
@@ -291,11 +312,33 @@ export class RuntimeWeb {
   private async navigate(page: BrowserPage, url: string): Promise<void> {
     const wc = page.view.webContents
     let timer: ReturnType<typeof setTimeout> | undefined
+    let expectedUrl = url
+    let documentReady: () => void = () => {}
+    const redirected = (details: { isMainFrame: boolean; url: string }): void => {
+      if (details.isMainFrame) expectedUrl = details.url
+    }
+    const committed = (_event: unknown, documentUrl: string): void => {
+      if (documentUrl === expectedUrl) wc.once('dom-ready', documentReady)
+    }
     try {
-      await Promise.race([wc.loadURL(url), new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => { wc.stop(); reject(new Error('Страница не загрузилась за 15 секунд')) }, 15_000)
-      })])
-    } finally { if (timer) clearTimeout(timer) }
+      await new Promise<void>((resolve, reject) => {
+        documentReady = resolve
+        wc.on('did-redirect-navigation', redirected)
+        wc.on('did-navigate', committed)
+        timer = setTimeout(() => {
+          reject(new Error(tr('Страница не загрузилась за 15 секунд')))
+          if (!wc.isDestroyed()) wc.stop()
+        }, 15_000)
+        // The agent needs the top-level DOM. Images and other subresources can continue loading.
+        // loadURL still owns failed loads and same-document navigations.
+        void wc.loadURL(url).then(resolve, reject)
+      })
+    } finally {
+      clearTimeout(timer)
+      wc.off('did-redirect-navigation', redirected)
+      wc.off('did-navigate', committed)
+      wc.off('dom-ready', documentReady)
+    }
   }
 
   private status(page: BrowserPage): RuntimeResult {
@@ -378,7 +421,7 @@ export class RuntimeWeb {
         const captured = await this.command(page, 'Page.captureScreenshot', { format: 'jpeg', quality: 65, fromSurface: true, captureBeyondViewport: false })
         const data = captured['data']
         if (typeof data !== 'string' || data.length > 530_000) {
-          const small = (await wc.capturePage(undefined, { stayHidden: true, stayAwake: true })).resize({ width: 900 }).toJPEG(45)
+          const small = (await captureDeadline(wc.capturePage(undefined, { stayHidden: true, stayAwake: true }))).resize({ width: 900 }).toJPEG(45)
           if (small.length > 390_000 || small.length < 1) throw new Error('Изображение страницы слишком велико')
           return snapshot(small.toString('base64'))
         }

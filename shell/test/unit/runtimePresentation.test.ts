@@ -380,3 +380,33 @@ it('Escape from a stale WebContents cannot fold the new page with the same sessi
     assert.deepEqual({ escapes: f.escapes(), freshPrevented }, { escapes: 1, freshPrevented: true })
   } finally { f.web.close(); fresh.web.close() }
 })
+
+it('a stalled thumbnail times out for the UI without holding up agent actions', async (t) => {
+  const f = fixture()
+  const job = { sessionId: 'alpha', instanceId: 'A', input: {} }
+  await f.web.perform({ ...job, id: 'attach', action: 'attach' })
+  const entered = gate(), finish = gate()
+  const capture = f.wc.capturePage
+  f.wc.capturePage = async (...args) => { entered.release(); await finish.promise; return capture(...args) }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const preview = f.web.preview('alpha', 'A')
+  await entered.promise
+  const inspect = f.web.perform({ ...job, id: 'inspect', action: 'inspect' })
+  try {
+    assert.equal(await Promise.race([
+      inspect.then(result => result.url),
+      new Promise(resolve => setImmediate(() => resolve('blocked'))),
+    ]), 'about:blank')
+    t.mock.timers.tick(3_000)
+    await assert.rejects(preview, /кадр за 3 секунды/)
+    assert.equal(f.web.preview('alpha', 'A'), preview, 'a timeout must not start another native copy')
+    finish.release()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok((await f.web.preview('alpha', 'A')).image, 'the next preview can recover when Electron settles')
+  } finally {
+    finish.release()
+    await Promise.allSettled([preview, inspect])
+    f.web.close()
+  }
+})
