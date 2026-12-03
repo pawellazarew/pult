@@ -40,6 +40,7 @@ const messages = {
   существует: "exists",
   содержит: "contains",
   "Не задано": "Unset",
+  "Явная ошибка": "Explicit failure",
   Цикл: "Loop",
   Ошибка: "Error",
   Подпоток: "Subflow",
@@ -492,7 +493,7 @@ function actionSummary(node) {
       return library.find((child) => child.id === c.flowId)?.name
         || c.flowId || t("Выберите поток");
     case "fail":
-      return c.message || "Explicit failure";
+      return c.message || t("Явная ошибка");
     default:
       return "";
   }
