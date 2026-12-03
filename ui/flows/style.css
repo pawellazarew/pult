@@ -592,3 +592,35 @@ header select,
   padding-block: 0;
   line-height: var(--leading-none);
 }
+
+#run-tools:not([hidden]) {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  padding-inline: var(--gutter);
+}
+#attempt-picker {
+  width: auto;
+  max-width: 100%;
+  font-size: var(--text-sm);
+}
+#attempt-detail, #snapshot-content {
+  padding: var(--space-8) var(--gutter);
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 28vh;
+  font: var(--text-xs) / 1.6 var(--mono);
+  background: var(--ground);
+}
+#run-snapshot[open] { width: 100%; }
+#run-snapshot summary { cursor: pointer; font-size: var(--text-sm); }
+.expanded #attempt-detail { max-height: 45vh; }
+
+#snapshot-content h3 { margin: 0; font: 550 var(--text-sm) var(--body); }
+#snapshot-content ul { margin: 0 0 var(--space-8); padding-inline-start: var(--space-16); }
+#snapshot-content pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#snapshot-content .btn { padding: var(--space-2) var(--space-4); font-size: inherit; }
+#open-step-attempt[hidden] { display: none; }

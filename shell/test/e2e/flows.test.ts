@@ -862,3 +862,62 @@ it('редактор флоу запускает параллельные вет
     await h.close()
   }
 })
+
+it('история флоу сохраняет выбранную попытку и настройки обеих одноимённых веток', async () => {
+  const h = await launch({ name: 'workflow-attempt-history' })
+  try {
+    await h.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1024, 642))
+    const editor = await openFlowWorkspace(h.win)
+    const node = (id: string, label: string, kind: string, config = {}) =>
+      ({id, label, kind, config, x: id === 'start' ? 0 : 240, y: 0, inputType: 'any', outputType: 'any'})
+    const child = {
+      id: 'check', name: 'Проверка', nodes: [
+        node('start', 'Вход', 'start'),
+        node('verify', 'Тест сборки', 'fail', {message: 'fixture v1', retries: 1, delayMs: 6000}),
+      ], edges: [{id: 'next', from: 'start', to: 'verify', on: 'success'}],
+    }
+    const parent = {
+      id: 'root', name: 'Проверить дважды', nodes: [
+        node('start', 'Вход', 'start'),
+        node('branches', 'Две проверки', 'parallel', {branches: [child.id, child.id], onBranchError: 'continue'}),
+      ], edges: [{id: 'next', from: 'start', to: 'branches', on: 'success'}],
+    }
+    const saveChild = async (flow: typeof child) => editor.locator('body').evaluate(async (_, recipe) => {
+      const bridge = (window.parent as unknown as {pultFlows: {request(m: string, p: string, body: unknown): Promise<unknown>}}).pultFlows
+      await bridge.request('PUT', '/api/library', recipe)
+    }, flow)
+    await saveChild(child)
+    await editor.locator('input[type=file]').setInputFiles({
+      name: 'root.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(parent)),
+    })
+    await editor.getByRole('group', {name: 'Две проверки', exact: true}).waitFor()
+    await editor.getByTestId('flow-run').click()
+    const picker = editor.locator('#attempt-picker')
+    const attempts = picker.locator('option').filter({hasText: 'Тест сборки'})
+    await attempts.nth(1).waitFor({state: 'attached'})
+    const labels = await attempts.allTextContents()
+    assert.notEqual(labels[0], labels[1], 'одинаковые шаги должны показывать разные ветки')
+    const id = await attempts.nth(1).getAttribute('value')
+    assert.ok(id)
+    const snapshot = editor.locator('#run-snapshot')
+    await snapshot.locator(':scope > summary').press('Enter')
+    await snapshot.getByRole('button', {name: 'Тест сборки', exact: true}).press('Enter')
+    assert.equal(await picker.inputValue(), id)
+    const detail = editor.locator('#attempt-detail')
+    await detail.filter({hasText: 'fixture v1'}).waitFor()
+    await editor.getByTestId('flow-run-status').filter({hasText: 'Готово'}).waitFor({timeout: 20000})
+    assert.equal(await picker.inputValue(), id, 'окончание повтора не должно уводить с первой попытки')
+    assert.equal(await attempts.count(), 4)
+    const runs = readdirSync(path.join(h.home, 'flows', 'runs')).filter(f => f.endsWith('.json'))
+    assert.equal(runs.length, 1)
+    child.nodes[1]!.config = {message: 'fixture v2'}
+    await saveChild(child)
+    await editor.locator('body').evaluate(() => location.reload())
+    await editor.getByRole('combobox', {name: 'История запусков'}).selectOption(runs[0]!.slice(0, -5))
+    await picker.selectOption(id)
+    assert.match(await detail.innerText(), /fixture v1/)
+    assert.doesNotMatch(await detail.innerText(), /fixture v2/)
+  } finally {
+    await h.close()
+  }
+})

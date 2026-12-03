@@ -1,6 +1,17 @@
 const bridge = window.parent.pultFlows;
 const english = bridge?.language === "en";
 const messages = {
+  "Попытка шага": "Step attempt",
+  "Данные попытки": "Attempt details",
+  "Снимок флоу": "Workflow snapshot",
+  "Последняя попытка шага": "Latest step attempt",
+  "Исходный JSON": "Source JSON",
+  "Полный журнал": "Full log",
+  "Попытка": "Attempt",
+  "Настройки шага": "Step configuration",
+  "Маршрут": "Route",
+  "Статус": "Status",
+  "Снимок и данные попыток не сохранены": "Snapshot and attempt data were not recorded",
   Инспектор: "Inspector",
   Параллельно: "Parallel",
   "Выход ошибки": "Error output",
@@ -284,6 +295,14 @@ function info(msg) {
 }
 const draftKey = "pult.workflow.draft.v1";
 function changed() {
+  if (displayedRun) {
+    // An editable draft and its historic revision can share the same graph ID.
+    if (Object.keys(states).length) {
+      states = {};
+      draw();
+    }
+    syncAttemptActions();
+  }
   try {
     localStorage.setItem(draftKey, JSON.stringify(graph));
   } catch (err) {
@@ -823,6 +842,10 @@ function inspect() {
   const f = (...args) => field(side, ...args);
   if (n) {
     side.append(el("h2", "", kinds[n.kind]));
+    const attemptButton = button(t("Последняя попытка шага"), () => openLatest(graph.id, n.id));
+    attemptButton.id = "open-step-attempt";
+    side.append(attemptButton);
+    syncAttemptActions();
     f(t("Название блока"), n.label, (v) => {
       n.label = v;
       draw();
@@ -1085,6 +1108,7 @@ function open(g, isDirty = false) {
   showPanel(null);
   states = {};
   runToken++;
+  resetRunView();
   $("run").disabled = false;
   $("status").dataset.status = "idle";
   $("status").textContent = t("Готов");
@@ -1239,52 +1263,199 @@ const statusNames = {
   interrupted: t("Прерван"),
   cancelled: t("Отменён"),
 };
+let currentRunId = null;
+let attempts = new Map();
+let snapshotFlows = new Map();
+let displayedRun = null;
+const latestByNode = new Map();
+const nodeKey = (flowId, nodeId) => JSON.stringify([flowId, nodeId]);
+function isRunGraph() {
+  return displayedRun?.snapshot?.graph && JSON.stringify(displayedRun.snapshot.graph) === JSON.stringify(graph);
+}
+function openLatest(flowId, nodeId) {
+  const id = latestByNode.get(nodeKey(flowId, nodeId));
+  if (!id) return;
+  picker.value = id;
+  $("run-snapshot").open = false;
+  showAttempt();
+  $("attempt-detail").scrollTop = 0;
+  picker.focus();
+}
+function syncAttemptActions() {
+  const button = $("open-step-attempt");
+  if (button) button.hidden = !(isRunGraph() && latestByNode.has(nodeKey(graph.id, selected)));
+  if ($("run-snapshot").open)
+    for (const button of $("snapshot-content").querySelectorAll("[data-node-key]"))
+      button.disabled = !latestByNode.has(button.dataset.nodeKey);
+}
+function renderSnapshot() {
+  const container = $("snapshot-content");
+  if (container.childElementCount || !displayedRun?.snapshot) return;
+  for (const flow of snapshotFlows.values()) {
+    container.append(el("h3", "", flow.name || flow.id));
+    const nodes = el("ul");
+    const graphNodes = Array.isArray(flow.nodes) ? flow.nodes.filter(Boolean) : [];
+    const graphEdges = Array.isArray(flow.edges) ? flow.edges.filter(Boolean) : [];
+    for (const node of graphNodes) {
+      const row = el("li");
+      const action = button(node.label || node.id, () => openLatest(flow.id, node.id), "btn-ghost");
+      action.dataset.nodeKey = nodeKey(flow.id, node.id);
+      action.title = t("Последняя попытка шага");
+      row.append(action);
+      const routes = graphEdges.filter((edge) => edge.from === node.id && edge.enabled !== false);
+      if (routes.length) {
+        const links = routes.map((edge) => {
+          const destination = graphNodes.find((entry) => entry.id === edge.to);
+          return [edge.label || edge.on, destination?.label || edge.to].filter(Boolean).join(" · ");
+        });
+        row.append(document.createTextNode(" → " + links.join(", ")));
+      }
+      nodes.append(row);
+    }
+    container.append(nodes);
+  }
+  const raw = el("details");
+  raw.append(el("summary", "", t("Исходный JSON")));
+  raw.ontoggle = () => {
+    if (raw.open && !raw.querySelector("pre")) raw.append(el("pre", "", json(displayedRun.snapshot)));
+  };
+  container.append(raw);
+}
+const picker = $("attempt-picker");
+
+function resetRunView() {
+  currentRunId = null;
+  displayedRun = null;
+  attempts.clear();
+  latestByNode.clear();
+  snapshotFlows.clear();
+  syncAttemptActions();
+  picker.replaceChildren(new Option(t("Полный журнал"), ""));
+  $("run-tools").hidden = true;
+  $("run-snapshot").open = false;
+  $("snapshot-content").replaceChildren();
+  $("attempt-detail").hidden = true;
+  $("attempt-detail").textContent = "";
+  $("log").hidden = false;
+}
+
+function attemptLabel(event, ordinal) {
+  const branch = event.branchPath?.map((index) => index + 1).join(".");
+  const flow = snapshotFlows.get(event.flowId);
+  return [
+    String(ordinal) + ".",
+    branch && t("Ветка") + " " + branch,
+    event.depth && (flow?.name || event.flowId),
+    event.nodeLabel || event.nodeId,
+    t("Попытка") + " " + event.attempt,
+  ].filter(Boolean).join(" · ");
+}
+
+function edgeName(flow, event) {
+  const edge = flow?.edges.find((entry) => entry.id === event.edgeId);
+  if (!edge) return event.edgeLabel || event.edgeId;
+  const name = (id) => flow.nodes.find((node) => node.id === id)?.label || id;
+  return [event.edgeLabel || edge.label, name(edge.from) + " → " + name(edge.to),
+    edge.condition && json(edge.condition)].filter(Boolean).join(" · ");
+}
+
+function showAttempt() {
+  const entries = attempts.get(picker.value);
+  const panel = $("attempt-detail");
+  panel.hidden = !entries;
+  $("log").hidden = !!entries;
+  if (!entries) return;
+  const [start] = entries;
+  const flow = snapshotFlows.get(start.flowId);
+  const node = flow?.nodes.find((entry) => entry.id === start.nodeId);
+  const lines = [];
+  const field = (label, value) => lines.push(t(label), value, "");
+  const state = entries.filter((event) => event.status !== "traversed").at(-1);
+  if (state) field("Статус", statusNames[state.status] || state.status);
+  if (node) field("Настройки шага", json(node.config));
+  const route = entries.find((event) => event.route)?.route;
+  if (route) field("Маршрут", route);
+  for (const event of entries) {
+    if (Object.hasOwn(event, "input")) field("Вход", json(event.input));
+    if (Object.hasOwn(event, "output")) field("Выход", json(event.output));
+    if (event.edgeId) field("Переход", edgeName(flow, event));
+    if (event.message) lines.push(event.message, "");
+  }
+  const content = lines.join("\n").trimEnd();
+  if (panel.textContent !== content) panel.textContent = content;
+}
+picker.onchange = () => {
+  showAttempt();
+  $("attempt-detail").scrollTop = 0;
+};
+$("run-snapshot").ontoggle = () => {
+  if ($("run-snapshot").open) {
+    renderSnapshot();
+    syncAttemptActions();
+  }
+};
+
 function showRun(data) {
-  const events = Array.isArray(data.events) ? data.events : [],
-    rows = [],
-    flows = new Map([...library, graph].map((g) => [g.id, g]));
-  states = {};
+  const events = Array.isArray(data.events) ? data.events : [];
+  if (currentRunId !== data.runId) {
+    resetRunView();
+    currentRunId = data.runId;
+  }
+  displayedRun = data;
+  $("run-tools").hidden = false;
+  $("run-snapshot").hidden = !data.snapshot;
+  snapshotFlows = new Map(
+    data.snapshot ? [data.snapshot.graph, ...data.snapshot.flows].map((flow) => [flow.id, flow]) : [],
+  );
+  attempts = new Map();
+  const nextStates = {};
+  const matchesEditor = isRunGraph();
+  const rows = [];
   for (const ev of events) {
+    if (ev.attemptId) {
+      if (!attempts.has(ev.attemptId)) {
+        attempts.set(ev.attemptId, []);
+        latestByNode.set(nodeKey(ev.flowId, ev.nodeId), ev.attemptId);
+        if (picker.options.length <= attempts.size)
+          picker.add(new Option(attemptLabel(ev, attempts.size), ev.attemptId));
+      }
+      attempts.get(ev.attemptId).push(ev);
+    }
     const state = statusNames[ev.status] || ev.status || "";
     if (
-      ev.nodeId &&
-      ev.flowId === graph.id &&
-      ["running", "succeeded", "failed", "retrying"].includes(ev.status)
-    )
-      states[ev.nodeId] = ev.status;
-    const owner = flows.get(ev.flowId),
-      edge = owner?.edges.find((e) => e.id === ev.edgeId);
-    const name = (id) => owner?.nodes.find((n) => n.id === id)?.label || id;
-    const details = [
+      matchesEditor && ev.nodeId && ev.flowId === graph.id &&
+      ["running", "succeeded", "failed", "retrying", "cancelled"].includes(ev.status)
+    ) nextStates[ev.nodeId] = ev.status;
+    const owner = snapshotFlows.get(ev.flowId);
+    rows.push([
       ev.time,
-      Number.isInteger(ev.branchIndex)
-        ? t("Ветка") +
-          " " +
-          (ev.branchIndex + 1) +
-          " · " +
-          (ev.branchLabel ||
-            flows.get(ev.branchFlowId)?.name ||
-            ev.branchFlowId)
-        : "",
-      ev.depth ? "↳ " + (owner?.name || ev.flowId) : "",
-      ev.nodeLabel || name(ev.nodeId),
-      ev.edgeLabel ||
-        (edge ? name(edge.from) + " → " + name(edge.to) : ev.edgeId),
-      state,
-      ev.attempt ? "#" + ev.attempt : "",
-      ev.message,
-    ].filter(Boolean);
-    rows.push(details.join("  "));
+      Number.isInteger(ev.branchIndex) && t("Ветка") + " " +
+        (ev.branchPath?.map((index) => index + 1).join(".") || ev.branchIndex + 1) + " · " +
+        (ev.branchLabel || ev.branchFlowId),
+      ev.depth && "↳ " + (owner?.name || ev.flowId),
+      ev.nodeLabel || owner?.nodes.find((n) => n.id === ev.nodeId)?.label || ev.nodeId,
+      ev.edgeId && edgeName(owner, ev), state, ev.attempt && "#" + ev.attempt, ev.message,
+    ].filter(Boolean).join("  "));
   }
-  if (data.error)
-    rows.push(typeof data.error === "string" ? data.error : json(data.error));
-  if (data.output !== undefined)
-    rows.push(t("Результат  ") + json(data.output));
-  $("log").textContent = rows.join("\n");
-  $("log").scrollTop = $("log").scrollHeight;
+  if (!data.snapshot) rows.unshift(t("Снимок и данные попыток не сохранены"));
+  if (data.error) rows.push(typeof data.error === "string" ? data.error : json(data.error));
+  if (data.output !== undefined) rows.push(t("Результат  ") + json(data.output));
+  const log = $("log");
+  const content = rows.join("\n");
+  if (log.textContent !== content) {
+    const follow = log.scrollTop + log.clientHeight >= log.scrollHeight - 2;
+    log.textContent = content;
+    if (follow && !log.hidden) log.scrollTop = log.scrollHeight;
+  }
+  syncAttemptActions();
+  picker.hidden = !attempts.size;
+  if (picker.value) showAttempt();
   $("status").dataset.status = data.status;
   $("status").textContent = statusNames[data.status] || data.status;
-  draw();
+  if (JSON.stringify(states) !== JSON.stringify(nextStates)) {
+    states = nextStates;
+    draw();
+  }
 }
 async function watch(id, token) {
   try {
@@ -1310,6 +1481,7 @@ $("run").onclick = handler(async () => {
     throw Error(t("Вход запуска должен содержать корректный JSON"));
   }
   const token = ++runToken;
+  resetRunView();
   $("status").dataset.status = "running";
   $("status").textContent = statusNames.running;
   $("log").replaceChildren();
@@ -1350,6 +1522,7 @@ async function historyList() {
         r.runId,
       ),
     );
+  history.value = currentRunId || "";
 }
 history.onchange = handler(async () => {
   if (history.value) await watch(history.value, ++runToken);

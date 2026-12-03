@@ -46,6 +46,10 @@ test('typed model response stays linked to provider turn in the durable journal'
   const event = result.events.find(e => e.turnId === 'turn-one')
   assert.equal(event.nodeId,'ask')
   assert.equal(event.session,'tester')
+  const attempt = result.events.filter(e => e.attemptId === event.attemptId)
+  assert.ok(event.attemptId)
+  assert.equal(attempt.find(e => Object.hasOwn(e, 'input')).input, 'build-1')
+  assert.deepEqual(attempt.find(e => e.status === 'succeeded').output, {passed:true})
   assert.deepEqual(await createFlowService(home,()=>{} )('GET','/api/runs/' + result.runId),result)
 })
 
@@ -75,6 +79,7 @@ test('restart recovers incomplete run and preserves its last journaled block', a
   assert.equal(history[0].status,'failed')
   const result = await request('GET','/api/runs/lost')
   assert.equal(result.events[0].nodeId,'ask')
+  assert.equal(result.snapshot, undefined)
   assert.match(result.events[1].message,/запись журнала/)
   assert.match(JSON.parse(readFileSync(base+'.json','utf8')).error,/завершился/)
 })
@@ -141,4 +146,51 @@ test('cancellation during prompt acceptance waits for the exact turn ID before s
   assert.equal(result.output,'fast')
   assert.equal(waitSlow,false)
   assert.deepEqual(stops,[{name:'slow',turnId:'accepted-after-cancel'}])
+})
+
+
+test('snapshot keeps referenced recipes after edits and distinguishes two instances of a branch', async t => {
+  const {request} = fixture(t, () => assert.fail('Unexpected RPC'))
+  const leaf = {id:'leaf', name:'Original', nodes:[
+    {id:'start', kind:'start'}, {id:'value', kind:'constant', config:{value:false}},
+  ], edges:[{id:'go', from:'start', to:'value'}]}
+  const child = {...graph, id:'child', nodes:[graph.nodes[0], {id:'ask', kind:'flow', config:{flowId:'leaf'}}]}
+  const root = {...graph, nodes:[graph.nodes[0], {id:'ask', kind:'parallel', config:{branches:['child','child']}}]}
+  for (const flow of [child, leaf, {...leaf, id:'unrelated'}]) await request('PUT','/api/library',flow)
+
+  const result = await finish(request, root)
+  assert.deepEqual(result.output,[false,false])
+  const entries = result.events.filter(e => e.flowId === 'leaf' && e.nodeId === 'value' && e.status === 'running')
+  assert.deepEqual(entries.map(e => e.branchPath).sort(), [[0],[1]])
+  assert.equal(new Set(entries.map(e => e.attemptId)).size,2)
+  for (const entry of entries) {
+    assert.equal(entry.input,'build-1')
+    const completed = result.events.find(e => e.attemptId === entry.attemptId && e.status === 'succeeded')
+    assert.equal(completed.output,false)
+    assert.equal(completed.route,'success')
+  }
+  await request('PUT','/api/library',{...leaf, name:'Changed'})
+  const saved = await request('GET','/api/runs/' + result.runId)
+  assert.deepEqual(saved.snapshot,{graph:root,flows:[child,leaf]})
+  assert.equal(Object.hasOwn((await request('GET','/api/runs'))[0],'snapshot'),false)
+})
+
+test('failed retry and successful transition have distinct persisted attempt IDs', async t => {
+  let replies = 0
+  const {request} = fixture(t, async method => {
+    if (method === 'agent.prompt') return {turnId:'one'}
+    if (++replies === 1) throw Error('temporary error')
+    return {turnId:'one',status:'done',ok:true,text:'{"ok":true}'}
+  })
+  const retry = {...graph, nodes:[graph.nodes[0], {...graph.nodes[1],
+    config:{...graph.nodes[1].config, retries:1}}, {id:'end',kind:'end'}],
+    edges:[...graph.edges,{id:'exit',from:'ask',to:'end'}]}
+  const run = await finish(request, retry)
+  const failed = run.events.find(e => e.status === 'retrying')
+  const passed = run.events.find(e => e.nodeId === 'ask' && e.status === 'succeeded')
+  assert.equal(failed.message,'temporary error')
+  assert.notEqual(failed.attemptId,passed.attemptId)
+  const edge = run.events.find(e => e.edgeId === 'exit')
+  assert.equal(edge.attemptId,passed.attemptId)
+  assert.equal(edge.route,'success')
 })
