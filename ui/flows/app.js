@@ -37,6 +37,9 @@ const messages = {
   Значение: "Value",
   Поле: "Field",
   Условие: "Condition",
+  существует: "exists",
+  содержит: "contains",
+  "Не задано": "Unset",
   Цикл: "Loop",
   Ошибка: "Error",
   Подпоток: "Subflow",
@@ -464,6 +467,36 @@ function drag(ev, move, finish) {
   window.addEventListener("pointerup", stop);
   window.addEventListener("pointercancel", stop);
 }
+// Keep the preview in sync with the values the flow engine uses, including
+// defaults for imported graphs which omit optional configuration.
+function actionSummary(node) {
+  const c = node.config;
+  const path = c.path || t("Вход");
+  switch (node.kind) {
+    case "constant":
+      return JSON.stringify(c.value) ?? t("Не задано");
+    case "pick":
+      return path;
+    case "condition": {
+      if (c.op === "exists") return path + " " + t("существует");
+      const operator = { equals: "=", gt: ">", contains: t("содержит") }[c.op ?? "equals"];
+      return [path, operator || c.op, JSON.stringify(c.value) ?? t("Не задано")].join(" ");
+    }
+    case "loop":
+      return t("Число повторов") + " · " + (c.limit ?? 1);
+    case "parallel":
+      return (c.branches?.length ?? 0) + " · " + (waitLabels[c.wait ?? "all"] ?? c.wait);
+    case "model":
+      return [c.model || t("Выберите сессию"), c.prompt].filter(Boolean).join(" · ");
+    case "flow":
+      return library.find((child) => child.id === c.flowId)?.name
+        || c.flowId || t("Выберите поток");
+    case "fail":
+      return c.message || "Explicit failure";
+    default:
+      return "";
+  }
+}
 function draw() {
   $("nodes").replaceChildren();
   for (const n of graph.nodes) {
@@ -479,17 +512,11 @@ function draw() {
       el("b", "", n.label),
       el("small", "", n.inputType + " → " + n.outputType),
     );
-    if (n.kind === "parallel") {
-      const mode = waitLabels[n.config.wait || "all"];
-      caption.append(
-        el(
-          "small",
-          "parallel-summary",
-          String(n.config.branches?.length ?? 0) +
-            " · " +
-            (mode || n.config.wait),
-        ),
-      );
+    const summary = actionSummary(n);
+    if (summary && summary !== n.label) {
+      caption.append(el("small", "action-summary", summary));
+      box.title = n.label + "\n" + summary;
+      box.setAttribute("aria-description", summary);
     }
     box.append(glyph(n.kind), caption);
     const sockets =
@@ -814,7 +841,10 @@ function inspect() {
       );
     const c = n.config;
     const cfg = (key, title, opts = {}) =>
-      f(title, opts.json ? json(c[key]) : c[key], (v) => (c[key] = v), opts);
+      f(title, opts.json ? json(c[key]) : c[key], (v) => {
+        c[key] = v;
+        draw();
+      }, opts);
     if (n.kind === "parallel") parallelFields(side, c);
     if (n.kind === "constant")
       cfg("value", t("Значение JSON"), { json: true, multi: 3 });
@@ -1044,6 +1074,7 @@ function validate(g) {
 async function refresh() {
   library = await api("GET", "/api/library");
   menu();
+  draw();
 }
 function open(g, isDirty = false) {
   graph = structuredClone(validate(g));
