@@ -1,6 +1,33 @@
+import { createAssistant } from "./assistant.js";
 const bridge = window.parent.pultFlows;
 const english = bridge?.language === "en";
 const messages = {
+  "Параметры": "Parameters",
+  "успех": "success",
+  "Порядок блоков": "Block order",
+  "Порядок переходов": "Transition order",
+  "Чат": "Chat",
+  "Чат с агентом": "Agent chat",
+  "Провайдер агента": "Agent provider",
+  "Сообщения": "Messages",
+  "Что изменить в потоке?": "What should change in this workflow?",
+  "Применить к черновику": "Apply to draft",
+  "Отклонить": "Discard",
+  "Отправить": "Send",
+  "Агент": "Agent",
+  "Вы": "You",
+  "Добавлено": "Added",
+  "Изменено": "Modified",
+  "Удалено": "Removed",
+  "Что изменилось": "Show changes",
+  "Предпросмотр изменений": "Preview changes",
+  "Черновик изменился. Отправьте новое поручение.": "The draft changed. Send a new request.",
+  "Агент готовит ответ…": "Waiting for the agent…",
+  "Агент вернул другой поток.": "The agent returned a different workflow.",
+  "Изменения применены к черновику.": "Changes applied to the draft.",
+  "Предложение отклонено.": "Proposal discarded.",
+  "Сначала примените или отклоните предложение.": "Apply or discard the proposal first.",
+
   "Попытка шага": "Step attempt",
   "Данные попытки": "Attempt details",
   "Снимок флоу": "Workflow snapshot",
@@ -175,6 +202,7 @@ const paths = {
   flow: "M3 4h6v6H3zM15 14h6v6h-6zM6 10v7h9",
   model: "M6 6h12v12H6zM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4",
   palette: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  assistant: "M3 4h18v13H9l-6 4zM7 9h10m-10 4h6",
   inspector: "M3 4h18v16H3zM13 4v16",
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",
@@ -296,6 +324,7 @@ function info(msg) {
 }
 const draftKey = "pult.workflow.draft.v1";
 function changed() {
+  assistant.invalidate();
   if (displayedRun) {
     // An editable draft and its historic revision can share the same graph ID.
     if (Object.keys(states).length) {
@@ -362,8 +391,9 @@ function syncCardSize() {
 
 function fit() {
   autoFit = true;
-  const ax = graph.nodes.map((n) => n.x),
-    ay = graph.nodes.map((n) => n.y),
+  const nodes = assistant.preview()?.layout(cardWidth, cardHeight) ?? graph.nodes;
+  const ax = nodes.map((n) => n.x),
+    ay = nodes.map((n) => n.y),
     r = $("board").getBoundingClientRect();
   if (!ax.length) return;
   const x = Math.min(...ax),
@@ -391,9 +421,12 @@ function wires() {
     return n;
   }
   const counts = new Map();
-  for (const e of graph.edges) {
-    const a = graph.nodes.find((n) => n.id === e.from),
-      b = graph.nodes.find((n) => n.id === e.to);
+  const preview = assistant.preview();
+  const nodes = preview?.layout(cardWidth, cardHeight) ?? graph.nodes;
+  for (const e of preview?.edges.items ?? graph.edges) {
+    const change = preview?.edges.changes.get(e.id)?.kind;
+    const a = nodes.find((n) => n.id === e.from),
+      b = nodes.find((n) => n.id === e.to);
     if (!a || !b) continue;
     const x = a.x + cardWidth,
       y = portY(a, e.on),
@@ -410,31 +443,49 @@ function wires() {
         : `M ${x} ${y} C ${x + k} ${y + bend} ${xx - k} ${yy + bend} ${xx} ${yy}`;
     elem("path", {
       d,
+      ...(change ? { "data-change": change } : {}),
       class:
         "wire " + "route-" + e.on + " " + (e.id === selected ? "active" : ""),
       opacity: e.enabled === false ? 0.35 : 1,
     });
     const hit = elem("path", { d, class: "hit" });
     hit.onpointerdown = (ev) => ev.stopPropagation();
-    hit.onclick = () => choose(e.id);
-    const txt =
+    if (!preview) hit.onclick = () => choose(e.id);
+    const label =
       e.label || { error: t("ошибка"), true: t("да"), false: t("нет") }[e.on];
+    const txt = [change && assistant.labels[change], label].filter(Boolean).join(" · ");
     if (txt) {
       const p = hit.getPointAtLength(hit.getTotalLength() * 0.5);
-      elem("text", {
+      const caption = elem("text", {
         x: p.x,
         y: p.y - 6,
         class: "edge-label route-" + e.on,
         "font-size": 11,
         "text-anchor": "middle",
         "pointer-events": "none",
-      }).textContent = txt;
+      });
+      caption.textContent = txt;
+      if (change) {
+        const overlapsCard = () => {
+          const rect = caption.getBBox();
+          return nodes.some((n) => rect.x < n.x + cardWidth + 4 &&
+            rect.x + rect.width > n.x - 4 && rect.y < n.y + cardHeight &&
+            rect.y + rect.height > n.y - 20);
+        };
+        if (overlapsCard()) {
+          caption.textContent = label || "";
+          if (!label || overlapsCard()) caption.remove();
+        }
+      }
     }
   }
 }
 function showPanel(name) {
+  const wasPreview = assistant.preview();
   document.body.dataset.panel = name || "";
-  for (const id of ["palette", "inspector"])
+  $("assistant").hidden = name !== "assistant";
+  if (wasPreview !== assistant.preview()) { draw(); fit(); }
+  for (const id of ["palette", "inspector", "assistant"])
     $("toggle-" + id).setAttribute("aria-expanded", String(id === name));
 }
 for (const id of ["palette", "inspector"]) {
@@ -444,6 +495,16 @@ for (const id of ["palette", "inspector"]) {
   b.prepend(icon(id));
   b.onclick = () => showPanel(document.body.dataset.panel === id ? null : id);
 }
+$("toggle-assistant").prepend(icon("assistant"));
+$("toggle-assistant").onclick = () => {
+  const opening = $("assistant").hidden;
+  showPanel(opening ? "assistant" : null);
+  if (opening) {
+    clearTimeout(noticeTimer);
+    $("notice").textContent = "";
+    $("assistant-input").focus();
+  }
+};
 function choose(id, panel = id ? "inspector" : null) {
   showPanel(panel);
   selected = id;
@@ -520,7 +581,8 @@ function actionSummary(node) {
 }
 function draw() {
   $("nodes").replaceChildren();
-  for (const n of graph.nodes) {
+  const preview = assistant.preview();
+  for (const n of preview?.layout(cardWidth, cardHeight) ?? graph.nodes) {
     const box = el("div", "node" + (selected === n.id ? " sel" : ""));
     box.tabIndex = 0;
     box.setAttribute("role", "group");
@@ -540,6 +602,18 @@ function draw() {
       box.setAttribute("aria-description", summary);
     }
     box.append(glyph(n.kind), caption);
+    if (preview) {
+      box.tabIndex = -1;
+      const change = preview.nodes.changes.get(n.id)?.kind;
+      if (change) {
+        box.dataset.change = change;
+        const label = assistant.labels[change];
+        box.append(el("span", "change-label", label));
+        box.setAttribute("aria-label", n.label + " · " + label);
+      }
+      $("nodes").append(box);
+      continue;
+    }
     const sockets =
       n.kind === "end" ? ["in"] : n.kind === "start" ? ["out"] : ["in", "out"];
     sockets.push("error");
@@ -1101,12 +1175,13 @@ async function refresh() {
   menu();
   draw();
 }
-function open(g, isDirty = false) {
+function open(g, isDirty = false, keepChat = false) {
   graph = structuredClone(validate(g));
+  if (!keepChat) assistant.reset();
   clearInvalid();
   pending = null;
   selected = null;
-  showPanel(null);
+  showPanel(keepChat ? "assistant" : null);
   runToken++;
   resetRunView();
   $("run").disabled = false;
@@ -1156,6 +1231,7 @@ for (const id of [
     fit: "fit",
   }[id];
   if (name) {
+    if (id === "run") b.title = b.textContent.trim();
     if (["new", "import", "export"].includes(id)) {
       const label = b.textContent.trim();
       b.setAttribute("aria-label", label);
@@ -1239,7 +1315,7 @@ $("board").onpointerdown = (e) => {
       view();
     },
     (m) => {
-      if (!m) choose(null);
+      if (!m && $("assistant").hidden) choose(null);
     },
   );
 };
@@ -1565,7 +1641,11 @@ window.addEventListener("keydown", (e) => {
     );
     return;
   }
-  if (e.key === "Escape") choose(null);
+  if (e.key === "Escape") {
+    const chatWasOpen = !$("assistant").hidden;
+    choose(null);
+    if (chatWasOpen) $("toggle-assistant").focus();
+  }
   if ((e.metaKey || e.ctrlKey) && e.key === "s") {
     e.preventDefault();
     $("save").click();
@@ -1585,6 +1665,18 @@ window.addEventListener("error", (e) => crash(e.message, e.error?.stack));
 window.addEventListener("unhandledrejection", (e) =>
   crash(e.reason?.message || e.reason, e.reason?.stack),
 );
+const assistant = createAssistant({
+  $, t, api, validate, guard, getGraph: () => graph,
+  applyGraph: (proposal) => open(proposal, true, true),
+  repaint: () => { draw(); fit(); },
+});
+for (const id of ["run", "save", "export"]) {
+  $(id).addEventListener("click", (event) => {
+    if (!assistant.preview()) return;
+    event.stopImmediatePropagation();
+    info(t("Сначала примените или отклоните предложение."));
+  }, true);
+}
 let sessions = [];
 async function init() {
   let draft;

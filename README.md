@@ -41,6 +41,8 @@ Try the example with `{"failed": 0}` and then `{"failed": 1}` to exercise both b
 
 For a parallel run, save the [test check](docs/examples/check-test-report.json) and [build name](docs/examples/build-name.json) to the library, then import the [parent workflow](docs/examples/parallel-test-report.json). Run it with `{"build":"42","failed":0}`. Parallel branches receive the same input. The block can wait for all branches, the first completion, or the first success. Branch errors can take a dedicated error port or be included in the result. Change `failed` to 1 to exercise the example’s error handler.
 
+Open the agent chat in the workflow editor and describe a change. For example, ask it to add an error branch after a model step. Review the proposed steps and connections on the canvas, then refine, apply or discard the proposal. Applying updates the current draft. Use **Save** to keep it in the library.
+
 ## Scheduled tasks
 
 Choose the clock next to Inbox. Pick a folder, provider and access mode, then schedule a task once, daily or on selected weekdays. The background daemon opens a new chat for each run, even with the window closed. Run history shows missed runs and links to the chats. Schedules use the computer’s local time. You can pause a schedule or run the task immediately.

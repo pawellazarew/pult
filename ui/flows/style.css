@@ -593,6 +593,114 @@ header select,
   line-height: var(--leading-none);
 }
 
+#assistant[hidden], #assistant-review[hidden], #assistant-diff[hidden] {
+  display: none;
+}
+body[data-panel="assistant"] #inspector {
+  display: none;
+}
+body[data-panel="assistant"] main {
+  grid-template-columns: clamp(150px, 14vw, 200px) minmax(0, 1fr) clamp(275px, 28vw, 410px);
+}
+#toggle-assistant[aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+#assistant {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  gap: var(--space-8);
+  background: var(--panel);
+  border-left: 1px solid var(--hair);
+}
+.assistant-head, #assistant-review {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+}
+.assistant-head { justify-content: space-between; }
+.assistant-head h2, #assistant-status, .assistant-message p { margin: 0; }
+.assistant-head select { width: auto; }
+.assistant-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.assistant-message, #assistant-diff {
+  padding-block: var(--space-8);
+  border-top: 1px solid var(--hair);
+}
+.assistant-message strong, #assistant-form label {
+  font: 550 var(--text-sm) / 1.5 var(--body);
+}
+.assistant-message p, #assistant-diff pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assistant-message p, #assistant-diff, #assistant-status {
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+#assistant-status { color: var(--mut); }
+#assistant-status:empty { display: none; }
+#assistant-diff h3 { margin: 0; font-size: var(--text-sm); }
+#assistant-diff ul { padding-inline-start: var(--space-16); }
+#assistant-diff li::marker { color: var(--change); }
+#assistant-diff summary { cursor: pointer; color: var(--mut); }
+#assistant-diff pre { font-size: var(--text-xs); }
+#assistant-form { display: grid; gap: var(--space-4); }
+#assistant-form textarea {
+  resize: vertical;
+  min-height: var(--control-lg);
+  max-height: 18vh;
+}
+#assistant-send { justify-self: end; }
+[data-change="added"] { --change: var(--ok); }
+[data-change="modified"] { --change: var(--accent); }
+[data-change="removed"] { --change: var(--fail); }
+.node[data-change] { border: 2px solid var(--change); }
+.node[data-change="removed"] { border-style: dashed; }
+.wire[data-change] { stroke: var(--change); stroke-width: 3px; }
+.wire[data-change="removed"] { stroke-dasharray: 6 4; }
+.change-label {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  background: var(--panel);
+  color: var(--change);
+  padding-inline: var(--space-4);
+  font: 550 var(--text-xs) / 1.4 var(--body);
+}
+@container flow-workspace (max-width: 1000px) {
+  body[data-panel="assistant"] main > #board {
+    right: min(36%, 340px);
+  }
+  #assistant {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(36%, 340px);
+  }
+}
+@container flow-workspace (max-width: 800px) {
+  #toggle-assistant { width: var(--control-md); padding: 0; }
+}
+@container flow-workspace (max-width: 620px) {
+  body[data-panel="assistant"] main { --chat-height: clamp(220px, 54%, calc(100% - 78px)); }
+  body[data-panel="assistant"] main > #board { right: 0; bottom: var(--chat-height); }
+  body[data-panel="assistant"] .palette { bottom: var(--chat-height); }
+  #assistant {
+    inset: auto 0 0;
+    height: var(--chat-height);
+    width: 100%;
+    padding: var(--space-6) var(--space-10);
+    border-top: 1px solid var(--hair);
+  }
+  #assistant-form { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+  #assistant-form label { grid-column: 1 / -1; }
+}
 #run-tools:not([hidden]) {
   display: flex;
   align-items: baseline;
@@ -624,3 +732,13 @@ header select,
 #snapshot-content pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #snapshot-content .btn { padding: var(--space-2) var(--space-4); font-size: inherit; }
 #open-step-attempt[hidden] { display: none; }
+
+@container flow-workspace (max-width: 440px) {
+  header #run {
+    width: var(--control-md);
+    padding: 0;
+    gap: 0;
+    justify-content: center;
+    font-size: 0;
+  }
+}

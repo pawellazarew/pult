@@ -31,6 +31,7 @@
       >
         Инспектор
       </button>
+      <button id="toggle-assistant" class="btn btn-ghost" aria-controls="assistant" aria-expanded="false" aria-label="Чат с агентом" title="Чат с агентом"><span class="action-label">Чат</span></button>
       <button id="import">Импорт</button
       ><input
         id="file"
@@ -62,6 +63,28 @@
         </div>
       </section>
       <aside id="inspector"></aside>
+      <aside id="assistant" aria-labelledby="assistant-heading" hidden>
+        <div class="assistant-head">
+          <h2 id="assistant-heading">Чат с агентом</h2>
+          <select id="assistant-provider" aria-label="Провайдер агента">
+            <option value="codex">Codex</option><option value="claude">Claude</option><option value="zcode">ZCode</option>
+          </select>
+        </div>
+        <div class="assistant-scroll">
+          <div id="assistant-messages" role="log" aria-label="Сообщения"></div>
+          <div id="assistant-diff" hidden></div>
+        </div>
+        <p id="assistant-status" role="status"></p>
+        <div id="assistant-review" hidden>
+          <button id="assistant-apply" class="btn btn-primary">Применить к черновику</button>
+          <button id="assistant-discard" class="btn btn-ghost">Отклонить</button>
+        </div>
+        <form id="assistant-form">
+          <label for="assistant-input">Что изменить в потоке?</label>
+          <textarea id="assistant-input" rows="2" required></textarea>
+          <button id="assistant-send" class="btn" type="submit" disabled>Отправить</button>
+        </form>
+      </aside>
     </main>
     <section class="console">
       <div class="consolehead">
