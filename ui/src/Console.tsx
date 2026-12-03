@@ -193,7 +193,6 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   useEffect(() => { store.set('pult.sidebarHidden', sidebarHidden ? '1' : '0') }, [sidebarHidden])
   const [inboxOpen, setInboxOpen] = useState<boolean>(() => store.get('pult.inbox') === '1')
   const [sessionPanels, setSessionPanels] = useState<Record<string, SessionPanel>>({})
-  const visibleSession = useRef<{ name: string; createdAt?: string } | null>(null)
   const setSessionPanel = useCallback((session: { name: string; createdAt?: string }, panel: SessionPanel | null): void => {
     const key = sessionPanelKey(session)
     setSessionPanels((panels) => {
@@ -204,7 +203,10 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
       return next
     })
   }, [])
-  const [runtimeNavigate, setRuntimeNavigate] = useState<string | null>(null)
+  const [runtimeRequests, setRuntimeRequests] = useState<ReadonlySet<string>>(() => new Set())
+  const requestRuntimePanel = useCallback((sessionId: string): void => {
+    setRuntimeRequests((pending) => pending.has(sessionId) ? pending : new Set(pending).add(sessionId))
+  }, [])
   const [fileRequest, setFileRequest] = useState<FileRequest | null>(null)
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>(() => { const f = store.get('pult.inboxFilter'); return isInboxFilter(f) ? f : 'all' })
   // M8c: плашка обновления. Скрытая крестиком версия помнится до следующей; версия окна — из user agent.
@@ -580,20 +582,15 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
     }
     const off = bridge.subscribe(bootSince, (ev) => {
       debug.current.ids.push(ev.id)
-      const session = visibleSession.current
-      if (ev.kind === 'runtime.changed' && session && ev.sessionId === session.name) {
-        const state = (ev.data as Record<string, unknown>)['state']
-        if (state === 'attached' || state === 'setup') {
-          setSessionPanel(session, { kind: 'runtime' })
-          setInboxOpen(false)
-        }
+      if (ev.kind === 'runtime.changed' && (ev.data['state'] === 'attached' || ev.data['state'] === 'setup')) {
+        requestRuntimePanel(ev.sessionId)
       }
       queue.push(ev)
       // Пачкой: доигрывание истории — сотни кадров, перерисовка на каждый — лишняя работа.
       if (timer === null) timer = window.setTimeout(flush, 24)
     })
     return () => { off(); if (timer !== null) clearTimeout(timer) }
-  }, [bridge, scheduleRefresh, bootSince, notify, setSessionPanel])
+  }, [bridge, scheduleRefresh, bootSince, notify, requestRuntimePanel])
 
   // 0.3.5: живой канал фаз хода — отдельная подписка с курсором от LIVE_CURSOR_BASE (src/sessions/turnPhase.ts).
   // Журнал по ней не идёт; первый кадр — `reset`, следом текущие фазы, дальше перемены (не чаще ~7 в секунду на
@@ -613,20 +610,9 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   const modalRef = useRef<Modal>(null)
   useEffect(() => { modalRef.current = modal }, [modal])
   const openDraftRef = useRef<(cwd: string | null, link?: NewSessionPrefill) => void>(() => {})
-  // A simulator/browser attach can arrive before the periodic agent.list snapshot.
-  // Wait for that session instead of interpreting an internal navigation as a stale link.
-  useEffect(() => {
-    if (!runtimeNavigate) return
-    const session = records.find((record) => record.name === runtimeNavigate)
-    if (!session) return
-    select(session.name)
-    setSessionPanel(session, { kind: 'runtime' })
-    setInboxOpen(false)
-    setRuntimeNavigate(null)
-  }, [runtimeNavigate, records, select, setSessionPanel])
   useEffect(() => bridge.onNavigate((t) => {
     if (t.runtime && t.sessionId) {
-      setRuntimeNavigate(t.sessionId)
+      requestRuntimePanel(t.sessionId)
       void refreshAgents()
       return
     }
@@ -656,7 +642,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
     }
     if (t.permId || t.inbox) setInboxOpen(true)
     if (t.permId) setFocusChosen(t.permId)
-  }), [bridge, select, refreshAgents])
+  }), [bridge, select, refreshAgents, requestRuntimePanel])
   // Окно защиты после ссылки: Enter, ⌘Enter и буквы не доходят ни до горячих клавиш, ни до полей.
   // Ловим на window в фазе захвата — раньше любых обработчиков React и поля ввода.
   useEffect(() => {
@@ -690,7 +676,22 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   // Черновик открыт — разговора на экране нет: шапка, файлы и «прочитал» его не касаются.
   const draft = !schedulesOpen && !flowsActive && !temporaryChats.activeId && activeDraft ? drafts.find((d) => d.id === activeDraft) ?? null : null
   const current = schedulesOpen || flowsActive || temporaryChats.activeId || draft ? null : agents.find((a) => a.name === selected && tabs.includes(a.name)) ?? tabViews[0] ?? null
-  useEffect(() => { visibleSession.current = current }, [current])
+  // A tool can attach before agent.list includes its chat. Remember the panel for that chat
+  // and only select it when there is no workspace open yet.
+  useEffect(() => {
+    if (!runtimeRequests.size) return
+    const ready = records.filter((record) => runtimeRequests.has(record.name))
+    if (!ready.length) return
+    for (const session of ready) setSessionPanel(session, { kind: 'runtime' })
+    if (!selected && !tabs.length && !activeDraft && !temporaryChats.activeId && !schedulesOpen && !flowsActive && !inboxOpen && !modal) {
+      select(ready[0]!.name)
+    }
+    setRuntimeRequests((pending) => {
+      const remaining = new Set(pending)
+      for (const session of ready) remaining.delete(session.name)
+      return remaining
+    })
+  }, [runtimeRequests, records, select, setSessionPanel, selected, tabs, activeDraft, temporaryChats.activeId, schedulesOpen, flowsActive, inboxOpen, modal])
   const panel = current ? sessionPanels[sessionPanelKey(current)] : undefined
   const filesOpen = !inboxOpen && panel?.kind === 'files'
   const runtimeOpen = !inboxOpen && panel?.kind === 'runtime'

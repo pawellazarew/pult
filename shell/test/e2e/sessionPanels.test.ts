@@ -49,4 +49,23 @@ it('Файлы и Превью открываются и закрываются 
   await select('panel-a')
   assert.equal(await files.isVisible(), false)
   assert.equal(await runtime.isVisible(), false)
+
+  // A simulator setup uses the daemon event directly, without a browser attachment signal.
+  await select('panel-b')
+  await h.win.getByTestId('toggle-runtime').click()
+  await runtime.waitFor({ state: 'hidden' })
+  await select('panel-a')
+  await h.win.getByTestId('toggle-files').click()
+  await files.waitFor()
+  const { ids: [setupId] } = await c.request('events.emit', {
+    sessionId: 'panel-b', provider: 'pult', kind: 'runtime.changed', data: { state: 'setup', requestId: 'setup-preview' },
+  }) as { ids: number[] }
+  assert.ok(setupId)
+  assert.ok(await waitFor(() => h.win.evaluate((id) => window.__pultDebug!.eventIds().includes(id), setupId)))
+  assert.equal(await files.isVisible(), true, 'фоновая настройка симулятора не закрывает файлы текущего чата')
+  await select('panel-b')
+  await runtime.waitFor()
+  await select('panel-a')
+  await files.waitFor()
+  assert.equal(await runtime.isVisible(), false)
 })
