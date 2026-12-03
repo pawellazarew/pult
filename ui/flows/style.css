@@ -617,7 +617,7 @@ header select,
 }
 #run-snapshot[open] { width: 100%; }
 #run-snapshot summary { cursor: pointer; font-size: var(--text-sm); }
-.expanded #attempt-detail { max-height: 45vh; }
+.expanded #attempt-detail { height: 45vh; max-height: 45vh; }
 
 #snapshot-content h3 { margin: 0; font: 550 var(--text-sm) var(--body); }
 #snapshot-content ul { margin: 0 0 var(--space-8); padding-inline-start: var(--space-16); }

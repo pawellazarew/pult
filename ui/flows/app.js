@@ -11,6 +11,7 @@ const messages = {
   "Настройки шага": "Step configuration",
   "Маршрут": "Route",
   "Статус": "Status",
+  "Ошибка · назначен повтор": "Failed · retry scheduled",
   "Снимок и данные попыток не сохранены": "Snapshot and attempt data were not recorded",
   Инспектор: "Inspector",
   Параллельно: "Parallel",
@@ -1106,13 +1107,9 @@ function open(g, isDirty = false) {
   pending = null;
   selected = null;
   showPanel(null);
-  states = {};
   runToken++;
   resetRunView();
   $("run").disabled = false;
-  $("status").dataset.status = "idle";
-  $("status").textContent = t("Готов");
-  $("log").replaceChildren();
   isDirty ? changed() : resetDirty();
   draw();
   inspect();
@@ -1337,6 +1334,14 @@ function resetRunView() {
   $("attempt-detail").hidden = true;
   $("attempt-detail").textContent = "";
   $("log").hidden = false;
+  $("log").replaceChildren();
+  history.value = "";
+  $("status").dataset.status = "idle";
+  $("status").textContent = t("Готов");
+  if (Object.keys(states).length) {
+    states = {};
+    draw();
+  }
 }
 
 function attemptLabel(event, ordinal) {
@@ -1371,16 +1376,19 @@ function showAttempt() {
   const lines = [];
   const field = (label, value) => lines.push(t(label), value, "");
   const state = entries.filter((event) => event.status !== "traversed").at(-1);
-  if (state) field("Статус", statusNames[state.status] || state.status);
-  if (node) field("Настройки шага", json(node.config));
+  if (state) field("Статус", state.status === "retrying"
+    ? t("Ошибка · назначен повтор") : statusNames[state.status] || state.status);
+  const failure = entries.find((event) => ["failed", "retrying"].includes(event.status) && event.message);
+  if (failure) field("Ошибка", failure.message);
   const route = entries.find((event) => event.route)?.route;
   if (route) field("Маршрут", route);
   for (const event of entries) {
     if (Object.hasOwn(event, "input")) field("Вход", json(event.input));
     if (Object.hasOwn(event, "output")) field("Выход", json(event.output));
     if (event.edgeId) field("Переход", edgeName(flow, event));
-    if (event.message) lines.push(event.message, "");
+    if (event.message && event !== failure) lines.push(event.message, "");
   }
+  if (node) field("Настройки шага", json(node.config));
   const content = lines.join("\n").trimEnd();
   if (panel.textContent !== content) panel.textContent = content;
 }
@@ -1400,6 +1408,9 @@ function showRun(data) {
   if (currentRunId !== data.runId) {
     resetRunView();
     currentRunId = data.runId;
+    if (!Array.from(history.options).some((option) => option.value === currentRunId))
+      history.add(runOption(data));
+    history.value = currentRunId;
   }
   displayedRun = data;
   $("run-tools").hidden = false;
@@ -1484,7 +1495,6 @@ $("run").onclick = handler(async () => {
   resetRunView();
   $("status").dataset.status = "running";
   $("status").textContent = statusNames.running;
-  $("log").replaceChildren();
   $("run").disabled = true;
   try {
     const { runId } = await api("POST", "/api/run", { graph, input: payload });
@@ -1506,26 +1516,34 @@ history.setAttribute("aria-label", t("История запусков"));
 history.style.width = "auto";
 history.style.maxWidth = "200px";
 $("togglelog").before(history);
+function runOption(run) {
+  return new Option([
+    run.graphName || run.graphId, run.time || run.runId, statusNames[run.status] || run.status,
+  ].filter(Boolean).join(" · "), run.runId);
+}
+let listRequest = 0;
 async function historyList() {
+  const request = ++listRequest;
   const runs = await api("GET", "/api/runs");
-  history.replaceChildren(new Option(t("История запусков"), ""));
-  for (const r of runs)
-    history.add(
-      new Option(
-        [
-          r.graphName || library.find((g) => g.id === r.graphId)?.name,
-          r.time || r.runId,
-          statusNames[r.status] || r.status,
-        ]
-          .filter(Boolean)
-          .join(" · "),
-        r.runId,
-      ),
-    );
-  history.value = currentRunId || "";
+  if (request !== listRequest) return;
+  // A slow list response may predate a newly launched or selected run.
+  const selectedOption = history.selectedOptions[0];
+  const id = selectedOption?.value || "";
+  const options = runs.map(runOption);
+  if (id && !options.some((option) => option.value === id)) options.unshift(selectedOption);
+  history.replaceChildren(new Option(t("История запусков"), ""), ...options);
+  history.value = id;
 }
 history.onchange = handler(async () => {
-  if (history.value) await watch(history.value, ++runToken);
+  const id = history.value;
+  const token = ++runToken;
+  resetRunView();
+  $("run").disabled = false;
+  if (id) {
+    history.value = id;
+    await watch(id, token);
+    if (token === runToken) await historyList();
+  }
 });
 window.addEventListener("keydown", (e) => {
   if (

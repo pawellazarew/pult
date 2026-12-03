@@ -891,6 +891,8 @@ it('история флоу сохраняет выбранную попытку
       name: 'root.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(parent)),
     })
     await editor.getByRole('group', {name: 'Две проверки', exact: true}).waitFor()
+    await editor.locator('#save').click()
+    await editor.locator('#library option[value="root"]').waitFor({state: 'attached'})
     await editor.getByTestId('flow-run').click()
     const picker = editor.locator('#attempt-picker')
     const attempts = picker.locator('option').filter({hasText: 'Тест сборки'})
@@ -913,10 +915,20 @@ it('история флоу сохраняет выбранную попытку
     child.nodes[1]!.config = {message: 'fixture v2'}
     await saveChild(child)
     await editor.locator('body').evaluate(() => location.reload())
-    await editor.getByRole('combobox', {name: 'История запусков'}).selectOption(runs[0]!.slice(0, -5))
+    const history = editor.getByRole('combobox', {name: 'История запусков'})
+    const runId = runs[0]!.slice(0, -5)
+    await history.selectOption(runId)
     await picker.selectOption(id)
     assert.match(await detail.innerText(), /fixture v1/)
     assert.doesNotMatch(await detail.innerText(), /fixture v2/)
+    await editor.locator('#new').click()
+    assert.equal(await history.inputValue(), '')
+    await history.selectOption(runId)
+    await picker.selectOption(id)
+    await detail.filter({hasText: 'fixture v1'}).waitFor()
+    await history.selectOption('')
+    assert.equal(await detail.isVisible(), false)
+    assert.equal(await editor.locator('#log').innerText(), '')
   } finally {
     await h.close()
   }
