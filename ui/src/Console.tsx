@@ -171,6 +171,9 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   useEffect(() => { const update = (): void => setMobile(window.innerWidth <= 760); window.addEventListener('resize', update); return () => window.removeEventListener('resize', update) }, [])
   const [conn, setConn] = useState<ConnState>({ state: 'connecting', attempt: 0 })
+  useEffect(() => {
+    if (conn.state === 'up') flowFrame.current?.contentWindow?.postMessage({ type: 'pult:flow-connected' }, '*')
+  }, [conn.state])
   const temporaryChats = useTemporaryChats(bridge, conn.state === 'up')
   const [ui, setUi] = useState<UiState>(EMPTY_STATE)
   // 0.3.5: фазы ходов из живого канала демона (кадры `turn.phase` мимо журнала).

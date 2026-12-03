@@ -65,8 +65,8 @@ describe('RPC catalog generation and source drift', () => {
     const partial = catalog.methods.filter((method) => method.rust === 'partial')
     assert.equal(implemented.length, 52)
     assert.ok(implemented.includes('agent.preflight'))
-    assert.equal(catalog.methods.length, 107)
-    assert.equal(catalog.methods.filter((method) => method.node === 'implemented').length, 90)
+    assert.equal(catalog.methods.length, 108)
+    assert.equal(catalog.methods.filter((method) => method.node === 'implemented').length, 91)
     assert.deepEqual(partial.map((method) => method.name), ['agent.commands', 'agent.configure', 'agent.list', 'agent.prompt', 'agent.question.answer', 'agent.queue.move', 'agent.queue.remove', 'agent.queue.resume', 'agent.queue.send', 'agent.retry', 'agent.start', 'agent.stop', 'agent.wait', 'folders.recent', 'perm.list', 'perm.request', 'perm.resolve'])
     assert.ok(partial.every((method) => method.paramsSchema && method.resultSchema))
     fixture((paths) => {

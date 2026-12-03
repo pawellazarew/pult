@@ -96,9 +96,9 @@ try {
   await check('catalog and unavailable methods', async () => {
     const catalog = await client.request('protocol.catalog')
     assert.equal(catalog.protocolVersion, 1)
-    assert.equal(catalog.methods.length, 107)
+    assert.equal(catalog.methods.length, 108)
     assert.equal(catalog.methods.filter((m) => m.rust === 'implemented').length, 52)
-    assert.equal(catalog.methods.filter((m) => m.node === 'implemented').length, 90)
+    assert.equal(catalog.methods.filter((m) => m.node === 'implemented').length, 91)
     assert.equal(catalog.methods.find((m) => m.name === 'memory.configure').access, 'owner')
     assert.equal(catalog.methods.find((m) => m.name === 'memory.projects').access, 'owner')
     assert.deepEqual(catalog.methods.filter((m) => m.access === 'owner-or-turn-memory').map((m) => m.name), ['memory.add', 'memory.forget', 'memory.update'])

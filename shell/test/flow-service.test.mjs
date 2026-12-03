@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import test from 'node:test'
-import { createFlowService } from '../src/flows/service.mjs'
+import { createFlowService } from '../../src/flows/service.mjs'
 
 const graph = {
   id:'parent', nodes:[
@@ -63,7 +63,7 @@ test('foreign turn, missing outcome and invalid JSON fail with distinct reasons'
     const {request} = fixture(t, async method => method === 'agent.prompt' ? {turnId:'own'}
       : {status:'idle',ok:true,reason:'matched',...reply})
     const result = await finish(request)
-    assert.equal(result.status,'failed')
+    assert.equal(result.status,reply.turnId === 'own' ? 'failed' : 'needs_reconciliation')
     assert.match(result.error,message)
     assert.match(result.events.at(-1).message,message)
   }
@@ -179,7 +179,7 @@ test('failed retry and successful transition have distinct persisted attempt IDs
   let replies = 0
   const {request} = fixture(t, async method => {
     if (method === 'agent.prompt') return {turnId:'one'}
-    if (++replies === 1) throw Error('temporary error')
+    if (++replies === 1) return {turnId:'one',status:'failed',ok:false,message:'temporary error'}
     return {turnId:'one',status:'done',ok:true,text:'{"ok":true}'}
   })
   const retry = {...graph, nodes:[graph.nodes[0], {...graph.nodes[1],

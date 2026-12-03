@@ -11,7 +11,7 @@ import { getLanguage, isLanguageSetting } from '../../src/i18n/core.js'
 // сокета и PULT_HOME виден ему в daemon.status/doctor.run — это не секрет: без токена рукопожатие
 // не пройдёт, а песочница рендерера unix-сокетов не открывает).
 
-import { createFlowService } from "./flows/service.mjs"
+import { packFlowValue, unpackFlowValue, dropFlowTransfer, type FlowEnvelope } from '../../src/flows/transfer.js'
 import { appendFileSync, mkdirSync, renameSync, existsSync, realpathSync, readFileSync, writeFileSync, statSync, accessSync, constants as fsConstants } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -83,7 +83,6 @@ function log(msg: string, extra?: Record<string, unknown>): void {
 
 let mainWindow: BrowserWindow | null = null
 let link: DaemonLink | null = null
-let flowRequest: ReturnType<typeof createFlowService> | null = null
 function crashRecord(reason: string, detail: string): void {
   try {
     const dir = path.join(pultHome || process.env.PULT_HOME || path.join(app.getPath('home'), '.pult'), 'logs')
@@ -486,7 +485,7 @@ async function imageForSession(sessionId: unknown, source: unknown) {
 }
 
 function registerIpc(): void {
-  ipcMain.handle('pult:flows', (e, method: string, route: string, body: unknown) => {
+  ipcMain.handle('pult:flows', async (e, method: string, route: string, body: unknown) => {
     if (!trusted(e) || e.sender !== mainWindow?.webContents || e.senderFrame !== e.sender.mainFrame || e.senderFrame.url !== APP_INDEX) throw Error('Недоверенное окно')
     if (method === 'POST' && route === '/api/crash') {
       const crash = body as {message?:string;stack?:string} | null
@@ -494,8 +493,11 @@ function registerIpc(): void {
       return {}
     }
     if (!pultHome || !link) throw Error('Пульт ещё не готов')
-    flowRequest ??= createFlowService(pultHome, (m,p) => link!.call(m,p))
-    return flowRequest(method, route, body)
+    const payload = packFlowValue(pultHome, 'request', body)
+    try {
+      const result = await link.call('flow.request', {method, path:route, ...payload, envelope:true}) as FlowEnvelope
+      return unpackFlowValue(pultHome, 'response', result)
+    } finally { if (payload.transfer) dropFlowTransfer(pultHome, 'request', payload.transfer) }
   })
   ipcMain.on(IPC.reloadWindow, (e) => { if (trusted(e)) e.sender.reload() })
   ipcMain.on(IPC.languageGet, (e) => { e.returnValue = trusted(e) ? { language: getLanguage(), override: isLanguageSetting(process.env['PULT_LANG']) ? process.env['PULT_LANG'] : null } : { language: 'en', override: null } })

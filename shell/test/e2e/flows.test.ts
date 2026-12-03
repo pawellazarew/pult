@@ -735,14 +735,14 @@ it('редактор флоу открывается из Пульта и вып
   }
 })
 
-it('редактор флоу связывает ответ модели с ходом демона', async () => {
+it('редактор флоу связывает ответ модели с ходом демона и завершает запуск при закрытом окне', async () => {
   const h = await launch({ name: 'workflow-model' })
   try {
     await h.win.locator('.app[data-conn="up"]').waitFor({ timeout: 20_000 })
     const client = await h.client()
     const name = 'workflow-model'
-    await client.request('agent.start', { name, kind: 'claude', cwd: h.workDir(name, { scenario: 'simple' }) })
-    const editor = await openFlowWorkspace(h.win)
+    await client.request('agent.start', { name, kind: 'claude', cwd: h.workDir(name, { scenario: 'demo-edit' }) })
+    let editor = await openFlowWorkspace(h.win)
     const common = { inputType: 'any', outputType: 'any', y: 0 }
     const graph = {
       id: 'test-model', name: 'Тест модели',
@@ -763,16 +763,43 @@ it('редактор флоу связывает ответ модели с хо
     assert.equal(await card.getAttribute('aria-description'), name + ' · Скажи PULT')
     assert.equal(await card.locator('.action-summary').textContent(), name + ' · Скажи PULT')
     await editor.getByRole('button', { name: /Запустить/ }).click()
+    const pending = async () => (await client.request('perm.list', {}) as {pending: {id: string}[]}).pending
+    assert.ok(await waitFor(async () => (await pending()).length === 1), 'Модель должна ждать разрешения')
+    const [permission] = await pending()
+    assert.ok(permission)
+    const runs = path.join(h.home, 'flows', 'runs')
+    const [file] = readdirSync(runs).filter(f => f.endsWith('.json'))
+    assert.ok(file)
+    const runId = file.slice(0, -5)
+    const state = () => JSON.parse(readFileSync(path.join(runs, file), 'utf8'))
+    assert.equal(state().status, 'running')
+    const restored = await h.reopen(async () => {
+      // Closing the window alone leaves the Electron main process alive on macOS.
+      // Suspend it while the daemon completes the turn to verify execution ownership.
+      const shell = h.app.process()
+      assert.equal(shell.kill('SIGSTOP'), true)
+      try {
+        await client.request('perm.resolve', {id: permission.id, decision: 'allow', scope: 'once'})
+        assert.ok(await waitFor(() => state().status === 'succeeded', 15000), 'Демон не завершил флоу без Electron')
+      } finally {
+        shell.kill('SIGCONT')
+      }
+    })
+    await restored.locator('.app[data-conn="up"]').waitFor()
+    editor = await openFlowWorkspace(restored)
+    await editor.getByRole('combobox', {name:'История запусков'}).selectOption(runId)
     await editor.locator('#status').filter({ hasText: /^Готово$|^Ошибка$/ }).waitFor({ timeout: 20_000 })
     const log = await editor.locator('#log').innerText()
     assert.equal(await editor.locator('#status').innerText(), 'Готово', log)
     const reply = await client.request('agent.wait', { name, until: ['idle','done'], timeoutMs: 3000 }) as { turnId?: string; text?: string }
-    assert.ok(reply.turnId && reply.text?.includes('PULT'))
+    assert.ok(reply.turnId && reply.text?.includes('99 %'))
     assert.ok(log.includes(reply.turnId), 'Журнал запуска должен указывать тот же ход, что и демон')
-    const runs = path.join(h.home, 'flows', 'runs')
-    const [file] = readdirSync(runs).filter(f => f.endsWith('.json'))
-    assert.ok(file)
-    assert.equal(JSON.parse(readFileSync(path.join(runs, file), 'utf8')).output, reply.text)
+    assert.equal(state().output, reply.text)
+    const events = (await client.request('events.tail', {since:0, sessionId:name}) as {events: Ev[]}).events
+    assert.equal(events.filter(event => event.kind === 'message.user').length, 1, 'Шаг модели запущен повторно')
+    const recorded = readFileSync(path.join(runs, runId + '.jsonl'), 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line)).filter(event => event.nodeId === 'model' && event.status === 'succeeded')
+    assert.equal(recorded.length, 1, 'История должна содержать одну успешную попытку модели')
   } finally {
     await h.close()
   }

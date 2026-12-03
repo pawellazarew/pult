@@ -1,3 +1,6 @@
+import { createFlowTurnReceipts } from '../flows/turnOutcome.js'
+import { createFlowService } from '../flows/service.mjs'
+import { expireFlowTransfers, packFlowValue, unpackFlowValue } from '../flows/transfer.js'
 import { createScheduleService } from '../schedules/service.js'
 import type { ScheduleFolder } from '../schedules/service.js'
 import { generalWorkspaceRoot } from '../sessions/generalWorkspace.js'
@@ -26,7 +29,7 @@ import type { Logger } from '../core/log.js'
 import { redactString } from '../core/log.js'
 import { acquireLock } from '../core/lock.js'
 import type { LockHandle } from '../core/lock.js'
-import { createLineSplitter, encodeLine, NdjsonError } from '../core/ndjson.js'
+import { createLineSplitter, encodeLine, MAX_LINE_BYTES, NdjsonError } from '../core/ndjson.js'
 import type { PultPaths } from '../core/paths.js'
 import { checkSockPath, ensureLayout } from '../core/paths.js'
 import type { DaemonStatus, RpcRequest } from '../core/rpc.js'
@@ -1460,7 +1463,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
    * Методы вокруг агентов. Право на `perm.request` (только соединение с ключом вопросов, 0.3.7) проверяется здесь
    * и в начале `dispatch` (ключ вопросов — ничего, кроме `perm.request`).
    */
-  const agentMethod = async (conn: Connection, method: string, p: Record<string, unknown>): Promise<unknown> => {
+  const agentMethod = async (conn: Pick<Connection, 'client' | 'id' | 'role' | 'askKey' | 'askSession' | 'closed'>, method: string, p: Record<string, unknown>): Promise<unknown> => {
     switch (method) {
       case 'schedule.list':
         return { schedules: requireSchedules().list() }
@@ -2074,6 +2077,24 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
     }
   }
 
+  let flows: ReturnType<typeof createFlowService> | undefined
+  try {
+    expireFlowTransfers(paths.home)
+    const flowActor = {client:'flow', id:0, role:'owner' as const, closed:new AbortController()}
+    const receipts = createFlowTurnReceipts(paths.home)
+    flows = createFlowService(paths.home, async (method, params) => {
+      const {flowEffectId, ...agentParams} = params
+      const name = String(params['name'] ?? '')
+      if (method === 'flow.turnOutcome') return receipts.read(name, str(params['turnId']), String(flowEffectId))
+      const result = await agentMethod(flowActor, method, agentParams)
+      if (method === 'agent.prompt' && typeof flowEffectId === 'string') {
+        const accepted = result as {turnId?: string}
+        if (accepted.turnId) receipts.track(manager, name, accepted.turnId, flowEffectId)
+      }
+      return result
+    })
+  } catch (error) { logger.error('Не удалось открыть хранилище флоу', {error:String(error)}) }
+
   const dispatch = async (conn: Connection, req: RpcRequest): Promise<void> => {
     const send = (payload: unknown): void => { writeFrame(conn, payload) }
     const fail = (code: string, message: string, data?: unknown): void =>
@@ -2161,6 +2182,19 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
     }
 
     switch (req.method) {
+      case 'flow.request': {
+        try {
+          if (!flows || stopping) throw Error('Исполнение флоу недоступно')
+          if (typeof params['method'] !== 'string' || typeof params['path'] !== 'string') throw Error('Некорректная операция флоу')
+          const envelope = params['envelope'] === true
+          const body = envelope ? unpackFlowValue(paths.home, 'request', params) : params['body']
+          const result = await flows(params['method'], params['path'], body)
+          if (envelope) send({id:req.id, result:packFlowValue(paths.home, 'response', result)})
+          else if (Buffer.byteLength(JSON.stringify(result)) > MAX_LINE_BYTES - 1024) fail('payload_too_large', 'Используйте envelope для большого результата')
+          else send({id:req.id, result})
+        } catch (error) { fail(ERROR_CODES.internal, (error as Error).message) }
+        return
+      }
       case 'daemon.status': {
         const st = status()
         if (st.update?.app) st.update = updateStatus(st.update, conn)
@@ -2666,6 +2700,7 @@ async function startDaemonInContext(opts: DaemonOptions): Promise<StartResult> {
   const stop = (reason: string, exitCode: 0 | 1 = 0): Promise<void> => {
     if (stopPromise) return stopPromise
     stopping = true
+    flows?.suspend()
     clearInterval(scheduleTimer)
     schedules?.close()
     // Уведомление до первого await: процесс ставит общий предел ожидания остановки.
