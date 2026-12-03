@@ -1,5 +1,5 @@
 // Local to the Electron main process. Journal every transition before the next node runs.
-import { mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync, renameSync } from 'node:fs'
+import { mkdirSync, existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { runFlow } from './engine.mjs'
@@ -44,7 +44,7 @@ export function createFlowService(home, call) {
     if (typeof started?.turnId !== 'string' || !started.turnId) throw Error(`${name}: демон не вернул ID хода`)
     const turnId = started.turnId
     const {signal, branchIndex, branchFlowId, branchLabel, branchPath} = context
-    const turn = {flowId:context.flowId, nodeId:context.nodeId, attempt:context.attempt,
+    const turn = {flowId:context.flowId, nodeId:context.nodeId, attempt:context.attempt, attemptId:context.attemptId,
       depth:context.depth, session:name, turnId, branchIndex, branchFlowId, branchLabel, branchPath}
     const log = (status, message) => onEvent?.({...turn,time:new Date().toISOString(),status,message})
     let cancelWait
@@ -114,20 +114,34 @@ export function createFlowService(home, call) {
           events.push({time:state.finishedAt || state.time, status:'failed', message:'Повреждённая запись журнала выполнения'})
         }
       }
-      return {...state, events}
+      const snapshotFile = join(runs, id + '.snapshot')
+      return existsSync(snapshotFile) ? {...state, snapshot:read(snapshotFile), events} : {...state, events}
     }
     if (method === 'POST' && path === '/api/run') {
-      const {graph,input} = body
+      const {graph,input} = structuredClone(body)
       if (typeof graph?.id !== 'string' || !safeId.test(graph.id)) throw Error('Некорректный ID флоу')
-      const flows = list().filter(g => g.id !== graph.id)
+      // Capture dependencies once. An edit to the library must never change the
+      // recipe shown for an old run or the definition a nested step executes.
+      const libraryById = new Map(list().map(flow => [flow.id, flow]))
+      const graphs = new Map([[graph.id, graph]])
+      for (const source of graphs.values()) {
+        for (const node of Array.isArray(source.nodes) ? source.nodes : []) {
+          const ids = node?.kind === 'flow' ? [node.config?.flowId]
+            : node?.kind === 'parallel' && Array.isArray(node.config?.branches) ? node.config.branches : []
+          for (const id of ids) {
+            if (!graphs.has(id) && libraryById.has(id)) graphs.set(id, libraryById.get(id))
+          }
+        }
+      }
+      const flows = [...graphs.values()].slice(1)
       const runId = randomUUID()
       const file = join(runs, runId + '.json')
       const journal = join(runs, runId + '.jsonl')
+      save(join(runs, runId + '.snapshot'), {graph, flows})
       const state = { runId, graphId:graph.id, graphName:graph.name, time:new Date().toISOString(), status:'running' }
       writeFileSync(journal, '', {mode:0o600})
       save(file,state)
       active.add(runId)
-      const graphs = new Map([graph, ...flows].map(flow => [flow.id, flow]))
       const onEvent = event => {
         const source = graphs.get(event.flowId)
         const nodeLabel = source?.nodes.find(node => node.id === event.nodeId)?.label
