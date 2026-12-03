@@ -122,7 +122,7 @@ export function createAssistant({$, t, api, validate, getGraph, guard, applyGrap
     for (const {kind, old, item} of proposal.edges.changes.values())
       line(kind, names.get(item.from) + " → " + names.get(item.to) + " · " + (item.label || outcomes[item.on]),
         old ? values(old, item) : JSON.stringify(item, null, 2));
-    feed.parentElement.scrollTop = diff.offsetTop;
+    feed.parentElement.scrollTop = feed.offsetHeight;
   }
   function clearProposal() {
     proposal = null;
@@ -177,6 +177,7 @@ export function createAssistant({$, t, api, validate, getGraph, guard, applyGrap
       proposal = next;
       history = [...messages, {role: "assistant", content: response.reply}];
       message("assistant", response.reply);
+      showControls();
       listProposal();
       status.textContent = "";
       repaint();

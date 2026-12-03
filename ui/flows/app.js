@@ -1231,6 +1231,7 @@ for (const id of [
     fit: "fit",
   }[id];
   if (name) {
+    if (id === "run") b.title = b.textContent.trim();
     if (["new", "import", "export"].includes(id)) {
       const label = b.textContent.trim();
       b.setAttribute("aria-label", label);

@@ -732,3 +732,13 @@ body[data-panel="assistant"] main {
 #snapshot-content pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #snapshot-content .btn { padding: var(--space-2) var(--space-4); font-size: inherit; }
 #open-step-attempt[hidden] { display: none; }
+
+@container flow-workspace (max-width: 440px) {
+  header #run {
+    width: var(--control-md);
+    padding: 0;
+    gap: 0;
+    justify-content: center;
+    font-size: 0;
+  }
+}
