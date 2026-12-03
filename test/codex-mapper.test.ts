@@ -316,6 +316,19 @@ describe('переводчик codex: контекстное окно (context.u
   })
 })
 
+describe('Codex message links', () => {
+  it('preserves Markdown links with hex IDs in their URL paths', () => {
+    const pageId = 'ab'.repeat(16)
+    const commit = 'cd'.repeat(20)
+    const text = `[Page](https://example.org/pages/${pageId}) and [Commit](https://github.com/example/repo/commit/${commit})`
+    const mapper = createCodexMapper({ sessionId: 's' })
+    const { drafts } = mapper.push('item/completed', {
+      threadId: 'thread', turnId: 'turn', item: { type: 'agentMessage', id: 'message', text },
+    })
+    assert.deepEqual(drafts.find((event) => event.kind === 'message.done')?.data, { text, itemId: 'message' })
+  })
+})
+
 describe('Codex async input questions on completed agent messages', () => {
   const done = (questions?: unknown) => createCodexMapper({ sessionId: 'q' }).push('item/completed', {
     threadId: 'thread', turnId: 'turn', item: { type: 'agentMessage', id: 'message', text: 'Please choose', ...(questions === undefined ? {} : { questions }) },

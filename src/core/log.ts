@@ -29,15 +29,22 @@ const VALUE_RULES: Array<{ re: RegExp; to: string }> = [
   // Логин и пароль внутри URL: так выглядит прокси вида http://user:pass@host:port, который
   // владелец мог написать в config.json и который иначе уехал бы в отчёт доктора как есть.
   { re: /([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+:[^\s/@]+@/gi, to: '$1<redacted>@' },
-  // Длинная шестнадцатеричная строка — это наш собственный токен сокета (64 символа)
-  // и любой похожий на него секрет.
-  { re: /\b[0-9a-f]{32,}\b/gi, to: '<token>' },
 ]
+
+// IDs and Git hashes can be whole URL path segments. The heuristic still covers
+// query parameters, standalone hex strings and the 64-character socket token.
+const HEX_TOKEN = /\b[0-9a-f]{32,}\b/gi
+const URL_PATH_OR_HEX = /\b(https?:\/\/[a-z0-9.:%\[\]-]+)(\/[^\s<>"'()\[\]{}?#]*)|\b[0-9a-f]{32,}\b/gi
+const LINK_ID = /^(?:[0-9a-f]{32}|[0-9a-f]{40})$/i
 
 export function redactString(s: string): string {
   let out = s
   for (const rule of VALUE_RULES) out = out.replace(rule.re, rule.to)
-  return out
+  return out.replace(URL_PATH_OR_HEX, (_match, origin, path) => {
+    if (typeof origin !== 'string' || typeof path !== 'string') return '<token>'
+    return origin.replace(HEX_TOKEN, '<token>') + path.split('/').map((part) =>
+      LINK_ID.test(part) ? part : part.replace(HEX_TOKEN, '<token>')).join('/')
+  })
 }
 
 export function redact(value: unknown, depth = 0): unknown {

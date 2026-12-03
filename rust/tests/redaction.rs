@@ -244,6 +244,35 @@ fn hex_minimum_length_and_ascii_end_boundary_match_node() {
     check_strings(cases);
 }
 #[test]
+fn url_path_ids_are_visible_but_credentials_are_redacted() {
+    let page = "ab".repeat(16);
+    let commit = "CD".repeat(20);
+    let socket = "ef".repeat(32);
+    let key = format!("{}{}", "sk-proj-", "z".repeat(20));
+    let url = format!("https://example.org/{page}/{commit}");
+    let cases = [
+        (format!("[Link]({url})"), format!("[Link]({url})")),
+        (
+            format!("{url}?token={page}#{commit}"),
+            format!("{url}?token=<token>#<token>"),
+        ),
+        (
+            format!("{url}/{socket}/{key}"),
+            format!("{url}/<token>/<token>"),
+        ),
+        (
+            format!("https://user:{page}@example.org/"),
+            "https://<redacted>@example.org/".into(),
+        ),
+        (format!("{page} {commit}"), "<token> <token>".into()),
+    ];
+    for (input, expected) in &cases {
+        assert_eq!(&redact_string(input), expected);
+    }
+    check_strings(cases.into_iter().map(|(input, _)| input).collect());
+}
+
+#[test]
 fn secret_object_keys_are_ascii_substrings_and_values_are_wholly_hidden() {
     check_values(vec![
         json!({"API_KEY":"visible","token":null,"SeCrEt":[1,2,3],"Password":{"safe":"visible"},"passwd":true,"credentials":5,"authorName":"visible","cookieJar":false,"monKEY":"visible"}),
