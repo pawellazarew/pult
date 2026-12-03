@@ -755,7 +755,13 @@ it('редактор флоу связывает ответ модели с хо
     await editor.locator('input[type=file]').setInputFiles({
       name: 'test-model.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(graph)),
     })
-    await editor.locator('#nodes').getByText('Ответ модели', { exact: true }).waitFor()
+    const card = editor.getByRole('group', { name: 'Ответ модели', exact: true })
+    await card.waitFor()
+    assert.equal(await card.locator('.action-summary').textContent(), name + ' · Ответь словом PULT')
+    await card.press('Enter')
+    await editor.getByLabel('Промпт', { exact: true }).fill('Скажи PULT')
+    assert.equal(await card.getAttribute('aria-description'), name + ' · Скажи PULT')
+    assert.equal(await card.locator('.action-summary').textContent(), name + ' · Скажи PULT')
     await editor.getByRole('button', { name: /Запустить/ }).click()
     await editor.locator('#status').filter({ hasText: /^Готово$|^Ошибка$/ }).waitFor({ timeout: 20_000 })
     const log = await editor.locator('#log').innerText()
