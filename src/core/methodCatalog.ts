@@ -3037,6 +3037,16 @@ export const RPC_CATALOG = {
       }
     },
     {
+      "name": "flow.request",
+      "node": "implemented",
+      "rust": "unported",
+      "access": "owner",
+      "testOnly": false,
+      "description": "Read workflow history or edit and execute workflows in the daemon.",
+      "paramsSchema": null,
+      "resultSchema": null
+    },
+    {
       "name": "folders.clearHistory",
       "node": "implemented",
       "rust": "implemented",

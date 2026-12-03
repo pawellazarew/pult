@@ -276,6 +276,7 @@ export interface SessionManager {
    * Режим, в котором браузер не включается, выключает его (и возвращает, когда режим снова позволяет).
    */
   configure(params: ConfigureParams): Promise<ConfigureResult>
+  exactTurn(name: string, turnId: string): Promise<TurnOutcome> | undefined
   prompt(name: string, text: string, questionId?: number, queueItemId?: string, queueItemAt?: string, attachments?: readonly PromptAttachment[]): Promise<{ turnId: string }>
   answerQuestion(name: string, questionId: number, answers: string[]): Promise<SayResult>
   /**
@@ -1637,6 +1638,11 @@ export function createManager(opts: ManagerOptions): SessionManager {
       // `prompt` оставляет ошибку непрочитанной) и только до неё самой (новая ошибка останется видна).
       this.seen(name, false, att.id)
       return turn
+    },
+
+    exactTurn(name, turnId) {
+      const entry = inflight.get(name)
+      return entry?.turnId === turnId ? entry.promise : undefined
     },
 
     async wait(params) {

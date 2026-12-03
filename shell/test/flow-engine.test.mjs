@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runFlow, validateFlow } from '../src/flows/engine.mjs';
+import { runFlow, validateFlow } from '../../src/flows/engine.mjs';
 
 const block = (id, kind, config = {}, inputType = 'any', outputType = 'any') => ({id, kind, config, inputType, outputType});
 const edge = (from, to, on = 'success', extra = {}) => ({id: from + '-' + to + '-' + on, from, to, on, ...extra});

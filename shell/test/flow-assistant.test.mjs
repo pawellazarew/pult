@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createFlowService } from '../src/flows/service.mjs'
+import { createFlowService } from '../../src/flows/service.mjs'
 
 const graph = {id:'sample', name:'Draft', nodes:[{
   id:'begin', label:'Start', kind:'start', x:30, y:45, config:{}, inputType:'any', outputType:'any',

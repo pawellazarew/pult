@@ -150,6 +150,7 @@ const messages = {
   Повтор: "Retry",
   "В очереди": "Queued",
   Прерван: "Interrupted",
+  "Требуется сверка": "Needs reconciliation",
   "Результат  ": "Result  ",
   "Вход запуска должен содержать корректный JSON":
     "Run input must contain valid JSON",
@@ -1334,6 +1335,7 @@ const statusNames = {
   queued: t("В очереди"),
   traversed: t("Переход"),
   interrupted: t("Прерван"),
+  needs_reconciliation: t("Требуется сверка"),
   cancelled: t("Отменён"),
 };
 let currentRunId = null;
@@ -1698,6 +1700,18 @@ async function init() {
     inspect();
   } catch {}
 }
+window.addEventListener("message", handler(async (event) => {
+  if (event.source !== window.parent || event.data?.type !== "pult:flow-connected") return;
+  await refresh();
+  await historyList();
+  sessions = await api("GET", "/api/sessions");
+  // Rebuilding an open inspector would discard a partially typed field.
+  if (!selected && !dirty) inspect();
+  if (currentRunId && displayedRun?.status === "running") {
+    await watch(currentRunId, ++runToken);
+    await historyList();
+  }
+}));
 syncCardSize();
 new MutationObserver(syncCardSize).observe(document.documentElement, {
   attributes: true,

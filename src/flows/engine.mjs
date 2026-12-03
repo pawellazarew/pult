@@ -98,8 +98,8 @@ function requireType(value, type = 'any', port) {
 export async function runFlow(graph, input, options = {}) {
   const library = indexed(options.flows ?? [], 'workflow');
   let steps = 0;
-  let attemptSequence = 0;
-  async function executeParallel(config, value, ancestors, parentSignal, parentBranch) {
+
+  async function executeParallel(config, value, ancestors, parentSignal, parentBranch, parentAttempt) {
     const stop = new AbortController();
     const signal = parentSignal ? AbortSignal.any([parentSignal, stop.signal]) : stop.signal;
     const wait = config.wait ?? 'all';
@@ -110,7 +110,7 @@ export async function runFlow(graph, input, options = {}) {
         if (!child) throw new Error(`Unknown workflow ${id}`);
         const branch = {branchIndex: index, branchFlowId: id, branchLabel: child.name || id,
           branchPath: [...(parentBranch?.branchPath ?? []), index]};
-        const result = await execute(child, structuredClone(value), ancestors, signal, branch);
+        const result = await execute(child, structuredClone(value), ancestors, signal, branch, parentAttempt + "/" + index + "/");
         return tolerate ? {ok: true, value: result} : result;
       } catch (error) {
         signal.throwIfAborted();
@@ -137,7 +137,7 @@ export async function runFlow(graph, input, options = {}) {
     }
   }
 
-  async function execute(flow, initial, ancestors, signal, branch) {
+  async function execute(flow, initial, ancestors, signal, branch, prefix = '') {
     validateFlow(flow);
     if (ancestors.includes(flow.id) || ancestors.length > 32) throw new Error(`Recursive or excessively nested workflow: ${flow.id}`);
     const emit = event => options.onEvent?.({ time: new Date().toISOString(), flowId: flow.id, depth: ancestors.length, ...branch, ...event });
@@ -151,20 +151,21 @@ export async function runFlow(graph, input, options = {}) {
     const pending = [{ node: start, value: initial, loops: new Map() }];
     const results = [];
 
-    let activeAttempt;
+    let activeAttempt, visit = 0;
     try {
       while (pending.length) {
         activeAttempt = undefined;
+        visit++;
         signal?.throwIfAborted();
         const { node, value, loops } = pending.pop();
         const c = node.config ?? {};
         if (++steps > 4096) {
-          await emit({nodeId: node.id, attemptId: String(++attemptSequence), attempt: 1, input: value, status: 'failed', message: 'Workflow exceeded 4096 steps'});
+          await emit({nodeId: node.id, attemptId: prefix + visit + ".1", attempt: 1, input: value, status: 'failed', message: 'Workflow exceeded 4096 steps'});
           throw new Error(`${flow.id}/${node.id}: workflow exceeded 4096 steps`);
         }
         let route = 'success', output, failure;
         for (let attempt = 1; attempt <= (c.retries ?? 0) + 1; attempt++) {
-          activeAttempt = { nodeId: node.id, attempt, attemptId: String(++attemptSequence) };
+          activeAttempt = { nodeId: node.id, attempt, attemptId: prefix + visit + "." + attempt };
           await emit({ ...activeAttempt, status: 'running', input: value });
           try {
             signal?.throwIfAborted();
@@ -184,11 +185,14 @@ export async function runFlow(graph, input, options = {}) {
               case 'flow': {
                 const child = library.get(c.flowId);
                 if (!child) throw new Error(`Unknown workflow ${c.flowId}`);
-                output = await execute(child, value, [...ancestors, flow.id], signal, branch);
+                output = await execute(child, value, [...ancestors, flow.id], signal, branch, activeAttempt.attemptId + "/");
                 break;
               }
               case 'parallel':
-                output = await executeParallel(c, value, [...ancestors, flow.id], signal, branch);
+                {
+                  const run = () => executeParallel(c, value, [...ancestors, flow.id], signal, branch, activeAttempt.attemptId);
+                  output = options.parallel ? await options.parallel(activeAttempt, c, run) : await run();
+                }
                 break;
               case 'model':
                 if (!options.model) throw new Error('No model provider configured');

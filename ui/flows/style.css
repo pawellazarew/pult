@@ -280,6 +280,7 @@ small {
 [data-status="running"] {
   --state-color: var(--run);
 }
+[data-status="needs_reconciliation"],
 [data-status="retrying"] {
   --state-color: var(--wait);
 }
