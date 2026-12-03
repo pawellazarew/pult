@@ -1,4 +1,6 @@
 export const shellEn: Readonly<Record<string, string>> = {
+  "Браузер не вернул кадр за 3 секунды": "The browser did not return a frame within 3 seconds",
+  "Страница не загрузилась за 15 секунд": "The page did not load within 15 seconds",
   "Неверная команда": "Invalid command",
   "Браузер занят; повтори действие": "Browser is busy; try again",
   "Крупный кадр превышает предел качества": "Large frame exceeds the quality budget",
