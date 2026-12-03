@@ -200,8 +200,10 @@ of continuous speech. Finish dictation to append the text, including the last ph
 Escape, switching chats or leaving the window discards the current dictation. You send the message
 yourself. Recordings are limited to two minutes.
 
-Download Whisper base (148 MB) once from Settings → Dictation. Recognition then runs locally,
-without an API key or internet. Select Russian, English or automatic language detection, a preferred
+Choose and download a Whisper model in Settings → Dictation. Base (148 MB) is the default,
+with tiny (78 MB) and small (488 MB) also available. Recognition runs locally after download.
+Optionally choose an installed local Ollama model to proofread the transcript after recording.
+If analysis fails, Pult adds the original transcript to the draft. Select Russian, English or automatic language detection, a preferred
 microphone and excluded device names (AirPods by default). If no eligible device is connected,
 recording does not start; an explicitly preferred connected device takes precedence over exclusions.
 macOS asks for microphone access. Temporary audio is removed after transcription or cancellation.

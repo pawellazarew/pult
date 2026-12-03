@@ -21,6 +21,7 @@ import {
 import type { IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, NativeImage, WebContents } from 'electron'
 import { readScopedImage } from '../../src/core/images.js'
 import { LocalSpeech } from './speech.js'
+import { SpeechAnalysis } from './speech-analysis.js'
 import { Maintenance } from './maintenance.js'
 import { execAsync } from '../../src/env/exec.js'
 import { observeProviderTool } from '../../src/env/providerIdentity.js'
@@ -104,6 +105,7 @@ app.on('child-process-gone', (_event, detail) => {
 let uiRoot = ''
 /** PULT_HOME — из paths() пакета, как у демона; пусто до boot. */
 let speech: LocalSpeech | null = null
+const speechAnalysis = new SpeechAnalysis()
 let microphoneUntil = 0
 let pultHome = ''
 let maintenance: Maintenance | null = null
@@ -209,6 +211,7 @@ function createWindow(): BrowserWindow {
   win.on('focus', () => { void link?.checkConnection() })
   win.on('closed', () => {
     speech?.cancel()
+    speechAnalysis.cancel()
     microphoneUntil = 0
     if (mainWindow === win) mainWindow = null
   })
@@ -496,15 +499,19 @@ function registerIpc(): void {
   })
   ipcMain.on(IPC.reloadWindow, (e) => { if (trusted(e)) e.sender.reload() })
   ipcMain.on(IPC.languageGet, (e) => { e.returnValue = trusted(e) ? { language: getLanguage(), override: isLanguageSetting(process.env['PULT_LANG']) ? process.env['PULT_LANG'] : null } : { language: 'en', override: null } })
-  ipcMain.handle(IPC.speech, async (e, action: unknown, wav: unknown, language: unknown): Promise<CallReply> => {
+  ipcMain.handle(IPC.speech, async (e, action: unknown, payload: unknown, argument: unknown, model: unknown): Promise<CallReply> => {
     if (!trusted(e)) return { ok: false, error: { code: 'untrusted', message: tr('Недоверенное окно') } }
     try {
       speech ??= new LocalSpeech(app.isPackaged ? path.join(process.resourcesPath, 'speech/whisper-cli') : path.join(HERE, '../build/speech/whisper-cli'), path.join(pultHome, 'models/speech'))
       let result: unknown
-      if (action === 'status') result = await speech.status()
-      else if (action === 'install') result = await speech.install()
-      else if (action === 'cancel') result = speech.cancel()
-      else if (action === 'transcribe') result = await speech.transcribe(wav, language)
+      if (action === 'status') result = await speech.status(payload)
+      else if (action === 'install') result = await speech.install(payload)
+      else if (action === 'cancel') {
+        speech.cancel()
+        speechAnalysis.cancel()
+      } else if (action === 'transcribe') result = await speech.transcribe(payload, argument, model)
+      else if (action === 'analysisModels') result = await speechAnalysis.models()
+      else if (action === 'analyze') result = await speechAnalysis.analyze(payload, argument)
       else if (action === 'prepare') {
         const allowed = process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone')
         if (!allowed) throw new Error(tr('Разреши Пульту микрофон в Системных настройках → Конфиденциальность и безопасность → Микрофон.'))
@@ -1009,5 +1016,5 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit()
   })
   app.on('activate', () => { if (link) showWindow() })
-  app.on('before-quit', () => { speech?.close(); stopRuntimeHost?.(); runtimeWeb?.close(); stopTray(); link?.close() })
+  app.on('before-quit', () => { speech?.close(); speechAnalysis.cancel(); stopRuntimeHost?.(); runtimeWeb?.close(); stopTray(); link?.close() })
 }

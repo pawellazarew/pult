@@ -1,6 +1,7 @@
 import type { RuntimeBounds, RuntimeResult } from '../../src/runtimes/types.js'
 import type { FileListing, FilePreview } from '../../src/core/fileBrowserTypes.js'
 import type { ProviderFileIdentity } from '../../src/env/providerIdentity.js'
+import type { SpeechModel } from './speech-models.js'
 export type { FileListing, FilePreview, FileEntry } from '../../src/core/fileBrowserTypes.js'
 // Контракт моста `window.pult` (docs/12 §2): то, что видит интерфейс, и белый список методов демона,
 // которые main пропускает из окна. Один файл на обе стороны: main и preload реализуют его, ui/
@@ -210,10 +211,12 @@ export interface NavTarget extends NotifyTarget {
 
 export interface SpeechStatus { runtime: boolean; ready: boolean; downloading: boolean; received: number; total: number }
 export interface SpeechBridge {
-  status(): Promise<SpeechStatus>
-  install(): Promise<void>
+  status(model?: SpeechModel): Promise<SpeechStatus>
+  install(model?: SpeechModel): Promise<void>
+  analysisModels?(): Promise<string[]>
+  analyze?(model: string, transcript: string): Promise<string>
   prepare(): Promise<void>
-  transcribe(wav: Uint8Array, language: 'ru' | 'en' | 'auto'): Promise<string>
+  transcribe(wav: Uint8Array, language: 'ru' | 'en' | 'auto', model?: SpeechModel): Promise<string>
   cancel(): Promise<void>
 }
 

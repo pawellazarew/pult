@@ -568,7 +568,7 @@ export function SettingsDialog({ settings, catalog, updates, autoCheck = null, n
           <div className="settings-provider-tabs" role="group" aria-label={t("Провайдер")}>{PROVIDERS.map((p) => <button type="button" className={`btn${provider === p ? ' selected' : ''}`} aria-pressed={provider === p} onClick={() => setProvider(p)} key={p}>{p === 'claude' ? 'Claude' : p === 'codex' ? 'Codex' : 'ZCode'}</button>)}</div>
           {PROVIDERS.map((p) => <div key={p} hidden={provider !== p}><ProviderDefaultsBox provider={p} draft={draft} catalog={catalog} onChange={setDraft} /></div>)}
         </div>
-        <div className="settings-page" hidden={section !== 'voice'}><h3>{t("Диктовка")}</h3><p className="settings-intro">{t("Говори вместо набора текста. Язык и микрофон сохраняются сразу.")}</p><Dictation settingsOnly disabled={false} onBusy={() => {}} onText={() => {}} /></div>
+        <div className="settings-page" hidden={section !== 'voice'}><h3>{t("Диктовка")}</h3><p className="settings-intro">{t("Настройки диктовки сохраняются сразу.")}</p><Dictation settingsOnly disabled={false} onBusy={() => {}} onText={() => {}} /></div>
         <div className="settings-page" hidden={section !== 'network'}>
           {netGuard && guard && <NetGuardSection key={guardKey} panel={netGuard} rule={guard} onChange={setGuard} />}
           {modelGuards && <ModelGuardSection rules={modelGuards} catalog={catalog} onChange={setModelGuards}
