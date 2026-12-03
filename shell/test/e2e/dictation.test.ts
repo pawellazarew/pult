@@ -189,13 +189,16 @@ describe('dictation: browser capture and draft lifecycle', () => {
     if (await h.win.evaluate(async () => (await window.pult!.speech!.status()).runtime)) await h.win.getByRole('button', { name: 'Скачать модель · 148 МБ' }).waitFor()
     else await h.win.getByText('Обнови приложение Пульта: в этой сборке нет распознавания.').waitFor()
     await h.win.screenshot({ path: `${REPO}/shell/test-results/dictation-settings.png` })
+    const model = h.win.getByLabel('Модель распознавания')
+    await model.selectOption('tiny')
+    assert.ok(await waitFor(() => h.win.evaluate(() => JSON.parse(localStorage.getItem('pult.dictation') ?? '{}').model === 'tiny')))
+    await model.selectOption('base')
   })
-  it('uses the saved recognition and analysis models and keeps the raw transcript if analysis fails', async () => {
+  it('uses the selected recognition and analysis models and keeps the raw transcript if analysis fails', async () => {
     await page.bringToFront()
     await page.getByLabel('Модель распознавания').selectOption('small')
     await page.getByLabel('Модель анализа текста').selectOption('test-text:latest')
     await page.getByRole('button', { name: 'Закрыть настройки диктовки' }).click()
-    await page.getByTestId('switch').click()
     await page.evaluate(() => { (window as any).testSpeech.ready = true })
 
     await page.getByTestId('dictation-toggle').click()
