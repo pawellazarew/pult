@@ -1,5 +1,16 @@
 /** English translations of application-owned component text. Placeholder values remain untouched. */
 export const componentsEn: Readonly<Record<string, string>> = {
+  "Решение по потоку": "Workflow decision",
+  "запуск {0}": "run {0}",
+  "попытка {0}": "attempt {0}",
+  "ветка {0}": "branch {0}",
+  "Если одобрить": "If approved",
+  "Если отклонить": "If rejected",
+  "ветка завершится": "the branch ends",
+  "Одобрить": "Approve",
+  "Отклонить": "Reject",
+  "Открыть попытку": "Open attempt",
+  "Этот шаг больше не ждёт ответа.": "This step no longer needs a decision.",
   "Потоки": "Flows",
   "К беседам": "Back to chats",
   "Редактор флоу": "Workflow editor",

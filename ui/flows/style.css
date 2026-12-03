@@ -120,6 +120,7 @@ small {
 .glyph[data-kind="flow"] {
   color: var(--accent);
 }
+.glyph[data-kind="approval"],
 .glyph[data-kind="condition"],
 .glyph[data-kind="loop"] {
   color: var(--amber);
@@ -260,6 +261,16 @@ small {
 .socket.in {
   left: -8px;
 }
+.socket.true, .socket.false {
+  right: -9px;
+  width: 18px;
+  height: 18px;
+  line-height: 1;
+  font-size: 12px;
+  font-weight: bold;
+}
+.socket.true { top: calc(50% - 33px); color: var(--ok); }
+.socket.false { top: calc(50% - 9px); color: var(--fail); }
 .socket.out {
   right: -8px;
 }
@@ -280,6 +291,7 @@ small {
 [data-status="running"] {
   --state-color: var(--run);
 }
+[data-status="waiting_decision"],
 [data-status="needs_reconciliation"],
 [data-status="retrying"] {
   --state-color: var(--wait);

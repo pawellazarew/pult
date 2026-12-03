@@ -13,6 +13,7 @@ export function createFlowService(home, call) {
   const runs = join(root, 'runs')
   for (const dir of [library, runs]) mkdirSync(dir, { recursive: true, mode: 0o700 })
   const lifetime = new AbortController()
+  const decisions = new Map()
   const read = file => JSON.parse(readFileSync(file, 'utf8'))
   const list = () => readdirSync(library).filter(f => f.endsWith('.json')).map(f => read(join(library, f)))
   function save(file, value) {
@@ -112,6 +113,15 @@ export function createFlowService(home, call) {
   }
   async function request(method, path, body) {
     lifetime.signal.throwIfAborted()
+    if (method === 'GET' && path === '/api/decisions')
+      return Array.from(decisions.values(), entry => structuredClone(entry.card))
+    if (method === 'POST' && path === '/api/decisions/resolve') {
+      const entry = decisions.get(body?.waitId)
+      if (!entry || entry.card.runId !== body.runId || entry.card.attemptId !== body.attemptId ||
+          typeof body.approved !== 'boolean') return {resolved:false}
+      entry.accept(body.approved)
+      return {resolved:true}
+    }
     if (method === 'POST' && path === '/api/assistant') return askFlowAssistant(body, call, model)
     if (method === 'GET' && path === '/api/library') return list()
     if (method === 'GET' && path === '/api/sessions') return (await call('agent.list', {})).sessions
@@ -211,7 +221,8 @@ export function createFlowService(home, call) {
         const source = graphs.get(event.flowId)
         const nodeLabel = source?.nodes.find(node => node.id === event.nodeId)?.label
         const edgeLabel = source?.edges.find(edge => edge.id === event.edgeId)?.label
-        appendFileSync(base + '.jsonl', JSON.stringify({...event, nodeLabel, edgeLabel}) + '\n')
+        const durable = event.status === 'waiting_decision' || event.status === 'decision_resolved'
+        appendFileSync(base + '.jsonl', JSON.stringify({...event, nodeLabel, edgeLabel}) + '\n', {flush:durable})
       }
       const runModel = (config, value, ctx) => {
         const prior = index.attempt(ctx.attemptId)
@@ -222,7 +233,31 @@ export function createFlowService(home, call) {
         const prior = index.attempt(ctx.attemptId)
         return prior?.done ? knownResult(prior.done) : run()
       }
-      state.output = await runFlow(graph,input,{flows, signal, model:runModel, parallel, onEvent})
+      function approval(details, branchSignal) {
+        branchSignal.throwIfAborted()
+        const prior = index.attempt(details.attemptId)
+        if (typeof prior?.approved === 'boolean') return prior.approved
+        const waitId = prior?.waitId ?? randomUUID()
+        const card = {...details, runId:state.runId, graphName:graph.name || graph.id, waitId}
+        const log = (status, data) => onEvent({...card, time:new Date().toISOString(), status, ...data})
+        if (!prior?.waitId) log('waiting_decision')
+        return new Promise((resolve, reject) => {
+          const cancel = () => {
+            decisions.delete(waitId)
+            reject(branchSignal.reason)
+          }
+          branchSignal.addEventListener('abort',cancel,{once:true})
+          decisions.set(waitId, {card, accept(approved) {
+            branchSignal.throwIfAborted()
+            // Persist first. A crash before route selection reuses this very answer.
+            log('decision_resolved', {approved})
+            decisions.delete(waitId)
+            branchSignal.removeEventListener('abort',cancel)
+            resolve(approved)
+          }})
+        })
+      }
+      state.output = await runFlow(graph,input,{flows, signal, model:runModel, parallel, approval, onEvent})
       state.status = 'succeeded'
     } catch (error) {
       if (lifetime.signal.aborted) return

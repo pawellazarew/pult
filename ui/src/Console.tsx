@@ -20,6 +20,7 @@ import { MaintenancePanel } from './components/Maintenance.js'
 import { useAppearance } from './useAppearance.js'
 import { useProviderUpdates } from './useProviderUpdates.js'
 import { providerUpdateCards } from './model/providerUpdates.js'
+import { useFlowDecisions, type FlowDecision } from './model/flowDecisions.js'
 import { inboxSystemView } from './model/inbox.js'
 import { useTemporaryChats } from './useTemporaryChats.js'
 import { TemporaryChat } from './components/TemporaryChat.js'
@@ -174,6 +175,8 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   useEffect(() => {
     if (conn.state === 'up') flowFrame.current?.contentWindow?.postMessage({ type: 'pult:flow-connected' }, '*')
   }, [conn.state])
+  const flowDecisions = useFlowDecisions(conn.state === 'up')
+  const pendingFlowAttempt = useRef<Pick<FlowDecision, 'runId' | 'attemptId'> | null>(null)
   const temporaryChats = useTemporaryChats(bridge, conn.state === 'up')
   const [ui, setUi] = useState<UiState>(EMPTY_STATE)
   // 0.3.5: фазы ходов из живого канала демона (кадры `turn.phase` мимо журнала).
@@ -874,7 +877,10 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
   const focused = focusedRequest(inbox, focusChosen, current?.name ?? null, inboxOpen ? inboxShown.perms : [], historyShown && hiddenParent !== current?.name)
   // Поле реплики знает только запрос СВОЕЙ сессии: ⌘↵ в нём не разрешает карточку другой сессии из Inbox.
   const ownFocused = composerApproves(focused, current?.name ?? null)
-  const inboxNums = useMemo(() => inboxCounts(inbox, agents, providerSystemCards), [inbox, agents, providerSystemCards])
+  const inboxNums = useMemo(() => {
+    const counts = inboxCounts(inbox, agents, providerSystemCards)
+    return { ...counts, all: counts.all + flowDecisions.items.length }
+  }, [inbox, agents, providerSystemCards, flowDecisions.items.length])
   /** Очередь внимания (⌘⌥L): сколько сессий ждут — кнопка и подсказка в Inbox. */
   const waitingTotal = useMemo(() => waitingQueue(agents, snoozed).length, [agents, snoozed])
   const guard = useMemo(() => guardView([...guardFromDoctor(doctor.report), ...ui.guard]), [doctor.report, ui.guard])
@@ -1652,7 +1658,7 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
         markUnread(current.name)
         return
       case 'approveFocused': {
-        if (schedulesOpen || (e.target as Element | null)?.closest?.('.temporary-chat')) { e.preventDefault(); return }
+        if (schedulesOpen || (e.target as Element | null)?.closest?.('.temporary-chat, .inbox-flow-decision')) { e.preventDefault(); return }
         // ⌘↵ из поля реплики — только свой запрос текущей сессии; вне поля — любой видимый (свой или в открытом Inbox).
         const fromComposer = (e.target as { getAttribute?(n: string): string | null } | null)?.getAttribute?.('data-testid') === 'composer'
         const target = fromComposer ? composerApproves(focused, current?.name ?? null) : focused
@@ -1699,6 +1705,17 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
     window.addEventListener('message', shortcut)
     return () => window.removeEventListener('message', shortcut)
   }, [flowsActive])
+  useEffect(() => {
+    const onFlowMessage = (event: MessageEvent): void => {
+      const frame = flowFrame.current?.contentWindow
+      const pending = pendingFlowAttempt.current
+      if (!frame || event.source !== frame || !pending) return
+      if (event.data?.type === 'pult:flow-ready') frame.postMessage({type:'pult:flow-open-attempt', ...pending}, '*')
+      if (event.data?.type === 'pult:flow-attempt-received' && pending.runId === event.data.runId && pending.attemptId === event.data.attemptId) pendingFlowAttempt.current = null
+    }
+    window.addEventListener('message', onFlowMessage)
+    return () => window.removeEventListener('message', onFlowMessage)
+  }, [])
   const openFlows = (): void => {
     setSchedulesOpen(false)
     setFlowView('active')
@@ -1918,6 +1935,14 @@ export function Console({ bridge }: { bridge: PultBridge }): ReactElement {
         {current && runtimeOpen && <RuntimePanel key={current.name} bridge={bridge} sessionId={current.name} obstructed={modal !== null} onClose={closeSessionPanel} />}
         {inboxOpen && (
           <Inbox items={inboxShown.perms} cards={inboxShown.sessions} systemCards={systemShown} filter={inboxFilter} counts={inboxNums} onFilter={setInboxFilter}
+            decisions={inboxFilter === 'all' ? flowDecisions.items : []} decisionBusy={flowDecisions.busy}
+            decisionMessage={inboxFilter === 'all' ? flowDecisions.listError || flowDecisions.resultMessage : ''}
+            onFlowDecision={flowDecisions.resolve}
+            onFlowAttempt={({runId, attemptId}) => {
+              pendingFlowAttempt.current = {runId, attemptId}
+              openFlows()
+              flowFrame.current?.contentWindow?.postMessage({type:'pult:flow-open-attempt', runId, attemptId}, '*')
+            }}
             onSystemAction={(id) => {
               const card = providerSystemCards.find(item => item.id === id)
               if (card?.action === 'reconnect') void providerUpdates.reconnect()

@@ -16,6 +16,7 @@ import { mcpRows, toggleServer } from '../model/mcp.js'
 import type { McpListing } from '../model/mcp.js'
 import { plural } from '../lib/ru.js'
 import { CMD, hhmm, Icon, IS_MAC, Kbd, ProviderTag } from './common.js'
+import type { FlowDecision } from '../model/flowDecisions.js'
 import { PermCard } from './PermCard.js'
 import { explainFailure, exitCodeIn } from '../model/errors.js'
 
@@ -23,7 +24,12 @@ import { explainFailure, exitCodeIn } from '../model/errors.js'
 // О2 (docs/14): почтовый ящик всего, что требует человека. Фильтр «Все» — запросы и непрочитанные
 // ошибки, «Непрочитанные» — все непрочитанные сессии, «Ошибки» — только ошибки.
 
-export function Inbox({ items, cards = [], systemCards = [], filter = 'all', counts, agents, focused, busy, retrying, now, waitingCount = 0, onFocus, onApprove, onAnswer, onDeny, onClose, onFilter, onOpen, onRetry, onStop, onWait, onNextWaiting, onJumpPerm, onSystemAction, onSystemDetails }: {
+export function Inbox({ items, cards = [], systemCards = [], decisions = [], decisionMessage, decisionBusy, onFlowDecision, onFlowAttempt, filter = 'all', counts, agents, focused, busy, retrying, now, waitingCount = 0, onFocus, onApprove, onAnswer, onDeny, onClose, onFilter, onOpen, onRetry, onStop, onWait, onNextWaiting, onJumpPerm, onSystemAction, onSystemDetails }: {
+  decisions?: readonly FlowDecision[]
+  decisionMessage?: string
+  decisionBusy?: ReadonlySet<string>
+  onFlowDecision?(item: FlowDecision, approved: boolean): void
+  onFlowAttempt?(item: FlowDecision): void
   items: readonly InboxItem[]
   /** Карточки сессий (ошибки или непрочитанное) — model/inbox.ts `inboxView`. */
   cards?: readonly SessionCard[]
@@ -64,7 +70,7 @@ export function Inbox({ items, cards = [], systemCards = [], filter = 'all', cou
     const a = agents.find((x) => x.name === name)
     return { name: a ? agentLabel(a) : name, provider: a?.provider ?? 'pult', key: name }
   }
-  const shown = items.length + cards.length + systemCards.length
+  const shown = items.length + cards.length + systemCards.length + decisions.length
   return (
     <aside className="inbox" aria-label="Inbox" data-testid="inbox" data-filter={filter}>
       <div className="pane-h">
@@ -86,7 +92,8 @@ export function Inbox({ items, cards = [], systemCards = [], filter = 'all', cou
         <button type="button" className="btn btn-ghost btn-sm inbox-close" onClick={onClose} title={t("Скрыть")} aria-label={t("Скрыть")}><Icon name="x" /></button>
       </div>
       <div className="inbox-list">
-        {shown === 0 ? (
+        {decisionMessage && <p className="perm-reason" role="status">{decisionMessage}</p>}
+        {shown === 0 && !decisionMessage ? (
           <div className="inbox-empty" data-testid="inbox-empty">
             <Icon name="check" />
             {filter === 'unread' ? <>{t("Непрочитанного нет.")}<br />{t("Здесь появятся сессии, которые закончили ход, упали или спросили, пока ты был не на них.")}</>
@@ -106,6 +113,24 @@ export function Inbox({ items, cards = [], systemCards = [], filter = 'all', cou
               <button type="button" className="btn btn-sm" disabled={card.busy || card.actionDisabled || !onSystemAction}
                 data-testid="inbox-provider-action" data-action={card.action} onClick={() => onSystemAction?.(card.id)}><Icon name="refresh" />{card.actionLabel}</button>
               {onSystemDetails && <button type="button" className="btn btn-sm btn-ghost" data-testid="inbox-provider-details" onClick={onSystemDetails}>{t('Подробнее')}</button>}
+            </div>
+          </article>)}
+          {decisions.map(item => <article key={item.waitId} className="perm inbox-flow-decision"
+            data-testid="inbox-flow-decision" data-wait-id={item.waitId} aria-busy={decisionBusy?.has(item.waitId)}>
+            <div className="perm-h"><span className="lbl">{t('Решение по потоку')}</span></div>
+            <div className="perm-reason">
+              <div>{item.graphName} · <span title={item.runId}>{t`запуск ${item.runId.slice(0, 8)}`}</span> · {item.nodeLabel} · {t`попытка ${item.attempt}`}{item.branchPath?.length ? ' · ' + t`ветка ${item.branchPath.map(i => i + 1).join('.')}` : ''}</div>
+              <strong>{item.question}</strong>
+              <div>{t('Если одобрить')} — {item.approveTargets.join(', ') || t('ветка завершится')}</div>
+              <div>{t('Если отклонить')} — {item.rejectTargets.join(', ') || t('ветка завершится')}</div>
+            </div>
+            <div className="perm-actions">
+              <button type="button" className="btn btn-sm" disabled={decisionBusy?.has(item.waitId)} data-testid="inbox-flow-approve"
+                onClick={() => onFlowDecision?.(item, true)}>{t('Одобрить')}</button>
+              <button type="button" className="btn btn-sm" disabled={decisionBusy?.has(item.waitId)} data-testid="inbox-flow-reject"
+                onClick={() => onFlowDecision?.(item, false)}>{t('Отклонить')}</button>
+              <button type="button" className="btn btn-ghost btn-sm" data-testid="inbox-flow-attempt"
+                onClick={() => onFlowAttempt?.(item)}>{t('Открыть попытку')}</button>
             </div>
           </article>)}
           {items.map((p) => (
