@@ -6,10 +6,10 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { SpeechStatus } from './contract.js'
+import { defaultSpeechModel, isSpeechModel, speechModels } from './speech-models.js'
+import type { SpeechModel } from './speech-models.js'
 
-const MODEL_BYTES = 147951465
-const MODEL_HASH = '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe'
-const MODEL_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin'
+const MODEL_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/'
 export const MAX_SPEECH_SECONDS = 120
 
 /** Only canonical mono PCM16 / 16 kHz WAV produced by the recorder crosses IPC. */
@@ -30,18 +30,22 @@ async function checksum(file: string): Promise<string> {
   return hash.digest('hex')
 }
 
-/** Local-only speech service. Renderer chooses neither executable nor file paths. */
-export class LocalSpeech {
+class ModelDownload {
   private ready: Promise<boolean> | null = null
   private installing: Promise<void> | null = null
   private received = 0
-  private job: AbortController | null = null
   private download: AbortController | null = null
-  private readonly model: string
-  constructor(private readonly binary: string, private readonly directory: string) { this.model = join(directory, 'ggml-base.bin') }
+  readonly file: string
+  private readonly filename: string
+  constructor(private readonly binary: string, private readonly directory: string, private readonly model: SpeechModel) {
+    this.filename = `ggml-${model}.bin`
+    this.file = join(directory, this.filename)
+  }
   async status(): Promise<SpeechStatus> {
-    this.ready ??= stat(this.model).then(async (s) => s.size === MODEL_BYTES && await checksum(this.model) === MODEL_HASH).catch(() => false)
-    return { runtime: existsSync(this.binary), ready: await this.ready, downloading: this.installing !== null, received: this.received, total: MODEL_BYTES }
+    const { bytes, sha256 } = speechModels[this.model]
+    this.ready ??= stat(this.file).then(async (s) => s.size === bytes && await checksum(this.file) === sha256).catch(() => false)
+    const ready = await this.ready
+    return { runtime: existsSync(this.binary), ready, downloading: this.installing !== null, received: this.received, total: bytes }
   }
   async install(): Promise<void> {
     if (!existsSync(this.binary)) throw new Error(t('В этой сборке нет распознавания. Обнови приложение Пульта.'))
@@ -54,13 +58,14 @@ export class LocalSpeech {
   }
   private async downloadModel(): Promise<void> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 })
-    const part = `${this.model}.part`
+    const { bytes, sha256 } = speechModels[this.model]
+    const part = `${this.file}.part`
     this.received = 0
     const controller = new AbortController()
     this.download = controller
     const timeout = setTimeout(() => controller.abort(), 15 * 60_000)
     try {
-      const response = await fetch(MODEL_URL, { signal: controller.signal })
+      const response = await fetch(MODEL_URL + this.filename, { signal: controller.signal })
       if (!response.ok || !response.body) throw new Error(t`Скачивание модели: HTTP ${response.status}`)
       const hash = createHash('sha256')
       const file = await open(part, 'w', 0o600)
@@ -70,35 +75,61 @@ export class LocalSpeech {
           const { done, value: chunk } = await reader.read()
           if (done) break
           this.received += chunk.length
-          if (this.received > MODEL_BYTES) throw new Error(t('Размер модели не совпал'))
+          if (this.received > bytes) throw new Error(t('Размер модели не совпал'))
           hash.update(chunk)
           await file.writeFile(chunk)
         }
       } finally { await file.close() }
-      if (this.received !== MODEL_BYTES || hash.digest('hex') !== MODEL_HASH) throw new Error(t('Проверка модели не прошла. Скачай её ещё раз.'))
-      await rename(part, this.model)
-      await chmod(this.model, 0o600)
+      if (this.received !== bytes || hash.digest('hex') !== sha256) throw new Error(t('Проверка модели не прошла. Скачай её ещё раз.'))
+      await rename(part, this.file)
+      await chmod(this.file, 0o600)
       this.ready = Promise.resolve(true)
     } finally { clearTimeout(timeout); await rm(part, { force: true }) }
   }
+  close(): void { this.download?.abort() }
+}
+
+/** Local-only recognition. The renderer selects a catalog ID. */
+export class LocalSpeech {
+  private readonly models = new Map<SpeechModel, ModelDownload>()
+  private job: AbortController | null = null
+  constructor(private readonly binary: string, private readonly directory: string) {}
+
+  private getModel(value: unknown): ModelDownload {
+    const id = value === undefined ? defaultSpeechModel : value
+    if (!isSpeechModel(id)) throw new Error(t('Неизвестная модель распознавания'))
+    let model = this.models.get(id)
+    if (!model) {
+      model = new ModelDownload(this.binary, this.directory, id)
+      this.models.set(id, model)
+    }
+    return model
+  }
+
+  status(model?: unknown): Promise<SpeechStatus> { return this.getModel(model).status() }
+  install(model?: unknown): Promise<void> { return this.getModel(model).install() }
   cancel(): void { this.job?.abort() }
-  close(): void { this.cancel(); this.download?.abort() }
-  async transcribe(raw: unknown, language: unknown): Promise<string> {
+  close(): void {
+    this.cancel()
+    for (const model of this.models.values()) model.close()
+  }
+  async transcribe(raw: unknown, language: unknown, modelId?: unknown): Promise<string> {
     const wav = speechWav(raw)
     if (language !== 'ru' && language !== 'en' && language !== 'auto') throw new Error(t('Неизвестный язык диктовки'))
     if (this.job) throw new Error(t('Предыдущая запись ещё распознаётся'))
-    if (!(await this.status()).ready || !existsSync(this.binary)) throw new Error(t('Сначала скачай модель диктовки'))
-    if (this.job) throw new Error(t('Предыдущая запись ещё распознаётся'))
+    const model = this.getModel(modelId)
     const controller = new AbortController()
     this.job = controller
     let dir: string | undefined
     try {
+      if (!(await model.status()).ready || !existsSync(this.binary)) throw new Error(t('Сначала скачай модель диктовки'))
+      controller.signal.throwIfAborted()
       dir = await mkdtemp(join(tmpdir(), 'pult-speech-'))
       const input = join(dir, 'recording.wav')
       await writeFile(input, wav, { mode: 0o600 })
       const output = join(dir, 'transcript')
       await new Promise<void>((resolve, reject) => {
-        execFile(this.binary, ['-m', this.model, '-f', input, '-l', language, '-t', '4', '-otxt', '-of', output, '-np', '-nt'],
+        execFile(this.binary, ['-m', model.file, '-f', input, '-l', language, '-t', '4', '-otxt', '-of', output, '-np', '-nt'],
           { timeout: 180_000, maxBuffer: 512 * 1024, signal: controller.signal, cwd: dir }, (error) => error ? reject(new Error(controller.signal.aborted ? t('Диктовка отменена') : t('Не удалось распознать запись. Попробуй ещё раз.'))) : resolve())
       })
       return (await readFile(`${output}.txt`, 'utf8')).trim().slice(0, 32_000)

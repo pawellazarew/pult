@@ -36,10 +36,12 @@ function unwrap(r: CallReply): unknown {
 
 const bridge: PultBridge = {
   speech: {
-    async status() { return unwrap(await ipcRenderer.invoke(IPC.speech, 'status') as CallReply) as import('./contract.js').SpeechStatus },
-    async install() { unwrap(await ipcRenderer.invoke(IPC.speech, 'install') as CallReply) },
+    async status(model) { return unwrap(await ipcRenderer.invoke(IPC.speech, 'status', model) as CallReply) as import('./contract.js').SpeechStatus },
+    async install(model) { unwrap(await ipcRenderer.invoke(IPC.speech, 'install', model) as CallReply) },
+    async analysisModels() { return unwrap(await ipcRenderer.invoke(IPC.speech, 'analysisModels') as CallReply) as string[] },
+    async analyze(model, transcript) { return unwrap(await ipcRenderer.invoke(IPC.speech, 'analyze', model, transcript) as CallReply) as string },
     async prepare() { unwrap(await ipcRenderer.invoke(IPC.speech, 'prepare') as CallReply) },
-    async transcribe(wav, language) { return unwrap(await ipcRenderer.invoke(IPC.speech, 'transcribe', wav, language) as CallReply) as string },
+    async transcribe(wav, language, model) { return unwrap(await ipcRenderer.invoke(IPC.speech, 'transcribe', wav, language, model) as CallReply) as string },
     async cancel() { unwrap(await ipcRenderer.invoke(IPC.speech, 'cancel') as CallReply) },
   },
   version: BRIDGE_VERSION,

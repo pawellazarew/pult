@@ -32,7 +32,13 @@ describe('dictation: browser capture and draft lifecycle', () => {
         status: async () => ({ runtime: true, ready: window.testSpeech.ready, downloading: false, received: 0, total: 148000000 }),
         prepare: async () => {}, install: async () => { window.testSpeech.ready = true },
         cancel: async () => { window.testSpeech.cancel++ },
-        transcribe: async () => { window.testSpeech.requests++; if (delayed) return new Promise(r => resolveText = r); return 'голосом' }
+        analysisModels: async () => ['test-text:latest'],
+        analyze: async (model, text) => {
+          window.testSpeech.analysis = { model, text };
+          if (window.testSpeech.failAnalysis) throw new Error('Analysis unavailable');
+          return 'Голосом.';
+        },
+        transcribe: async (_wav, _language, model) => { window.testSpeech.recognitionModel = model; window.testSpeech.requests++; if (delayed) return new Promise(r => resolveText = r); return 'голосом' }
       }};
       const tracks = () => [{ label: 'MacBook Microphone', stop: () => { window.testSpeech.stopped++ }, onended: null }];
       Object.defineProperty(navigator, 'mediaDevices', { value: {
@@ -183,5 +189,31 @@ describe('dictation: browser capture and draft lifecycle', () => {
     if (await h.win.evaluate(async () => (await window.pult!.speech!.status()).runtime)) await h.win.getByRole('button', { name: 'Скачать модель · 148 МБ' }).waitFor()
     else await h.win.getByText('Обнови приложение Пульта: в этой сборке нет распознавания.').waitFor()
     await h.win.screenshot({ path: `${REPO}/shell/test-results/dictation-settings.png` })
+  })
+  it('uses the saved recognition and analysis models and keeps the raw transcript if analysis fails', async () => {
+    await page.bringToFront()
+    await page.getByLabel('Модель распознавания').selectOption('small')
+    await page.getByLabel('Модель анализа текста').selectOption('test-text:latest')
+    await page.getByRole('button', { name: 'Закрыть настройки диктовки' }).click()
+    await page.getByTestId('switch').click()
+    await page.evaluate(() => { (window as any).testSpeech.ready = true })
+
+    await page.getByTestId('dictation-toggle').click()
+    await page.getByRole('button', { name: 'Завершить диктовку' }).waitFor()
+    await page.evaluate(() => (window as any).testSpeech.audio(30, 0.1))
+    await page.getByTestId('dictation-toggle').click()
+    assert.ok(await waitFor(async () => (await page.getByTestId('draft').inputValue()).endsWith('Голосом.')))
+    assert.deepEqual(await page.evaluate(() => {
+      const speech = (window as any).testSpeech
+      speech.failAnalysis = true
+      return { recognition: speech.recognitionModel, analysis: speech.analysis }
+    }), { recognition: 'small', analysis: { model: 'test-text:latest', text: 'голосом' } })
+
+    await page.getByTestId('dictation-toggle').click()
+    await page.getByRole('button', { name: 'Завершить диктовку' }).waitFor()
+    await page.evaluate(() => (window as any).testSpeech.audio(30, 0.1))
+    await page.getByTestId('dictation-toggle').click()
+    assert.ok(await waitFor(async () => (await page.getByTestId('draft').inputValue()).endsWith('Голосом. голосом')))
+    await page.getByRole('alert').getByText('Анализ не удался. В черновик добавлена исходная расшифровка.').waitFor()
   })
 })
