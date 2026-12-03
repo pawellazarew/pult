@@ -118,4 +118,58 @@ describe('runtime web: user and agent share one isolated browser page', () => {
     await perform('detach')
   })
 
+  it('keeps the active chat when another chat attaches a browser', async () => {
+    const client = await h.client()
+    await client.request('agent.start', { name: 'other-chat', kind: 'claude', cwd: h.workDir('other-chat') })
+    const select = (name: string) => h.win.locator(`[data-testid="agent-row"][data-agent="${name}"]`).click()
+    const activeChat = h.win.locator('[data-testid="conversation"][data-agent="other-chat"]')
+    const browserChat = h.win.locator('[data-testid="conversation"][data-agent="web-test"]')
+    const panel = h.win.getByTestId('runtime-panel')
+    await select('web-test')
+    await browserChat.waitFor()
+    if (await panel.isVisible()) await h.win.getByTestId('toggle-runtime').click()
+    await panel.waitFor({ state: 'hidden' })
+    await select('other-chat')
+    await activeChat.waitFor()
+    const cursor = await h.win.evaluate(() => Math.max(0, ...window.__pultDebug!.eventIds()))
+    await perform('attach', { url })
+    const { events } = await client.request('events.tail', { since: cursor, sessionId: 'web-test' }) as {
+      events: Array<{ id: number; kind: string; data: { state?: string } }>
+    }
+    const attached = events.find(event => event.kind === 'runtime.changed' && event.data.state === 'attached')
+    assert.ok(attached)
+    assert.ok(await waitFor(() => h.win.evaluate((id) => window.__pultDebug!.eventIds().includes(id), attached.id)))
+    // Let the renderer process the queued panel update.
+    await h.win.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(await activeChat.isVisible(), true, 'background browser must not switch chats')
+    assert.equal(await panel.isVisible(), false)
+
+    await select('web-test')
+    await browserChat.waitFor()
+    await panel.waitFor()
+    await select('other-chat')
+    await activeChat.waitFor()
+    await panel.waitFor({ state: 'hidden' })
+
+    await select('web-test')
+    await panel.waitFor()
+    const visibleNativeView = () => h.app.evaluate(({ BrowserWindow }, address) => {
+      const [win] = BrowserWindow.getAllWindows()
+      return win?.contentView.children.some(view => 'webContents' in view
+        && (view as import('electron').WebContentsView).webContents.getURL() === address && view.getVisible()) ?? false
+    }, url)
+    await h.win.getByTestId('runtime-expand').click()
+    await client.request('runtime.takeover', { sessionId: 'web-test', targetId: 'web:web-test' })
+    assert.ok(await waitFor(visibleNativeView), 'native browser is visible in the owning chat')
+
+    // The expanded browser is modal. An explicit session link can still switch chats.
+    await h.app.evaluate(({ app }) => {
+      (app as unknown as { emit(event: string, ...args: unknown[]): boolean }).emit('open-url', { preventDefault() {} }, 'pult://session/other-chat')
+    })
+    await activeChat.waitFor()
+    await panel.waitFor({ state: 'hidden' })
+    assert.ok(await waitFor(async () => !await visibleNativeView()), 'no native browser overlay is left in the original chat')
+    await perform('detach')
+  })
+
 })
