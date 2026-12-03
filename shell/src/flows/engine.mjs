@@ -98,6 +98,7 @@ function requireType(value, type = 'any', port) {
 export async function runFlow(graph, input, options = {}) {
   const library = indexed(options.flows ?? [], 'workflow');
   let steps = 0;
+  let attemptSequence = 0;
   async function executeParallel(config, value, ancestors, parentSignal, parentBranch) {
     const stop = new AbortController();
     const signal = parentSignal ? AbortSignal.any([parentSignal, stop.signal]) : stop.signal;
@@ -150,20 +151,21 @@ export async function runFlow(graph, input, options = {}) {
     const pending = [{ node: start, value: initial, loops: new Map() }];
     const results = [];
 
-    let activeNode;
+    let activeAttempt;
     try {
       while (pending.length) {
+        activeAttempt = undefined;
         signal?.throwIfAborted();
         const { node, value, loops } = pending.pop();
-        activeNode = node.id;
         const c = node.config ?? {};
         if (++steps > 4096) {
-          await emit({nodeId: node.id, status: 'failed', message: 'Workflow exceeded 4096 steps'});
+          await emit({nodeId: node.id, attemptId: String(++attemptSequence), attempt: 1, input: value, status: 'failed', message: 'Workflow exceeded 4096 steps'});
           throw new Error(`${flow.id}/${node.id}: workflow exceeded 4096 steps`);
         }
         let route = 'success', output, failure;
         for (let attempt = 1; attempt <= (c.retries ?? 0) + 1; attempt++) {
-          await emit({ nodeId: node.id, status: 'running', attempt });
+          activeAttempt = { nodeId: node.id, attempt, attemptId: String(++attemptSequence) };
+          await emit({ ...activeAttempt, status: 'running', input: value });
           try {
             signal?.throwIfAborted();
             requireType(value, node.inputType, 'input');
@@ -190,7 +192,7 @@ export async function runFlow(graph, input, options = {}) {
                 break;
               case 'model':
                 if (!options.model) throw new Error('No model provider configured');
-                output = await options.model(c, value, {signal, ...branch, flowId: flow.id, nodeId: node.id, depth: ancestors.length, outputType: node.outputType ?? 'any', attempt});
+                output = await options.model(c, value, {signal, ...branch, flowId: flow.id, depth: ancestors.length, outputType: node.outputType ?? 'any', ...activeAttempt});
                 break;
             }
             signal?.throwIfAborted();
@@ -199,17 +201,17 @@ export async function runFlow(graph, input, options = {}) {
             signal?.throwIfAborted();
             const message = error instanceof Error ? error.message : String(error);
             if (attempt <= (c.retries ?? 0)) {
-              await emit({ nodeId: node.id, status: 'retrying', attempt, message });
+              await emit({ ...activeAttempt, status: 'retrying', message });
               if (c.delayMs) await sleep(c.delayMs, undefined, {signal});
               continue;
             }
             failure = new Error(`${flow.id}/${node.id}: ${message}`, { cause: error });
             output = { message, nodeId: node.id, flowId: flow.id, attempt };
             route = 'error';
-            await emit({nodeId: node.id, status: 'failed', attempt, message});
+            await emit({...activeAttempt, status: 'failed', route, message});
             break;
           }
-          await emit({nodeId: node.id, status: 'succeeded', attempt});
+          await emit({...activeAttempt, status: 'succeeded', output, route});
           break;
         }
 
@@ -227,16 +229,16 @@ export async function runFlow(graph, input, options = {}) {
           const forwarded = lookup(output, edge.path);
           if (forwarded === undefined) {
             const message = `Missing value at ${edge.path}`;
-            await emit({nodeId: node.id, edgeId: edge.id, status: 'failed', message});
+            await emit({...activeAttempt, route, edgeId: edge.id, status: 'failed', message});
             throw new Error(`${flow.id}/${edge.id}: ${message}`);
           }
-          await emit({nodeId: node.id, edgeId: edge.id, status: 'traversed'});
+          await emit({...activeAttempt, route, edgeId: edge.id, status: 'traversed'});
           next.push({ node: nodes.get(edge.to), value: forwarded, loops: new Map(loops) });
         }
         pending.push(...next.reverse());
       }
     } catch (error) {
-      if (signal?.aborted && activeNode) await emit({nodeId: activeNode, status: 'cancelled', message: signal.reason?.message ?? 'Cancelled'});
+      if (signal?.aborted && activeAttempt) await emit({...activeAttempt, status: 'cancelled', message: signal.reason?.message ?? 'Cancelled'});
       throw error;
     }
     return results.length === 1 ? results[0] : results;

@@ -35,6 +35,8 @@ Select **Flows** in the Pult sidebar. The board opens in the main workspace besi
 
 Import and save a Pult workflow JSON to make it available as a reusable node in another workflow. Each run records node attempts, transitions, nested steps and failures. Graphs live in `~/.pult/flows/library/` and execution history in `~/.pult/flows/runs/`. Switching back to a chat keeps the run active while Pult is running. Quitting the application interrupts the run. Electron process failures are recorded in `~/.pult/logs/app-crashes.jsonl` and native crash dumps in `~/.pult/logs/crash-dumps/`. All paths respect `PULT_HOME`.
 
+Open a run in history and select an attempt to inspect its input, output, error and transitions. Each parallel branch has its own entries. You can keep an earlier attempt open while a retry runs. New runs also save the graph and its referenced subflows as they were at launch. Older runs retain their original event logs.
+
 Try the example with `{"failed": 0}` and then `{"failed": 1}` to exercise both branches. [Sample test-report workflow](docs/examples/check-test-report.json)
 
 For a parallel run, save the [test check](docs/examples/check-test-report.json) and [build name](docs/examples/build-name.json) to the library, then import the [parent workflow](docs/examples/parallel-test-report.json). Run it with `{"build":"42","failed":0}`. Parallel branches receive the same input. The block can wait for all branches, the first completion, or the first success. Branch errors can take a dedicated error port or be included in the result. Change `failed` to 1 to exercise the example’s error handler.

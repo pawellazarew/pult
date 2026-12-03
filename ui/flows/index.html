@@ -72,7 +72,15 @@
         <div class="spacer"></div>
         <button id="togglelog">Развернуть</button>
       </div>
-      <div id="log"></div>
+      <div id="run-tools" hidden>
+        <select id="attempt-picker" aria-label="Попытка шага"></select>
+        <details id="run-snapshot">
+          <summary>Снимок флоу</summary>
+          <div id="snapshot-content" tabindex="0"></div>
+        </details>
+      </div>
+      <pre id="attempt-detail" aria-label="Данные попытки" tabindex="0" hidden></pre>
+      <div id="log" tabindex="0"></div>
     </section>
     <div id="notice" role="status"></div>
   </body>
