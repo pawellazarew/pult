@@ -9,7 +9,7 @@
 //! ordinary object; actual Error instances are not representable by this API.
 //! Unpaired UTF-16 surrogates likewise belong to the decoder's fail-closed policy.
 //! These are known secret patterns, not a claim to recognize every secret.
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -35,7 +35,6 @@ fn rules() -> &'static [Rule] {
             (r"(?-u:\b)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", "<token>"),
             (r"(?-u:\b)(?:Bearer|Basic)[ \t]+[A-Za-z0-9._~+/-]{16,}=*", "<token>"),
             (url.as_str(), "${1}<redacted>@"),
-            (r"(?-u:\b)[0-9A-Fa-f]{32,}(?-u:\b)", "<token>"),
         ]
         .into_iter()
         .map(|(pattern, replacement)| Rule {
@@ -62,7 +61,42 @@ pub fn redact_string(text: &str) -> String {
             out = replaced;
         }
     }
-    out
+    redact_hex(&out)
+}
+
+fn redact_hex(text: &str) -> String {
+    static URL_PATH_OR_HEX: OnceLock<Regex> = OnceLock::new();
+    static HEX_TOKEN: OnceLock<Regex> = OnceLock::new();
+    static LINK_ID: OnceLock<Regex> = OnceLock::new();
+    const HEX: &str = r"(?-u:\b)[0-9A-Fa-f]{32,}(?-u:\b)";
+    let path_or_hex = URL_PATH_OR_HEX.get_or_init(|| {
+        let path_char = r#"[^\x{0009}-\x{000D}\x{0020}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}<>"'()\[\]{}?#]"#;
+        Regex::new(&format!(
+            r"(?i-u:(\bhttps?://[a-z0-9.:%\[\]-]+))(/{path_char}*)|{HEX}"
+        ))
+        .expect("fixed URL path and hex pattern")
+    });
+    let hex = HEX_TOKEN.get_or_init(|| Regex::new(HEX).expect("fixed hex token pattern"));
+    let link_id = LINK_ID.get_or_init(|| {
+        Regex::new(r"\A(?:[0-9A-Fa-f]{32}|[0-9A-Fa-f]{40})\z").expect("fixed link ID pattern")
+    });
+    path_or_hex
+        .replace_all(text, |captures: &Captures<'_>| {
+            let Some(path) = captures.get(2) else {
+                return "<token>".to_owned();
+            };
+            let mut out = hex.replace_all(&captures[1], "<token>").into_owned();
+            for part in path.as_str().split('/').skip(1) {
+                out.push('/');
+                if link_id.is_match(part) {
+                    out.push_str(part);
+                } else {
+                    out.push_str(&hex.replace_all(part, "<token>"));
+                }
+            }
+            out
+        })
+        .into_owned()
 }
 
 pub fn redact(value: &Value) -> Value {
