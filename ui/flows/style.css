@@ -688,10 +688,12 @@ body[data-panel="assistant"] main {
   #toggle-assistant { width: var(--control-md); padding: 0; }
 }
 @container flow-workspace (max-width: 620px) {
-  body[data-panel="assistant"] main > #board { right: 0; bottom: 54%; }
+  body[data-panel="assistant"] main { --chat-height: clamp(220px, 54%, calc(100% - 78px)); }
+  body[data-panel="assistant"] main > #board { right: 0; bottom: var(--chat-height); }
+  body[data-panel="assistant"] .palette { bottom: var(--chat-height); }
   #assistant {
     inset: auto 0 0;
-    height: 54%;
+    height: var(--chat-height);
     width: 100%;
     padding: var(--space-6) var(--space-10);
     border-top: 1px solid var(--hair);

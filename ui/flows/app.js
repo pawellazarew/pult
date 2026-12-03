@@ -2,6 +2,8 @@ import { createAssistant } from "./assistant.js";
 const bridge = window.parent.pultFlows;
 const english = bridge?.language === "en";
 const messages = {
+  "Параметры": "Parameters",
+  "успех": "success",
   "Порядок блоков": "Block order",
   "Порядок переходов": "Transition order",
   "Чат": "Chat",
@@ -434,14 +436,27 @@ function wires() {
     const txt = [change && assistant.labels[change], label].filter(Boolean).join(" · ");
     if (txt) {
       const p = hit.getPointAtLength(hit.getTotalLength() * 0.5);
-      elem("text", {
+      const caption = elem("text", {
         x: p.x,
         y: p.y - 6,
         class: "edge-label route-" + e.on,
         "font-size": 11,
         "text-anchor": "middle",
         "pointer-events": "none",
-      }).textContent = txt;
+      });
+      caption.textContent = txt;
+      if (change) {
+        const overlapsCard = () => {
+          const rect = caption.getBBox();
+          return nodes.some((n) => rect.x < n.x + cardWidth + 4 &&
+            rect.x + rect.width > n.x - 4 && rect.y < n.y + cardHeight &&
+            rect.y + rect.height > n.y - 20);
+        };
+        if (overlapsCard()) {
+          caption.textContent = label || "";
+          if (!label || overlapsCard()) caption.remove();
+        }
+      }
     }
   }
 }
@@ -464,7 +479,11 @@ $("toggle-assistant").prepend(icon("assistant"));
 $("toggle-assistant").onclick = () => {
   const opening = $("assistant").hidden;
   showPanel(opening ? "assistant" : null);
-  if (opening) $("assistant-input").focus();
+  if (opening) {
+    clearTimeout(noticeTimer);
+    $("notice").textContent = "";
+    $("assistant-input").focus();
+  }
 };
 function choose(id, panel = id ? "inspector" : null) {
   showPanel(panel);

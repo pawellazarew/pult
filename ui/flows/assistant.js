@@ -89,7 +89,7 @@ export function createAssistant({$, t, api, validate, getGraph, guard, applyGrap
       if (details) {
         const expander = document.createElement("details");
         const summary = document.createElement("summary");
-        summary.textContent = t("Что изменилось");
+        summary.textContent = kind === "modified" ? t("Что изменилось") : t("Параметры");
         const values = document.createElement("pre");
         values.textContent = details;
         expander.append(summary, values);
@@ -102,7 +102,7 @@ export function createAssistant({$, t, api, validate, getGraph, guard, applyGrap
     function values(old, item) {
       const keys = new Set([...Object.keys(old), ...Object.keys(item)]);
       return [...keys].filter((k) => !equal(old[k], item[k])).map((k) =>
-        k + ": " + (JSON.stringify(old[k]) ?? "∅") + " → " + (JSON.stringify(item[k]) ?? "∅")
+        k + ": " + (JSON.stringify(old[k], null, 2) ?? "∅") + " → " + (JSON.stringify(item[k], null, 2) ?? "∅")
       ).join("\n");
     }
     if (proposal.metadata) {
@@ -111,15 +111,17 @@ export function createAssistant({$, t, api, validate, getGraph, guard, applyGrap
       line("modified", t("Настройки потока"), values(old, next));
     }
     for (const {kind, old, item} of proposal.nodes.changes.values())
-      line(kind, item.label, old && values(old, item));
+      line(kind, item.label, old ? values(old, item) : JSON.stringify(item, null, 2));
     for (const [collection, label] of [[proposal.nodes, t("Порядок блоков")], [proposal.edges, t("Порядок переходов")]]) {
       if (!collection.reordered) continue;
       const title = (id) => names.get(id) || id;
       const order = collection.reordered;
       line("modified", label, order.before.map(title).join(", ") + " → " + order.after.map(title).join(", "));
     }
+    const outcomes = {success: t("успех"), error: t("ошибка"), true: t("да"), false: t("нет")};
     for (const {kind, old, item} of proposal.edges.changes.values())
-      line(kind, names.get(item.from) + " → " + names.get(item.to) + " · " + (item.label || item.on), old && values(old, item));
+      line(kind, names.get(item.from) + " → " + names.get(item.to) + " · " + (item.label || outcomes[item.on]),
+        old ? values(old, item) : JSON.stringify(item, null, 2));
     feed.parentElement.scrollTop = diff.offsetTop;
   }
   function clearProposal() {

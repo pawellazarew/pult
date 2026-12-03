@@ -110,6 +110,7 @@ it('чат редактора показывает предложение на �
     if (!await editor.locator('#assistant-input').isVisible()) await editor.locator('#toggle-assistant').click()
     assert.equal(await editor.locator('#assistant-apply').isVisible(), false)
     assert.equal(await editor.locator('#assistant-messages').innerText(), '')
+    assert.equal(await editor.locator('#assistant-status').textContent(), '')
     assert.equal(await editor.locator('.node[data-change]').count(), 0)
   } finally {
     await h.close()
