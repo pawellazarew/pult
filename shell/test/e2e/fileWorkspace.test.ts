@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { launch, waitFor } from './harness.js'
@@ -22,6 +22,8 @@ describe('файлы проекта рядом с беседой', () => {
     writeFileSync(path.join(cwd, 'README.md'), '# План релиза\n\nФайлы рядом с разговором.\n\n- Проверить интерфейс\n- Сохранить черновик\n\n[Исходный код](src/main.ts)\n')
     writeFileSync(path.join(cwd, 'demo.html'), '<script>window.__pultViewerPwned = 1</script>')
     writeFileSync(path.join(cwd, 'tiny.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a9sAAAAASUVORK5CYII=', 'base64'))
+    copyFileSync(path.join(cwd, 'tiny.png'), path.join(cwd, 'скрин 1.png'))
+    writeFileSync(path.join(cwd, 'src', 'images.md'), '[Карточка](../скрин%201.png)')
     mkdirSync(path.join(h.home, 'Downloads'))
     pdf = path.join(h.home, 'Downloads/Project overview.pdf')
     writeFileSync(pdf, pdfFixture())
@@ -58,6 +60,15 @@ describe('файлы проекта рядом с беседой', () => {
     assert.equal(await h.win.evaluate(() => (window as unknown as { __pultViewerPwned?: number }).__pultViewerPwned), undefined)
     await h.win.keyboard.press('Escape')
     assert.equal(await h.win.getByTestId('composer').inputValue(), 'Этот черновик должен сохраниться')
+  })
+
+  it('показывает изображение по относительной ссылке из вложенного Markdown', async () => {
+    await h.win.getByTestId('toggle-files').click()
+    await h.win.locator('[data-testid="workspace-file"][data-path="src"]').click()
+    await h.win.locator('[data-testid="workspace-file"][data-path="src/images.md"]').click()
+    const img = h.win.getByTestId('file-markdown').getByRole('img', { name: 'Карточка' })
+    assert.ok(await waitFor(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth === 1), 10000))
+    await h.win.keyboard.press('Escape')
   })
 
   it('код сохраняет пустые строки, отступы и нумерацию при горизонтальной прокрутке', async () => {

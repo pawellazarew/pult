@@ -45,6 +45,18 @@ describe('просмотр файлов проекта', () => {
     }
   }))
 
+  it('свой PNG открывается по абсолютному и относительному пути, чужое хранилище закрыто', async () => fixture(async (scope) => {
+    const home = path.join(scope.userHome, '.pult')
+    const file = path.join(home, 'media', 'viewer', 'ab'.repeat(32) + '.png')
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, png)
+    for (const source of [file, path.relative(scope.cwd, file)]) {
+      const preview = await readWorkspaceFile({ ...scope, imageSession: { home, sessionId: 'viewer' } }, source)
+      assert.equal(preview.dataUrl, `data:image/png;base64,${png.toString('base64')}`)
+      await assert.rejects(readWorkspaceFile({ ...scope, imageSession: { home, sessionId: 'other' } }, source))
+    }
+  }))
+
   it('растровые изображения и PDF проверяются по содержимому, неверный формат не отдаёт байты', async () => fixture(async (scope) => {
     writeFileSync(path.join(scope.cwd, 'image.png'), png)
     writeFileSync(path.join(scope.cwd, 'report.pdf'), '%PDF-1.7\n%%EOF\n')
