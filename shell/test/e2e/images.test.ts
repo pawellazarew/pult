@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, writeFileSync } from 'node:fs'
+import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { launch, REPO, waitFor } from './harness.js'
@@ -23,7 +23,10 @@ describe('изображения: живой ответ, просмотр и и�
     writeFileSync(path.join(cwd, 'broken.png'), 'not an image')
     await c.request('agent.start', { name: 'images', kind: 'claude', cwd })
     const emit = (kind: string, data: Record<string, unknown>) => c.request('events.emit', { sessionId: 'images', provider: 'claude', kind, data })
-    await emit('message.done', { text: 'Выбери вариант:\n\n![A](A.png) ![B](B.png) ![C](C.png)' })
+    const {createImageCapture} = await import(path.join(REPO, 'dist/core/images.js'))
+    const [saved] = createImageCapture({home:h.home, sessionId:'images', cwd}).captureFile(path.join(cwd, 'A.png'))
+    assert.ok(saved && readFileSync(saved).length > 0)
+    await emit('message.done', { text: `Выбери вариант:\n\n[A](${saved}) ![B](B.png) ![C](C.png)` })
     await emit('tool.finished', { toolUseId: 'preview', name: 'imageGeneration', images: [path.join(cwd, 'A.png')] })
     await emit('message.done', { text: '![Нет файла](missing.png) ![Повреждён](broken.png)' })
     await h.win.locator('[data-testid="agent-row"][data-agent="images"]').click()

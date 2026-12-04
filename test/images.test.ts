@@ -8,6 +8,7 @@ import { createClaudeMapper } from '../dist/adapters/claude/mapper.js'
 import { createCodexMapper } from '../dist/adapters/codex/mapper.js'
 import { compactHistory } from '../dist/core/history.js'
 import type { PultEvent } from '../dist/core/events.js'
+import { redactString } from '../dist/core/log.js'
 import { stripBlobs } from '../dist/core/blobs.js'
 
 // Настоящий PNG 1×1, не заглушка с расширением.
@@ -24,6 +25,7 @@ describe('изображения отдельно от журнала', () => {
     const capture = createImageCapture(scope)
     const refs = capture.capture([{ type: 'image', data: png.toString('base64'), mimeType: 'image/png' }, { type: 'image', source: { type: 'base64', data: png.toString('base64') } }])
     assert.equal(refs.length, 1)
+    assert.equal(redactString(refs[0]!), refs[0])
     assert.deepEqual(readFileSync(refs[0]!), png)
     assert.deepEqual(createImageCapture(scope).capture({ type: 'image', data: png.toString('base64') }), refs)
     assert.equal(readScopedImage(scope, refs[0]!).mimeType, 'image/png')
@@ -119,3 +121,21 @@ describe('изображения отдельно от журнала', () => {
     assert.ok(!JSON.stringify(stripBlobs({ image_url: `data:image/png;base64,${png.toString('base64')}` })).includes(png.toString('base64')))
   }))
 })
+
+it('внешний worktree проекта открывается только с действующей обратной ссылкой Git', () => fixture((scope, root) => {
+  const checkout = path.join(root, 'checkout')
+  const admin = path.join(scope.cwd, 'tools', 'repo', '.git', 'worktrees', 'checkout')
+  mkdirSync(checkout)
+  mkdirSync(admin, {recursive:true})
+  const marker = path.join(checkout, '.git')
+  const file = path.join(checkout, 'screen.png')
+  writeFileSync(marker, 'gitdir: ' + admin + '\n')
+  writeFileSync(path.join(admin, 'commondir'), '../..\n')
+  writeFileSync(file, png)
+  assert.throws(() => readScopedImage(scope, file))
+  writeFileSync(path.join(admin, 'gitdir'), marker + '\n')
+  assert.deepEqual(readScopedImage(scope, file).bytes, png)
+  assert.throws(() => readScopedImage({...scope, cwd:scope.userHome}, file))
+  writeFileSync(path.join(admin, 'gitdir'), scope.cwd + '/.git\n')
+  assert.throws(() => readScopedImage(scope, file))
+}))

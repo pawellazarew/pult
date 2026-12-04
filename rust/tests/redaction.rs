@@ -411,3 +411,12 @@ fn persistent_codex_memory_credentials_are_masked_without_hiding_email() {
         json!({"<token>":"<redacted>","message":"nested <token>"})
     );
 }
+
+#[test]
+fn local_file_hashes_survive_redaction() {
+    let digest = "ab".repeat(32);
+    let links = format!("[image](/tmp/{digest}.png) ./x/{digest} папка/{digest}/x {digest}.png");
+    let text = format!("{links} token={digest}");
+    assert_eq!(redact_string(&text), format!("{links} token=<token>"));
+    check_strings(vec![text]);
+}

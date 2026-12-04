@@ -23,6 +23,34 @@ export function imageMime(b: Buffer): string | null {
   return null
 }
 
+// A linked checkout can live outside cwd. Verify both Git pointers against real
+// paths so a stray .git file, a stale registration or a symlink grants no access.
+function inProjectWorktree(file: string, cwd: string, userHome: string): boolean {
+  function pointer(file: string): string {
+    if (realpathSync(file) !== file) return ''
+    const stat = lstatSync(file)
+    return stat.isFile() && stat.size <= 8192 ? readFileSync(file, 'utf8').trimEnd() : ''
+  }
+  for (let dir = path.dirname(file); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    if (inside(dir, userHome)) return false
+    const marker = path.join(dir, '.git')
+    try {
+      const link = pointer(marker)
+      if (!link.startsWith('gitdir: ')) return false
+      const admin = realpathSync(path.resolve(dir, link.slice(8)))
+      const worktrees = path.dirname(admin)
+      const common = path.dirname(worktrees)
+      if (path.basename(worktrees) !== 'worktrees' || path.basename(common) !== '.git' || !inside(cwd, common)) return false
+      const backlink = pointer(path.join(admin, 'gitdir'))
+      return !!backlink && realpathSync(path.resolve(admin, backlink)) === marker &&
+        pointer(path.join(admin, 'commondir')) === '../..'
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    }
+  }
+  return false
+}
+
 export function readScopedImage(scope: ImageScope, source: string): ImageFile {
   if (!SESSION.test(scope.sessionId) || typeof source !== 'string' || !source || source.length > 8192 || source.includes('\0')) throw new Error('Изображение недоступно')
   if (/^[a-z][a-z0-9+.-]*:/i.test(source)) throw new Error('Поддерживаются локальные изображения')
@@ -55,6 +83,7 @@ export function readScopedImage(scope: ImageScope, source: string): ImageFile {
   // Корень диска и домашний каталог не превращаются в разрешение читать любые картинки пользователя.
   if (!inside(cwd, userHome) && cwd !== path.parse(cwd).root) roots.push(cwd)
   const allowed = roots.some((root) => { try { return inside(realpathSync(root), file) } catch { return false } })
+    || (!inside(cwd, userHome) && !inside(home, file) && inProjectWorktree(file, cwd, userHome))
   const sensitive = ['.ssh', '.aws', '.gnupg', '.config', '.claude'].some((n) => inside(canonical(path.join(userHome, n)), file))
   const otherMedia = inside(canonical(path.join(home, 'media')), file) && !inside(media, file)
   if (!allowed || sensitive || otherMedia || badAttachments || inside(canonical(path.join(home, 'run')), file)) throw new Error('Изображение вне папки проекта')
@@ -84,7 +113,8 @@ export function createImageCapture(scope: ImageScope): ImageCapture {
     const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' } as Record<string, string>)[mime]
     const dir = path.join(scope.home, 'media', scope.sessionId)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const file = path.join(dir, `${createHash('sha256').update(bytes).digest('hex')}.${ext}`)
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    const file = path.join(dir, `${digest}.${ext}`)
     try { writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 }) } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return null }
     return file
   }
