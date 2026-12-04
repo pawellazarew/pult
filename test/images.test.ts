@@ -8,6 +8,7 @@ import { createClaudeMapper } from '../dist/adapters/claude/mapper.js'
 import { createCodexMapper } from '../dist/adapters/codex/mapper.js'
 import { compactHistory } from '../dist/core/history.js'
 import type { PultEvent } from '../dist/core/events.js'
+import { redactString } from '../dist/core/log.js'
 import { stripBlobs } from '../dist/core/blobs.js'
 
 // Настоящий PNG 1×1, не заглушка с расширением.
@@ -24,6 +25,7 @@ describe('изображения отдельно от журнала', () => {
     const capture = createImageCapture(scope)
     const refs = capture.capture([{ type: 'image', data: png.toString('base64'), mimeType: 'image/png' }, { type: 'image', source: { type: 'base64', data: png.toString('base64') } }])
     assert.equal(refs.length, 1)
+    assert.equal(redactString(refs[0]!), refs[0])
     assert.deepEqual(readFileSync(refs[0]!), png)
     assert.deepEqual(createImageCapture(scope).capture({ type: 'image', data: png.toString('base64') }), refs)
     assert.equal(readScopedImage(scope, refs[0]!).mimeType, 'image/png')
