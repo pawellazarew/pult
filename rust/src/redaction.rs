@@ -71,8 +71,10 @@ fn redact_hex(text: &str) -> String {
     const HEX: &str = r"(?-u:\b)[0-9A-Fa-f]{32,}(?-u:\b)";
     let path_or_hex = URL_PATH_OR_HEX.get_or_init(|| {
         let path_char = r#"[^\x{0009}-\x{000D}\x{0020}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}<>"'()\[\]{}?#]"#;
+        let space = r"\x{0009}-\x{000D}\x{0020}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
+        let local = format!(r#"((?:^|[{space}(`"'<>])(?:(?:[a-zA-Z]:|[^{space}<>"'`()\[\]{{}}?#=:/\\]*)[/\\][^{space}<>"'`()\[\]{{}}?#=]*|[0-9a-fA-F]{{32,}}\.[a-zA-Z][a-zA-Z0-9]*(?-u:\b)))"#);
         Regex::new(&format!(
-            r"(?i-u:(\bhttps?://[a-z0-9.:%\[\]-]+))(/{path_char}*)|{HEX}"
+            r"(?i-u:(\bhttps?://[a-z0-9.:%\[\]-]+))(/{path_char}*)|{local}|{HEX}"
         ))
         .expect("fixed URL path and hex pattern")
     });
@@ -82,6 +84,9 @@ fn redact_hex(text: &str) -> String {
     });
     path_or_hex
         .replace_all(text, |captures: &Captures<'_>| {
+            if let Some(local) = captures.get(3) {
+                return local.as_str().to_owned();
+            }
             let Some(path) = captures.get(2) else {
                 return "<token>".to_owned();
             };

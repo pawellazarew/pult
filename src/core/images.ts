@@ -113,10 +113,8 @@ export function createImageCapture(scope: ImageScope): ImageCapture {
     const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' } as Record<string, string>)[mime]
     const dir = path.join(scope.home, 'media', scope.sessionId)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    // Long hex strings are masked in conversation text. Keep the full content hash
-    // in shorter groups so a Markdown link survives journal serialization.
     const digest = createHash('sha256').update(bytes).digest('hex')
-    const file = path.join(dir, `${digest.match(/.{16}/g)!.join('-')}.${ext}`)
+    const file = path.join(dir, `${digest}.${ext}`)
     try { writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 }) } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return null }
     return file
   }

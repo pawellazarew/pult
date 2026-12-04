@@ -34,13 +34,17 @@ const VALUE_RULES: Array<{ re: RegExp; to: string }> = [
 // IDs and Git hashes can be whole URL path segments. The heuristic still covers
 // query parameters, standalone hex strings and the 64-character socket token.
 const HEX_TOKEN = /\b[0-9a-f]{32,}\b/gi
-const URL_PATH_OR_HEX = /\b(https?:\/\/[a-z0-9.:%\[\]-]+)(\/[^\s<>"'()\[\]{}?#]*)|\b[0-9a-f]{32,}\b/gi
+// Match local path tokens at text/Markdown boundaries, including relative filenames.
+const LOCAL_PATH = /((?:^|[\s(`"'<>])(?:(?:[a-z]:|[^\s<>"'`()\[\]{}?#=:/\\]*)[/\\][^\s<>"'`()\[\]{}?#=]*|[0-9a-f]{32,}\.[a-z][a-z0-9]*\b))/i
+const HTTP_PATH = /\b(https?:\/\/[a-z0-9.:%\[\]-]+)(\/[^\s<>"'()\[\]{}?#]*)/i
+const PATH_OR_HEX = new RegExp([HTTP_PATH.source, LOCAL_PATH.source, HEX_TOKEN.source].join('|'), 'gi')
 const LINK_ID = /^(?:[0-9a-f]{32}|[0-9a-f]{40})$/i
 
 export function redactString(s: string): string {
   let out = s
   for (const rule of VALUE_RULES) out = out.replace(rule.re, rule.to)
-  return out.replace(URL_PATH_OR_HEX, (_match, origin, path) => {
+  return out.replace(PATH_OR_HEX, (_match, origin, path, localPath) => {
+    if (localPath !== undefined) return localPath
     if (typeof origin !== 'string' || typeof path !== 'string') return '<token>'
     return origin.replace(HEX_TOKEN, '<token>') + path.split('/').map((part) =>
       LINK_ID.test(part) ? part : part.replace(HEX_TOKEN, '<token>')).join('/')
