@@ -132,6 +132,11 @@ function FileLink({ path, label }: { path: string; label?: string }): ReactEleme
   </span>
 }
 
+// Markdown destinations use URL escaping; the IPC bridge accepts filesystem paths.
+function imageDestination(url: string): string {
+  try { return decodeURI(url) } catch { return url }
+}
+
 function Inl({ parts }: { parts: Inline[] }): ReactElement {
   const preview = useContext(FilePreviewContext)
   return <>{parts.map((p, i) => {
@@ -145,10 +150,10 @@ function Inl({ parts }: { parts: Inline[] }): ReactElement {
       case 'file': return <FileLink key={i} path={p.path} />
       case 'image': {
         const href = safeHref(p.url)
-        return href ? <Link key={i} href={href} url={p.url}>{p.alt || t('Открыть изображение')}</Link> : <ImagePreview key={i} source={p.url} label={p.alt} />
+        return href ? <Link key={i} href={href} url={p.url}>{p.alt || t('Открыть изображение')}</Link> : <ImagePreview key={i} source={imageDestination(p.url)} label={p.alt} />
       }
       case 'link':
-        if (isImagePath(p.url)) return <ImagePreview key={i} source={p.url} label={p.c.map((c) => c.t === 'text' ? c.v : '').join('') || undefined} />
+        if (isImagePath(p.url)) return <ImagePreview key={i} source={imageDestination(p.url)} label={p.c.map((c) => c.t === 'text' ? c.v : '').join('') || undefined} />
         if (localFilePath(p.url)) return <FileLink key={i} path={p.url} label={p.c.map((c) => c.t === 'text' ? c.v : '').join('') || undefined} />
         if (preview && !p.href) {
           const source = relativeDocument(preview.basePath, p.url)

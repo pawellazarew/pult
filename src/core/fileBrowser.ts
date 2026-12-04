@@ -4,7 +4,7 @@ import { constants } from 'node:fs'
 import { open, opendir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { imageMime } from './images.js'
+import { imageMime, readScopedImage } from './images.js'
 import type { FileEntry, FileListing, FilePreview, FileScope } from './fileBrowserTypes.js'
 
 const tr = translator(filesEn)
@@ -80,8 +80,26 @@ export async function readWorkspaceFile(scope: FileScope, source: string): Promi
   pathInput(source)
   const ctx = await context(scope)
   const resolved = await realpath(path.resolve(ctx.root, source))
-  if (ctx.sensitive(resolved)) throw denied()
+  const sensitive = ctx.sensitive(resolved)
   let allowed = ctx.workspace && inside(ctx.root, resolved)
+  const session = scope.imageSession
+  if (session && (!allowed || sensitive) && IMAGES[path.extname(resolved).toLowerCase()]) {
+    const home = await canonical(session.home)
+    const generated = path.join(session.codexHome ?? path.join(scope.userHome ?? homedir(), '.codex'), 'generated_images')
+    const sessionImage = [path.join(home, 'media', session.sessionId), path.join(home, 'attachments', session.sessionId), generated]
+      .some((root) => inside(root, resolved))
+    if (sessionImage || !sensitive) {
+      try {
+        const image = readScopedImage({ ...scope, ...session }, source)
+        const info = await stat(image.path)
+        if (!(info.mode & 0o111)) return {
+          kind: 'image', path: image.path, name: image.name, size: image.bytes.length,
+          modifiedAt: info.mtime.toISOString(), dataUrl: `data:${image.mimeType};base64,${image.bytes.toString('base64')}`,
+        }
+      } catch { /* An explicitly cited external file can still use the regular preview below. */ }
+    }
+  }
+  if (sensitive) throw denied()
   if (!allowed) for (const candidate of scope.allowedFiles ?? []) {
     try { pathInput(candidate); if (path.isAbsolute(candidate) && await realpath(candidate) === resolved) { allowed = true; break } } catch { /* A stale citation grants nothing. */ }
   }

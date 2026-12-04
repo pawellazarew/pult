@@ -576,7 +576,7 @@ function registerIpc(): void {
     if (!trusted(e)) return fail('forbidden', tr('Вызов не из окна Пульта'))
     try {
       if (typeof source !== 'string' || typeof sessionId !== 'string' || !link) throw new Error(tr('Неверный файл'))
-      const scope = await workspace(sessionId)
+      const scope = { ...await workspace(sessionId), imageSession: { home: pultHome, sessionId, codexHome: process.env['CODEX_HOME'] } }
       try { return { ok: true, result: htmlPreviews.attach(sessionId, await readWorkspaceFile(scope, source)) } } catch {
         // Files outside the workspace are only previewed when the conversation actually linked them.
         const history = await link.call('agent.read', { name: sessionId, format: 'json' }) as { events?: Array<{ kind?: string; data?: Record<string, unknown> }> }
