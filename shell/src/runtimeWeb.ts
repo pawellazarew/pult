@@ -183,20 +183,26 @@ export class RuntimeWeb {
   }
 
   private async layout(): Promise<void> {
-    // No previous session may remain above the trusted UI during async CDP work.
-    for (const page of this.pages.values()) if (!page.view.webContents.isDestroyed()) page.view.setVisible(false)
+    // Hide the previous session before any asynchronous work. Keep the active
+    // surface visible across layout updates so it retains keyboard focus.
+    for (const [id, page] of this.pages) {
+      if (page.view.webContents.isDestroyed() || !page.view.getVisible()) continue
+      if (id !== this.active || !this.bounds.has(id)) page.view.setVisible(false)
+    }
     for (const [id, page] of this.pages) {
       if (page.view.webContents.isDestroyed()) continue
       const bounds = this.bounds.get(id)
-      const shown = id === this.active && !!bounds
       const draw = bounds ? runtimeFit(bounds, page.viewport, bounds.actualSize) : { x: 0, y: 0, ...page.viewport, scale: 1 }
-      page.view.setVisible(false)
-      page.view.setBounds({ x: draw.x, y: draw.y, width: draw.width, height: draw.height })
+      const { x, y, width, height } = page.view.getBounds()
+      if (x !== draw.x || y !== draw.y || width !== draw.width || height !== draw.height) {
+        page.view.setBounds({ x: draw.x, y: draw.y, width: draw.width, height: draw.height })
+      }
       if (page.view.webContents.getURL()) {
         await this.command(page, 'Emulation.setDeviceMetricsOverride', { ...page.viewport, deviceScaleFactor: 1, mobile: false, scale: draw.scale })
         page.scale = draw.scale
       }
-      page.view.setVisible(shown && id === this.active && bounds === this.bounds.get(id))
+      const shown = !!bounds && id === this.active && bounds === this.bounds.get(id)
+      if (!page.view.webContents.isDestroyed() && shown !== page.view.getVisible()) page.view.setVisible(shown)
     }
   }
 
@@ -236,8 +242,7 @@ export class RuntimeWeb {
     wc.on('before-input-event', (event, input) => {
       invalidate()
       if ((input.control || input.meta) && ['+', '=', '-', '0'].includes(input.key)) { event.preventDefault(); return }
-      // Layout hides the native surface while awaiting emulation; the current
-      // presentation intent still owns Escape until a synchronous null-hide.
+      // The presentation owns Escape until a synchronous null-hide.
       if (input.type === 'keyDown' && input.key === 'Escape' && this.pages.get(sessionId) === page && this.active === sessionId && this.bounds.has(sessionId)) {
         event.preventDefault()
         this.options.onEscape?.(sessionId)

@@ -203,6 +203,33 @@ describe('runtime web: user and agent share one isolated browser page', () => {
     await client.request('runtime.takeover', { sessionId: 'web-test', targetId: 'web:web-test' })
     assert.ok(await waitFor(visibleNativeView), 'native browser is visible in the owning chat')
 
+    const presentation = await h.app.evaluate(async ({ BrowserWindow }, address) => {
+      const [win] = BrowserWindow.getAllWindows()
+      const view = win!.contentView.children.find(child => 'webContents' in child
+        && (child as import('electron').WebContentsView).webContents.getURL() === address) as import('electron').WebContentsView
+      const wc = view.webContents
+      wc.focus()
+      await wc.executeJavaScript('document.querySelector("input").focus()')
+      const changes: boolean[] = []
+      const setVisible = view.setVisible
+      view.setVisible = (value) => { changes.push(value); setVisible.call(view, value) }
+      try {
+        await win!.webContents.executeJavaScript(`(() => {
+          const slot = document.querySelector('[data-testid="runtime-screen"]')
+          const rect = slot.getBoundingClientRect()
+          return window.pult.runtimeView('web-test', {
+            x: Math.round(rect.left + slot.clientLeft), y: Math.round(rect.top + slot.clientTop),
+            width: slot.clientWidth, height: slot.clientHeight
+          })
+        })()`)
+        await wc.insertText('kept focus')
+        const input = await wc.executeJavaScript('document.querySelector("input").value') as string
+        return { changes, input }
+      } finally { view.setVisible = setVisible }
+    }, url)
+    assert.ok(!presentation.changes.includes(false), 'laying out the live browser must not hide it during manual input')
+    assert.equal(presentation.input, 'kept focus')
+
     // The expanded browser is modal. An explicit session link can still switch chats.
     await h.app.evaluate(({ app }) => {
       (app as unknown as { emit(event: string, ...args: unknown[]): boolean }).emit('open-url', { preventDefault() {} }, 'pult://session/other-chat')

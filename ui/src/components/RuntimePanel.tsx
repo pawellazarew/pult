@@ -175,7 +175,12 @@ export function RuntimePanel({ bridge, sessionId, obstructed, onClose }: { bridg
     return () => { alive = false; if (timer) clearTimeout(timer) }
   }, [attached, targetId, visible, obstructed, nativeWeb, bridge, sessionId, syncUrl, localWebPreview, web, target?.capabilities.join(',')])
 
-  // Native contents live above the renderer; hide them whenever a modal could overlap.
+  // Native contents live above the renderer. Clear the overlay on unmount or
+  // chat switch; geometry updates send the new bounds without first hiding it.
+  useLayoutEffect(() => () => {
+    void bridge.runtimeView?.(sessionId, null).catch(() => {})
+  }, [bridge, sessionId])
+
   useLayoutEffect(() => {
     if (!bridge.runtimeView) return
     const update = (): void => {
@@ -198,7 +203,7 @@ export function RuntimePanel({ bridge, sessionId, obstructed, onClose }: { bridg
     observer.observe(document.body)
     window.addEventListener('resize', update)
     window.addEventListener('scroll', update, true)
-    return () => { observer.disconnect(); window.removeEventListener('resize', update); window.removeEventListener('scroll', update, true); void bridge.runtimeView!(sessionId, null).catch(() => {}) }
+    return () => { observer.disconnect(); window.removeEventListener('resize', update); window.removeEventListener('scroll', update, true) }
   }, [bridge, sessionId, nativeEligible, visible, obstructed, expanded, oneToOne, canOneToOne, frame?.coordinateWidth, frame?.coordinateHeight])
 
   const control = async (): Promise<void> => {

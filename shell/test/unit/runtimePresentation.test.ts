@@ -324,7 +324,7 @@ it('native preview rejects a JPEG whose pixels do not match the logical viewport
   finally { f.web.close() }
 })
 
-it('Escape folds an owned human presentation while its emulation layout is temporarily hidden', async () => {
+it('the human presentation stays visible and owns Escape during an emulation layout', async () => {
   const f = fixture()
   await f.web.perform({ id: 'attach', sessionId: 'alpha', instanceId: 'A', action: 'attach', input: {} })
   const bounds = { x: 0, y: 0, width: 640, height: 400 }
@@ -338,7 +338,7 @@ it('Escape folds an owned human presentation while its emulation layout is tempo
   }
   const layout = f.web.requestView('alpha', bounds, owner)
   await entered.promise
-  assert.equal(f.visible(), false)
+  assert.equal(f.visible(), true)
   f.wc.emit('before-input-event', { preventDefault: () => { prevented = true } }, { type: 'keyDown', key: 'Escape' })
   try { assert.deepEqual({ escapes: f.escapes(), prevented }, { escapes: 1, prevented: true }) }
   finally { finish.release(); try { await layout } finally { f.web.close() } }
