@@ -12,6 +12,8 @@ import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { isRustPreview } from '../core/rustPreview.js'
+import { VERSION } from '../core/version.js'
+import { plistString } from '../update/plist.js'
 
 export interface UiProbe {
   isDir(p: string): boolean
@@ -75,15 +77,23 @@ export function planUi(input: PlanInput): UiPlan {
   if (env['PULT_HOME']?.trim()) passEnv['PULT_HOME'] = path.resolve(env['PULT_HOME'].trim())
   if (env['PULT_TEST'] === '1') passEnv['PULT_TEST'] = '1'
   if (env['PULT_LANG']) passEnv['PULT_LANG'] = env['PULT_LANG']
-  if (isRustPreview(env)) passEnv['PULT_RUST_PREVIEW'] = '1'
+  const rust = isRustPreview(env)
+  if (rust) passEnv['PULT_RUST_PREVIEW'] = '1'
+  const packageHome = env['PULT_RUST_PACKAGE_HOME']
+  const bundledRust = rust && packageHome && fs.isFile(path.join(input.selfRoot, 'dist/rust/darwin-arm64/pultd-rust'))
 
-  if (!isRustPreview(env) && !input.dev && input.platform === 'darwin') {
+  if ((!rust || bundledRust) && !input.dev && input.platform === 'darwin') {
     for (const dir of appDirs(env)) {
       const app = path.join(dir, APP_NAME)
       if (!fs.isDir(app)) continue
       // `open -a` уже работающее окно поднимает, а не плодит второе; --env доходит только до нового процесса.
-      const args = ['-a', app]
+      if (rust) {
+        const info = fs.read(path.join(app, 'Contents', 'Info.plist'))
+        if (!info || plistString(info, 'CFBundleShortVersionString') !== VERSION) continue
+      }
+      const args = rust ? ['-n', '-a', app] : ['-a', app]
       for (const [k, v] of Object.entries(passEnv)) args.push('--env', `${k}=${v}`)
+      if (rust && packageHome) args.push('--env', `PULT_RUST_PACKAGE_HOME=${packageHome}`)
       return { kind: 'app', app, command: 'open', args, env: {} }
     }
   }
@@ -103,7 +113,7 @@ export function planUi(input: PlanInput): UiPlan {
     }
   }
 
-  const why = explicit
+  const why = bundledRust && !input.dev ? tr`Для Rust-профиля нужно установленное окно Пульта ${VERSION}. Обнови окно и повтори pult rust ui.` : explicit
     ? tr`PULT_UI_ROOT=${path.resolve(explicit)}: нет собранного окна (dist/ui, dist/cli, shell/dist, shell/node_modules/electron)`
     : input.dev ? tr('рабочая копия без собранного окна (shell/dist, shell/node_modules/electron)') : ''
   return { kind: 'none', hint: why ? `${why}\n${howTo()}` : howTo() }

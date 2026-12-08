@@ -1,4 +1,6 @@
 export const cliEn: Readonly<Record<string, string>> = {
+  "  pult rust ui                      открыть экспериментальный Rust-профиль (Apple Silicon)\n  pult rust daemon status --json    проверить состояние Rust-демона": "  pult rust ui                      open the Rust preview (Apple Silicon)\n  pult rust daemon status --json    check the Rust daemon",
+  "Для Rust-профиля нужно установленное окно Пульта {0}. Обнови окно и повтори pult rust ui.": "The Rust preview requires Pult {0}. Update the desktop window and rerun pult rust ui.",
   "Если CLI обновился, переподключи его из Inbox или панели CLI Пульта. Если после этого есть ошибки протокола, обнови Пульт. Редактировать исходники и принимать новую схему вручную не нужно.": "If the CLI was updated, reconnect it from Pult's Inbox or CLI panel. If protocol errors persist, update Pult. You do not need to edit source code or manually accept the new schema.",
   "нет файла токена {0} — демон не запущен": "No token file {0} — daemon is not running",
   "сокет {0} не отвечает ({1})": "Socket {0} is not responding ({1})",

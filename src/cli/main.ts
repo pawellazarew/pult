@@ -50,6 +50,13 @@ import type { GuardRule } from '../core/guard.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+const rustCommand = process.argv[2] === 'rust'
+if (rustCommand && !isRustPreview()) {
+  process.env['PULT_RUST_PACKAGE_HOME'] = resolvePaths().home
+  process.env['PULT_HOME'] = process.env['PULT_RUST_HOME'] || join(homedir(), '.pult-rust')
+  process.env['PULT_RUST_PREVIEW'] = '1'
+}
+
 // Initialize before constructing help and other module-level display text.
 let configuredLanguage: unknown
 try { configuredLanguage = (JSON.parse(readFileSync(resolvePaths(process.env).config, 'utf8')) as { language?: unknown }).language } catch { /* auto on missing or malformed config */ }
@@ -156,6 +163,8 @@ const HELP = tr`pult ${VERSION} — диспетчерская над claude, co
 Состояние живёт в PULT_HOME (по умолчанию ~/.pult).
 Коды выхода: 0 ок · 1 ошибка · 2 таймаут · 3 ждёт человека · 4 сеть заблокирована · 5 провайдер недоступен ·
 10 есть обновление (только pult update --check).`
+  + '\n\n' + tr`  pult rust ui                      открыть экспериментальный Rust-профиль (Apple Silicon)
+  pult rust daemon status --json    проверить состояние Rust-демона`
 
 export interface ParsedArgs {
   verb: string | null
@@ -1189,7 +1198,7 @@ export async function run(argv: string[]): Promise<number> {
   if (isRustPreview()) {
     rustPreviewHome()
     if (args.verb === 'update' || (args.verb === 'daemon' && ['install', 'uninstall'].includes(args.sub ?? ''))) {
-      err('Rust preview runs from this checkout. Service installation and package updates are unavailable in this profile.')
+      err('Service installation and package updates are unavailable in the Rust preview profile.')
       return EXIT.error
     }
   }
@@ -1277,7 +1286,7 @@ async function exit(code: number): Promise<never> {
 
 async function main(): Promise<void> {
   try {
-    await exit(await run(process.argv.slice(2)))
+    await exit(await run(process.argv.slice(rustCommand ? 3 : 2)))
   } catch (e) {
     if (e instanceof ClientError) {
       err(`pult: ${e.code} — ${e.message}`)

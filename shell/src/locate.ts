@@ -4,6 +4,7 @@ import { t as tr } from './i18n.js'
 
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { isRustPreview } from '../../src/core/rustPreview.js'
 
 export interface FsProbe {
   /** Есть ли файл (для package.json и dist/…). */
@@ -48,7 +49,9 @@ export function locatePackage(env: NodeJS.ProcessEnv, fs: FsProbe, opts: { packa
       ? { root, via: 'PULT_UI_ROOT' }
       : { error: tr`PULT_UI_ROOT=${root}: нет собранного пакета (нужны dist/cli и dist/ui — npm run build)` }
   }
-  const current = path.join(pultHome(env), 'current')
+  // The opt-in window shares installed code with the regular window and keeps its own data home.
+  const packageHome = opts.packaged && isRustPreview(env) ? env['PULT_RUST_PACKAGE_HOME'] : undefined
+  const current = path.join(packageHome || pultHome(env), 'current')
   const installed = path.join(current, 'lib', 'node_modules', 'pult')
   if (ok(installed)) return { root: installed, via: 'installed' }
   if (ok(current)) return { root: current, via: 'dev' }

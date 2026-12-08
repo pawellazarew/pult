@@ -27,6 +27,7 @@ it('CLI English setting translates help, including placeholders and exit codes',
   assert.match(text, /control center/)
   assert.match(text, /Exit codes: 0 success/)
   assert.match(text, /Playwright MCP \d/)
+  assert.match(text, /pult rust ui\s+open the Rust preview/)
   assert.doesNotMatch(text, /[А-Яа-яЁё]|\{\d+\}/)
 })
 it('CLI explicit PULT_LANG overrides config, auto follows LC_ALL before LANG', () => {

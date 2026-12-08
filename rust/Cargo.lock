@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "pult-core"
-version = "0.3.28"
+version = "0.3.29"
 dependencies = [
  "anyhow",
  "base64",

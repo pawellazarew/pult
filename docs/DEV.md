@@ -886,8 +886,9 @@ e2e сверяет с shell/package.json) — так плашка работае
 
 **Выпуск релиза** (владелец, локально; закрытый ключ в CI не едет никогда). `node scripts/release.mjs <x.y.z>` —
 `.mjs`, а не `.sh`: подписывать всё равно node, а проверять релиз надо кодом из СОБРАННОГО тарбола. Шаги: чистое
-дерево на main и версия в package.json = аргумент → `PULT_E2E=1 ./scripts/ci-check.sh` → `npm pack` (+ копия
-`pult.tgz`, + install.sh) → Pult.app (`cd shell && npm ci && node node_modules/electron/install.js && npm run
+дерево на коммите `origin/main` и версия в package.json = аргумент → `PULT_E2E=1 ./scripts/ci-check.sh` →
+сборка Rust для Apple Silicon → `npm pack` (+ копия `pult.tgz`, + install.sh) →
+Pult.app (`cd shell && npm ci && node node_modules/electron/install.js && npm run
 dist:mac`) → zip (+ копия `Pult-arm64.zip`) → манифест (`app.minVersion` — `WINDOW_MIN_VERSION` из тарбола) → подпись ключом из
 `--key` / `PULT_RELEASE_KEY` / `~/.config/pult-release/ed25519.pem` (ключ доступен не только владельцу — отказ) →
 самопроверка `verifyEnvelope` из `dist/` тарбола его же `keys.ts` (ключ подписи не из них — отказ: такой latest.json
