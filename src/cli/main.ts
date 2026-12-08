@@ -41,6 +41,7 @@ import type { PermissionOffers } from '../adapters/types.js'
 import { connectClient } from './client.js'
 import { ClientError } from './client.js'
 import { ensureDaemon } from './startOnDemand.js'
+import { isRustPreview, rustPreviewHome } from '../core/rustPreview.js'
 import { describePlan, launchUi, planUi } from './ui.js'
 import { browserInstalled, BrowserInstallError, browserPrefix, claudeDefaultMode, findChrome, installBrowser, PLAYWRIGHT_MCP_PACKAGE, PLAYWRIGHT_MCP_VERSION } from '../mcp/browser.js'
 import { browserDoctorItems, bypassDoctorItems, installStateOf, mcpDoctorItems } from '../mcp/doctor.js'
@@ -283,7 +284,8 @@ async function tryStatus(paths: PultPaths): Promise<DaemonStatus | null> {
     const status = (await client.request('daemon.status')) as DaemonStatus
     client.close()
     return status
-  } catch {
+  } catch (error) {
+    if (error instanceof ClientError && error.code === 'wrong_backend') throw error
     return null
   }
 }
@@ -408,7 +410,9 @@ async function cmdEventsTail(paths: PultPaths, args: ParsedArgs): Promise<number
 function exitForError(code: string | undefined): number {
   switch (code) {
     case 'timeout': return EXIT.timeout
+    case 'network_denied':
     case 'blocked_network': return EXIT.netBlocked
+    case 'runtime_unavailable':
     case 'provider_unavailable': return EXIT.providerUnavailable
     // Исчерпанный лимит подписки — это «провайдер сейчас недоступен», и скрипту важно, что
     // это НЕ обычная ошибка: код 5 отличает «подожди сброса» от «запрос кривой» (ревью В3).
@@ -1180,6 +1184,14 @@ export async function run(argv: string[]): Promise<number> {
   if (args.verb === null) {
     out(HELP)
     return EXIT.error
+  }
+
+  if (isRustPreview()) {
+    rustPreviewHome()
+    if (args.verb === 'update' || (args.verb === 'daemon' && ['install', 'uninstall'].includes(args.sub ?? ''))) {
+      err('Rust preview runs from this checkout. Service installation and package updates are unavailable in this profile.')
+      return EXIT.error
+    }
   }
 
   switch (args.verb) {

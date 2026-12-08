@@ -1,10 +1,10 @@
 name: rust-core
 on:
   pull_request:
-    paths: ['rust/**', 'package.json', 'protocol/**', 'scripts/generate-rpc-catalog.mjs', 'src/core/methodCatalog.ts', '.github/workflows/rust-core.yml']
+    paths: ['rust/**', 'package.json', 'protocol/**', 'scripts/generate-rpc-catalog.mjs', 'scripts/pult-rust.mjs', 'src/cli/**', 'src/core/methodCatalog.ts', 'src/core/rustPreview.ts', 'src/service/stop.ts', 'shell/src/main.ts', 'shell/test/e2e/rust-preview.test.ts', '.github/workflows/rust-core.yml']
   push:
     branches: [main]
-    paths: ['rust/**', 'package.json', 'protocol/**', 'scripts/generate-rpc-catalog.mjs', 'src/core/methodCatalog.ts', '.github/workflows/rust-core.yml']
+    paths: ['rust/**', 'package.json', 'protocol/**', 'scripts/generate-rpc-catalog.mjs', 'scripts/pult-rust.mjs', 'src/cli/**', 'src/core/methodCatalog.ts', 'src/core/rustPreview.ts', 'src/service/stop.ts', 'shell/src/main.ts', 'shell/test/e2e/rust-preview.test.ts', '.github/workflows/rust-core.yml']
 permissions:
   contents: read
 jobs:
@@ -30,3 +30,9 @@ jobs:
       - run: cargo fmt --manifest-path rust/Cargo.toml --check
       - run: cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path rust/Cargo.toml --locked
+      - if: runner.os == 'macOS'
+        run: |
+          npm --prefix shell ci
+          npm --prefix shell exec install-electron
+          node shell/scripts/build.mjs --tests
+          PULT_RUST_BIN="$PWD/rust/target/debug/pultd-rust" node --test shell/dist-test/e2e/rust-preview.test.js

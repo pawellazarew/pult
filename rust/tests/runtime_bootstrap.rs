@@ -650,6 +650,28 @@ fn zcode_missing_binary_is_not_replaced_by_installed_codex_or_claude() {
     );
 }
 #[test]
+fn zcode_uses_doctor_fallback_outside_path_only_in_normal_mode() {
+    let mut f = Fixture::new();
+    let bundle = f.home.join("Applications/ZCode.app/Contents/Resources");
+    let program = bundle.join("glm/zcode.cjs");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    executable(&program);
+    // On a Mac with a system bundle, that installation takes precedence.
+    // Put the fixture at the earlier, user-local candidate to make that case hermetic.
+    let local = f.home.join(".local/bin/zcode");
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    symlink(&program, &local).unwrap();
+    assert_eq!(
+        load_zcode(&f).err(),
+        Some(StaticError::ExecutableUnavailable)
+    );
+    f.parent.remove(OsStr::new("PULT_TEST"));
+    assert_eq!(
+        load_zcode(&f).unwrap().zcode,
+        program.canonicalize().unwrap()
+    );
+}
+#[test]
 fn zcode_override_is_absolute_executable_and_has_no_error_fallback() {
     let mut f = zcode_fixture();
     let selected = f.bin.join("selected-zcode");

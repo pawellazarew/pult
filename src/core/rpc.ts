@@ -28,7 +28,7 @@ export interface HelloMessage {
 export interface HelloOk {
   type: 'hello_ok'
   protocol: number
-  daemon: { version: string; pid: number; startedAt: string }
+  daemon: { version: string; pid: number; startedAt: string; backend?: 'rust' }
 }
 
 /** Ошибка уровня соединения (до и вне пары запрос/ответ). */
@@ -130,6 +130,7 @@ export const ERROR_CODES = {
 } as const
 
 export interface DaemonStatus {
+  backend?: 'rust'
   /** Captured when the runtime selected its CLI; status reads never adopt a replacement file. */
   providerInstallations?: Record<'claude' | 'codex', { initialized: boolean; installation: ProviderFileIdentity | null }>
   /** Rust advertises implemented methods explicitly; a catalog entry alone is insufficient. */

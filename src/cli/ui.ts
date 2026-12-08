@@ -11,6 +11,7 @@ import { t as tr } from './i18n.js'
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { isRustPreview } from '../core/rustPreview.js'
 
 export interface UiProbe {
   isDir(p: string): boolean
@@ -74,8 +75,9 @@ export function planUi(input: PlanInput): UiPlan {
   if (env['PULT_HOME']?.trim()) passEnv['PULT_HOME'] = path.resolve(env['PULT_HOME'].trim())
   if (env['PULT_TEST'] === '1') passEnv['PULT_TEST'] = '1'
   if (env['PULT_LANG']) passEnv['PULT_LANG'] = env['PULT_LANG']
+  if (isRustPreview(env)) passEnv['PULT_RUST_PREVIEW'] = '1'
 
-  if (!input.dev && input.platform === 'darwin') {
+  if (!isRustPreview(env) && !input.dev && input.platform === 'darwin') {
     for (const dir of appDirs(env)) {
       const app = path.join(dir, APP_NAME)
       if (!fs.isDir(app)) continue

@@ -11,6 +11,7 @@ import { createLineSplitter, encodeLine, MAX_LINE_BYTES, NdjsonError } from '../
 import type { PultPaths } from '../core/paths.js'
 import type { ClientKind, RpcError } from '../core/rpc.js'
 import { PROTOCOL_VERSION } from '../core/rpc.js'
+import { isRustPreview } from '../core/rustPreview.js'
 import { readToken } from '../core/token.js'
 import { isBinaryPlist, plistString } from '../update/plist.js'
 import { VERSION } from '../core/version.js'
@@ -28,6 +29,7 @@ export interface DaemonInfo {
   version: string
   pid: number
   startedAt: string
+  backend?: 'rust'
 }
 
 export interface Client {
@@ -52,6 +54,7 @@ export interface ConnectOptions {
   locale?: () => Language
   /** Session-scoped runtime MCP credential; never reads the owner token. */
   runtimeKey?: string
+  requireRust?: boolean
   client?: ClientKind
   timeoutMs?: number
 }
@@ -202,7 +205,11 @@ export async function connectClient(paths: PultPaths, opts: ConnectOptions = {})
     const client = opts.client ?? 'cli'
     const app = client === 'shell' ? shellApp() : null
     socket.write(encodeLine({ type: 'hello', ...(opts.runtimeKey ? { runtime: opts.runtimeKey } : { token }), client, protocol: PROTOCOL_VERSION, ...(app ? { app } : {}) }))
-  })
+  }).catch((error: unknown) => { socket.destroy(); throw error })
+  if ((opts.requireRust ?? isRustPreview()) && daemon?.backend !== 'rust') {
+    socket.destroy()
+    throw new ClientError('wrong_backend', 'Rust preview was requested, but the socket belongs to a different backend')
+  }
 
   const send = (
     method: string,
