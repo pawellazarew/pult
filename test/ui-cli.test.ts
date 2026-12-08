@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { after, before, describe, it } from 'node:test'
 import { appDirs, launchUi, planUi } from '../dist/cli/ui.js'
 import type { PlanInput, UiProbe } from '../dist/cli/ui.js'
+import { VERSION } from '../dist/core/version.js'
 
 const CLI = fileURLToPath(new URL('../dist/cli/main.js', import.meta.url))
 
@@ -71,6 +72,27 @@ describe('pult ui: выбор окна', () => {
     const fs = probe(['/A/Pult.app'], devTree('/self'))
     assert.equal(planUi(input({ fs, dev: true })).kind, 'dev')
     assert.equal(planUi(input({ fs, platform: 'linux' })).kind, 'dev')
+  })
+
+  it('Rust: запускает отдельный процесс окна той же версии с двумя разными профилями', () => {
+    const env = {
+      PULT_TEST: '1', PULT_TEST_APP_DIRS: '/A:/B', PULT_HOME: '/preview',
+      PULT_RUST_PREVIEW: '1', PULT_RUST_PACKAGE_HOME: '/installed',
+    }
+    const app = (version: string) => `<key>CFBundleShortVersionString</key><string>${version}</string>`
+    const fs = probe(['/A/Pult.app', '/B/Pult.app'], {
+      '/self/dist/rust/darwin-arm64/pultd-rust': '',
+      '/A/Pult.app/Contents/Info.plist': app('0.3.28'),
+      '/B/Pult.app/Contents/Info.plist': app(VERSION),
+    })
+    const plan = planUi(input({ env, fs }))
+    assert.equal(plan.kind, 'app')
+    if (plan.kind !== 'app') return
+    assert.deepEqual(plan.args, [
+      '-n', '-a', '/B/Pult.app', '--env', 'PULT_NODE=/n/node', '--env', 'PULT_HOME=/preview',
+      '--env', 'PULT_TEST=1', '--env', 'PULT_RUST_PREVIEW=1', '--env', 'PULT_RUST_PACKAGE_HOME=/installed',
+    ])
+    assert.equal(planUi(input({ env: { ...env, PULT_TEST_APP_DIRS: '/A' }, fs })).kind, 'none')
   })
 
   it('без Pult.app — рабочая копия этого пакета: Electron оболочки, PULT_UI_ROOT на корень', () => {

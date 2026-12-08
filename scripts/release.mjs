@@ -33,7 +33,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash, createPrivateKey, createPublicKey } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -129,7 +129,7 @@ try {
   if (!opt.skipChecks) {
     if (run('git', ['status', '--porcelain'])) die('дерево грязное — релиз собирается только из закоммиченного')
     const branch = run('git', ['rev-parse', '--abbrev-ref', 'HEAD'])
-    if (branch !== 'main') die(`ветка ${branch}, а релиз — только с main`)
+    if (branch !== 'main' && branch !== 'HEAD') die(`ветка ${branch}, а релиз — только с main`)
     run('git', ['fetch', '--quiet', '--tags', 'origin'])
     const head = run('git', ['rev-parse', 'HEAD'])
     const remote = run('git', ['rev-parse', 'refs/remotes/origin/main'])
@@ -182,6 +182,24 @@ try {
   const npmHome = mkdtempSync(join(tmpdir(), 'pult-release-npm-'))
   const work = mkdtempSync(join(tmpdir(), 'pult-release-'))
   try {
+    const bundleRust = !opt.noApp && !opt.appZip
+    const rustBins = ['pultd-rust', 'pult-worker-holder', 'pult-memory-mcp']
+    if (bundleRust) {
+      if (process.platform !== 'darwin' || process.arch !== 'arm64') die('Для выпуска окна и Rust нужен Node arm64 на Apple Silicon')
+      say('Rust для Apple Silicon: cargo build --release --locked …')
+      const rust = join(ROOT, 'rust')
+      const target = join(rust, 'target')
+      const triple = 'aarch64-apple-darwin'
+      run('cargo', ['build', '--release', '--locked', '--bins', '--target', triple, '--target-dir', target], { cwd: rust, inherit: true })
+      const dest = join(ROOT, 'dist', 'rust', 'darwin-arm64')
+      mkdirSync(dest, { recursive: true })
+      for (const name of rustBins) {
+        const source = join(target, triple, 'release', name)
+        if (run('lipo', ['-archs', source]) !== 'arm64') die(`${name}: ожидался Mach-O arm64`)
+        copyFileSync(source, join(dest, name))
+        chmodSync(join(dest, name), 0o755)
+      }
+    }
     say('npm pack …')
     run('npm', ['pack', '--ignore-scripts', '--pack-destination', out, ROOT], {
       env: { ...process.env, npm_config_cache: join(npmHome, 'cache'), npm_config_update_notifier: 'false' },
@@ -197,6 +215,13 @@ try {
     const built = join(work, 'package')
     const builtPkg = JSON.parse(readFileSync(join(built, 'package.json'), 'utf8'))
     if (builtPkg.version !== version) die(`в тарболе версия ${builtPkg.version}, ждали ${version}`)
+    if (bundleRust) {
+      const dir = join(built, 'dist', 'rust', 'darwin-arm64')
+      for (const name of rustBins) {
+        if ((statSync(join(dir, name)).mode & 0o111) !== 0o111) die(`в тарболе ${name} не исполняемый`)
+      }
+      if (run(join(dir, 'pultd-rust'), ['--version']) !== version) die(`в тарболе Rust-демон другой версии, ждали ${version}`)
+    }
     const manifestMod = await import(pathToFileURL(join(built, 'dist', 'update', 'manifest.js')).href)
     const { RELEASE_KEYS } = await import(pathToFileURL(join(built, 'dist', 'update', 'keys.js')).href)
     const { WINDOW_MIN_VERSION } = await import(pathToFileURL(join(built, 'dist', 'core', 'version.js')).href)

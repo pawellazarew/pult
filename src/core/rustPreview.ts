@@ -40,10 +40,13 @@ export function rustPreviewHome(env: NodeJS.ProcessEnv = process.env): string {
   const raw = env['PULT_HOME']?.trim()
   if (!raw || !isAbsolute(raw)) throw new Error('Rust preview requires an absolute PULT_HOME')
   const home = resolveHome(env)
-  const stable = canonicalCandidate(join(homedir(), '.pult'))
   const candidate = canonicalCandidate(home)
-  if (coversDir(candidate, stable) || coversDir(stable, candidate)) {
-    throw new Error('Rust preview requires a home separate from ~/.pult')
+  const stable = [join(homedir(), '.pult'), env['PULT_RUST_PACKAGE_HOME']].filter((dir): dir is string => !!dir)
+  for (const dir of stable) {
+    const installed = canonicalCandidate(dir)
+    if (coversDir(candidate, installed) || coversDir(installed, candidate)) {
+      throw new Error('Rust preview requires a home separate from ~/.pult and the installed profile')
+    }
   }
   const state = entry(home)
   if (state && (!state.isDirectory() || (state.mode & 0o077) !== 0)) {

@@ -34,6 +34,18 @@ describe('locatePackage', () => {
     assert.deepEqual(locatePackage({ PULT_UI_ROOT: '/evil', PULT_TEST: '1', PULT_HOME: '/h/.pult' }, fs, { packaged: true }), { root: inst, via: 'installed' })
   })
 
+  it('собранное Rust-окно загружает код установленного пакета с отдельным домом данных', () => {
+    const installed = '/h/main/current/lib/node_modules/pult'
+    const preview = '/h/preview/current/lib/node_modules/pult'
+    const env = {
+      PULT_HOME: '/h/preview', PULT_RUST_PACKAGE_HOME: '/h/main',
+      PULT_RUST_PREVIEW: '1', PULT_UI_ROOT: '/evil',
+    }
+    const fs = fsWith([...built(installed), ...built(preview), ...built('/evil')])
+    assert.deepEqual(locatePackage(env, fs, { packaged: true }), { root: installed, via: 'installed' })
+    assert.deepEqual(locatePackage({ ...env, PULT_RUST_PREVIEW: '0' }, fs, { packaged: true }), { root: preview, via: 'installed' })
+  })
+
   it('установленная раскладка, затем рабочая копия под current', () => {
     const inst = '/h/.pult/current/lib/node_modules/pult'
     assert.deepEqual(locatePackage({ PULT_HOME: '/h/.pult' }, fsWith(built(inst))), { root: inst, via: 'installed' })

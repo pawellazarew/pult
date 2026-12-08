@@ -88,6 +88,11 @@ it does not delete their history or stop running work. Provider icons identify c
 
 ## Shared memory in the experimental Rust daemon
 
+On Apple Silicon, update the Pult package and the desktop window, then run `pult rust ui`.
+This opens the Rust preview with its own chats in `~/.pult-rust`. Run `pult rust daemon status --json`
+to check the backend, or `pult rust daemon stop` to stop it. The main Node.js profile still provides
+built-in Preview, settings, and workflows.
+
 Open **Settings → Memory** to search project or global notes, inspect their source and revision history,
 and create, edit, pin or forget a note. Edits require the revision you read and a reason. Conflicting
 changes preserve your draft for an explicit comparison. Closing this dialog keeps its draft in the current window.

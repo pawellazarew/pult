@@ -50,6 +50,13 @@ import type { GuardRule } from '../core/guard.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+const rustCommand = process.argv[2] === 'rust'
+if (rustCommand && !isRustPreview()) {
+  process.env['PULT_RUST_PACKAGE_HOME'] = resolvePaths().home
+  process.env['PULT_HOME'] = process.env['PULT_RUST_HOME'] || join(homedir(), '.pult-rust')
+  process.env['PULT_RUST_PREVIEW'] = '1'
+}
+
 // Initialize before constructing help and other module-level display text.
 let configuredLanguage: unknown
 try { configuredLanguage = (JSON.parse(readFileSync(resolvePaths(process.env).config, 'utf8')) as { language?: unknown }).language } catch { /* auto on missing or malformed config */ }
@@ -80,6 +87,8 @@ const HELP = tr`pult ${VERSION} — диспетчерская над claude, co
   pult doctor [--json] [--no-net]   проверка машины: CLI, вход, сеть, права, демон, служба, версии
   pult ui [--dev] [--print]         открыть окно: Pult.app из /Applications, иначе рабочая копия
                                     (PULT_UI_ROOT); --dev — сразу рабочая копия, --print — только план
+  pult rust ui                      открыть экспериментальный Rust-профиль (Apple Silicon)
+  pult rust daemon status --json    проверить состояние Rust-демона
 
   pult update                       новая версия из релизов GitHub: подписанный latest.json, тарбол
                                     с проверкой sha256, дальше как --from (проба, откат)
@@ -1189,7 +1198,7 @@ export async function run(argv: string[]): Promise<number> {
   if (isRustPreview()) {
     rustPreviewHome()
     if (args.verb === 'update' || (args.verb === 'daemon' && ['install', 'uninstall'].includes(args.sub ?? ''))) {
-      err('Rust preview runs from this checkout. Service installation and package updates are unavailable in this profile.')
+      err('Service installation and package updates are unavailable in the Rust preview profile.')
       return EXIT.error
     }
   }
@@ -1277,7 +1286,7 @@ async function exit(code: number): Promise<never> {
 
 async function main(): Promise<void> {
   try {
-    await exit(await run(process.argv.slice(2)))
+    await exit(await run(process.argv.slice(rustCommand ? 3 : 2)))
   } catch (e) {
     if (e instanceof ClientError) {
       err(`pult: ${e.code} — ${e.message}`)

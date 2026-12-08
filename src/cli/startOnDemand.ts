@@ -13,7 +13,7 @@ import { t as tr } from './i18n.js'
 
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zcodeExtraEnv } from '../adapters/zcode/adapter.js'
@@ -165,10 +165,11 @@ function spawnWithLog(file: string, args: string[], env: Record<string, string>,
 }
 
 function spawnRustPreview(paths: PultPaths, parentEnv: NodeJS.ProcessEnv): ChildProcess {
-  const binary = parentEnv['PULT_RUST_BIN'] || fileURLToPath(new URL('../../rust/target/release/pultd-rust', import.meta.url))
+  const packaged = fileURLToPath(new URL(`../rust/${process.platform}-${process.arch}/pultd-rust`, import.meta.url))
+  const binary = parentEnv['PULT_RUST_BIN'] || (existsSync(packaged) ? packaged : fileURLToPath(new URL('../../rust/target/release/pultd-rust', import.meta.url)))
   if (!isAbsolute(binary)) throw new Error('PULT_RUST_BIN must be an absolute path')
   try { accessSync(binary, constants.X_OK) } catch {
-    throw new Error('Rust daemon is missing. Run cargo build --manifest-path rust/Cargo.toml --release --locked')
+    throw new Error('Rust daemon is missing. The packaged preview is available on Apple Silicon. In a checkout, run cargo build --manifest-path rust/Cargo.toml --release --locked')
   }
   checkSockPath(paths.sock)
   // The Rust daemon creates its event directories and marks the home under its own lock.
