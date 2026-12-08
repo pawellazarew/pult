@@ -492,17 +492,7 @@ pub fn load_zcode(
     .unwrap_or_else(|| PathBuf::from("/usr/bin/curl"));
     let holder = executable(&holder)?;
     let curl = executable(&curl)?;
-    let zcode = if let Some(path) = parent.get(OsStr::new("PULT_ZCODE_BIN")) {
-        executable(Path::new(path))?
-    } else {
-        let paths = filtered
-            .get(OsStr::new("PATH"))
-            .ok_or(StaticError::Environment)?;
-        std::env::split_paths(paths)
-            .filter(|path| path.is_absolute())
-            .find_map(|path| executable(&path.join("zcode")).ok())
-            .ok_or(StaticError::ExecutableUnavailable)?
-    };
+    let zcode = provider(parent, &filtered, "zcode", "PULT_ZCODE_BIN")?;
     if !extra_env.contains_key(OsStr::new("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"))
         && let Some(builtin) = bundled_zcode_builtin(&zcode)
     {

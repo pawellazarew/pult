@@ -20,6 +20,7 @@ import {
 } from 'electron'
 import type { IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, NativeImage, WebContents } from 'electron'
 import { readScopedImage } from '../../src/core/images.js'
+import { isRustPreview, rustPreviewHome } from '../../src/core/rustPreview.js'
 import { LocalSpeech } from './speech.js'
 import { SpeechAnalysis } from './speech-analysis.js'
 import { Maintenance } from './maintenance.js'
@@ -59,6 +60,7 @@ type PathsModule = typeof import('../../src/core/paths.js')
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const TEST_MODE = process.env['PULT_TEST'] === '1'
+const RUST_PREVIEW_HOME = isRustPreview() ? rustPreviewHome() : null
 
 // Схема регистрируется ДО ready: standard + secure дают окну настоящий origin `app://pult`,
 // на котором работают CSP 'self' и модульные скрипты.
@@ -189,7 +191,7 @@ function createWindow(): BrowserWindow {
     minWidth: 900,
     minHeight: 560,
     show: false,
-    title: tr('Пульт'),
+    title: RUST_PREVIEW_HOME ? 'Pult Rust' : tr('Пульт'),
     backgroundColor: '#0E141B',
     webPreferences: {
       preload: path.join(HERE, 'preload.cjs'),
@@ -206,6 +208,7 @@ function createWindow(): BrowserWindow {
       devTools: !app.isPackaged || TEST_MODE,
     },
   })
+  if (RUST_PREVIEW_HOME) win.on('page-title-updated', event => event.preventDefault())
   win.once('ready-to-show', () => win.show())
   win.on('focus', () => { void link?.checkConnection() })
   win.on('closed', () => {
@@ -876,7 +879,7 @@ async function boot(): Promise<void> {
     info: maintenanceInfo,
     env: process.env,
     run: (file, args, timeoutMs) => execAsync(file, args, { timeoutMs, maxBuffer: 4 * 1024 * 1024,
-      env: buildChildEnv(process.env, { extra: { PULT_HOME: paths.home, PULT_LANG: getLanguage(), ...(TEST_MODE ? { PULT_TEST: '1', PULT_SERVICE_DIR: process.env['PULT_SERVICE_DIR'] ?? path.join(paths.home, 'svc') } : {}) } }) }),
+      env: buildChildEnv(process.env, { extra: { PULT_HOME: paths.home, PULT_LANG: getLanguage(), ...(RUST_PREVIEW_HOME ? { PULT_RUST_PREVIEW: '1' } : {}), ...(TEST_MODE ? { PULT_TEST: '1', PULT_SERVICE_DIR: process.env['PULT_SERVICE_DIR'] ?? path.join(paths.home, 'svc') } : {}) } }) }),
     inventory: async () => {
       const pathEntries = TEST_MODE ? (process.env['PATH'] ?? '').split(':') : await login.loginShellPath(paths.envCache)
       const providers = await Promise.all((['claude', 'codex'] as const).map(async provider => {
@@ -925,12 +928,12 @@ async function boot(): Promise<void> {
       try {
         return await clientMod.connectClient(paths, { client: 'shell' })
       } catch { /* демона нет — поднимаем */ }
-      if (!nodePath) {
+      if (!nodePath && !RUST_PREVIEW_HOME) {
         throw Object.assign(new Error(tr('node >= 22 не найден: задай PULT_NODE или поставь службу (pult daemon install)')), { code: 'no_node' })
       }
       const r = await startMod.ensureDaemon(paths, {
         client: 'shell',
-        nodePath,
+        ...(nodePath ? { nodePath } : {}),
         env: process.env,
         warn: (s) => log(s.trim()),
       })
@@ -972,10 +975,11 @@ async function boot(): Promise<void> {
   void link.start()
 }
 
-app.setName('Pult')
+app.setName(RUST_PREVIEW_HOME ? 'Pult Rust' : 'Pult')
 // Тестовый прогон держит профиль Chromium внутри временного PULT_HOME: e2e не трогает профиль
 // настоящего окна и не упирается в его блокировку одного экземпляра.
-if (TEST_MODE && process.env['PULT_HOME']) app.setPath('userData', path.join(process.env['PULT_HOME'], 'shell-data'))
+const isolatedProfile = RUST_PREVIEW_HOME ?? (TEST_MODE ? process.env['PULT_HOME'] : null)
+if (isolatedProfile) app.setPath('userData', path.join(isolatedProfile, 'shell-data'))
 // Тестовый прогон не касается связки ключей macOS ни при каких обстоятельствах.
 if (TEST_MODE) app.commandLine.appendSwitch('use-mock-keychain')
 
@@ -1001,7 +1005,7 @@ if (!app.requestSingleInstanceLock()) {
   // Обработчик ссылок в системе — только у собранного приложения и не в тестовом прогоне: e2e и
   // `npm start` из рабочей копии не перехватывают pult:// у установленного Пульта. Info.plist
   // (CFBundleURLTypes) пишет electron-builder по `build.protocols`.
-  const registerScheme = app.isPackaged && !TEST_MODE
+  const registerScheme = app.isPackaged && !TEST_MODE && !RUST_PREVIEW_HOME
   if (registerScheme) app.setAsDefaultProtocolClient(PULT_SCHEME)
   if (TEST_MODE) (globalThis as LinkTestGlobals).__pultTestProtocolClient = registerScheme
   hardenWebContents()

@@ -27,7 +27,7 @@
 
 import { existsSync } from 'node:fs'
 import type { Client } from '../cli/client.js'
-import { connectClient } from '../cli/client.js'
+import { ClientError, connectClient } from '../cli/client.js'
 import type { LockDeps } from '../core/lock.js'
 import { confirmedLockHolder, liveLockHolder } from '../core/lock.js'
 import type { PultPaths } from '../core/paths.js'
@@ -55,7 +55,10 @@ export interface StopOptions {
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 async function tryConnect(paths: PultPaths, timeoutMs = 2000): Promise<Client | null> {
-  try { return await connectClient(paths, { timeoutMs }) } catch { return null }
+  try { return await connectClient(paths, { timeoutMs }) } catch (error) {
+    if (error instanceof ClientError && error.code === 'wrong_backend') throw error
+    return null
+  }
 }
 
 /**

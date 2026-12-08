@@ -13,17 +13,19 @@ import { t as tr } from './i18n.js'
 
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { closeSync, openSync } from 'node:fs'
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zcodeExtraEnv } from '../adapters/zcode/adapter.js'
-import { ensureLayout } from '../core/paths.js'
+import { checkSockPath, ensureLayout } from '../core/paths.js'
 import type { PultPaths } from '../core/paths.js'
+import { isRustPreview, rustPreviewHome } from '../core/rustPreview.js'
 import { buildChildEnv } from '../env/allowlist.js'
 import { daemonNode } from '../env/nodeBin.js'
 import type { Step } from '../service/manager.js'
 import { start as startService } from '../service/manager.js'
 import { bypassNotice, ownServiceContext } from '../service/status.js'
-import { connectClient } from './client.js'
+import { ClientError, connectClient } from './client.js'
 import type { Client } from './client.js'
 import type { ClientKind, DaemonStatus } from '../core/rpc.js'
 
@@ -47,14 +49,16 @@ async function waitSocket(
   paths: PultPaths,
   waitMs: number,
   client?: ClientKind,
+  requireRust = false,
 ): Promise<{ client: Client | null; lastError: unknown }> {
   const deadline = Date.now() + waitMs
   let lastError: unknown = null
   while (Date.now() < deadline) {
     await sleep(60)
     try {
-      return { client: await connectClient(paths, client ? { client } : {}), lastError: null }
+      return { client: await connectClient(paths, { ...(client ? { client } : {}), requireRust }), lastError: null }
     } catch (e) {
+      if (e instanceof ClientError && e.code === 'wrong_backend') throw e
       lastError = e
     }
   }
@@ -139,11 +143,15 @@ export function spawnDaemonDetached(
   const node = daemonNode(paths.runtimeActive, nodePath ?? process.execPath)
   ensureLayout(paths)
   const logFd = openSync(paths.logFile, 'a', 0o600)
+  return spawnWithLog(node, [entry], daemonSpawnEnv(paths, parentEnv), logFd)
+}
+
+function spawnWithLog(file: string, args: string[], env: Record<string, string>, logFd: number): ChildProcess {
   try {
-    const child = spawn(node, [entry], {
+    const child = spawn(file, args, {
       detached: true,
       stdio: ['ignore', logFd, logFd],
-      env: daemonSpawnEnv(paths, parentEnv),
+      env,
     })
     // Ошибка спавна (ENOENT node и т.п.) не должна ронять CLI необработанным 'error':
     // вызывающий всё равно ждёт сокет и объяснит провал сам.
@@ -154,6 +162,30 @@ export function spawnDaemonDetached(
     // Дескриптор унаследован ребёнком; у нас он больше не нужен.
     closeSync(logFd)
   }
+}
+
+function spawnRustPreview(paths: PultPaths, parentEnv: NodeJS.ProcessEnv): ChildProcess {
+  const binary = parentEnv['PULT_RUST_BIN'] || fileURLToPath(new URL('../../rust/target/release/pultd-rust', import.meta.url))
+  if (!isAbsolute(binary)) throw new Error('PULT_RUST_BIN must be an absolute path')
+  try { accessSync(binary, constants.X_OK) } catch {
+    throw new Error('Rust daemon is missing. Run cargo build --manifest-path rust/Cargo.toml --release --locked')
+  }
+  checkSockPath(paths.sock)
+  // The Rust daemon creates its event directories and marks the home under its own lock.
+  mkdirSync(paths.logs, { recursive: true, mode: 0o700 })
+  const logs = lstatSync(paths.logs)
+  if (!logs.isDirectory() || (logs.mode & 0o077) !== 0) throw new Error('Rust preview log directory must be private')
+  const fd = openSync(paths.logFile, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)
+  const log = fstatSync(fd)
+  if (!log.isFile() || (log.mode & 0o077) !== 0) {
+    closeSync(fd)
+    throw new Error('Rust preview log must be a private file')
+  }
+  const env = daemonSpawnEnv(paths, parentEnv)
+  // The scratch guard excludes PULT_HOME. The explicit --home selects this private profile.
+  delete env['PULT_HOME']
+  if (env['PULT_TEST'] === '1') Object.assign(env, pick(parentEnv, ['PULT_CURL_BIN']))
+  return spawnWithLog(binary, ['--home', paths.home, 'daemon', 'serve'], env, fd)
 }
 
 /**
@@ -174,14 +206,27 @@ export async function ensureDaemon(
     client?: ClientKind
   } = {},
 ): Promise<EnsureResult> {
-  const connect = (): Promise<Client> => connectClient(paths, opts.client ? { client: opts.client } : {})
+  const parentEnv = opts.env ?? process.env
+  const rust = isRustPreview(parentEnv)
+  if (rust && rustPreviewHome(parentEnv) !== paths.home) throw new Error('Rust preview home differs from the client home')
+  const connect = (): Promise<Client> => connectClient(paths, { ...(opts.client ? { client: opts.client } : {}), requireRust: rust })
   try {
     return { client: await connect(), spawned: false }
-  } catch { /* демона нет — поднимаем */ }
+  } catch (error) {
+    if (error instanceof ClientError && error.code === 'wrong_backend') throw error
+  }
 
-  const parentEnv = opts.env ?? process.env
   const waitMs = opts.waitMs ?? DAEMON_WAIT_MS
   const warn = opts.warn ?? ((s: string): void => { process.stderr.write(s.endsWith('\n') ? s : s + '\n') })
+
+  if (rust) {
+    const child = spawnRustPreview(paths, parentEnv)
+    const { client, lastError } = await waitSocket(paths, waitMs, opts.client, true)
+    if (!client) throw new Error(`Rust daemon did not answer: ${(lastError as Error)?.message ?? 'timeout'}. See ${paths.logFile}`)
+    return child.pid === client.daemon.pid
+      ? { client, spawned: true, via: 'spawn', pid: child.pid }
+      : { client, spawned: false }
+  }
 
   const svc = ownServiceContext(paths, parentEnv)
   if (svc) {
