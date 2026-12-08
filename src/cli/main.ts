@@ -87,8 +87,6 @@ const HELP = tr`pult ${VERSION} — диспетчерская над claude, co
   pult doctor [--json] [--no-net]   проверка машины: CLI, вход, сеть, права, демон, служба, версии
   pult ui [--dev] [--print]         открыть окно: Pult.app из /Applications, иначе рабочая копия
                                     (PULT_UI_ROOT); --dev — сразу рабочая копия, --print — только план
-  pult rust ui                      открыть экспериментальный Rust-профиль (Apple Silicon)
-  pult rust daemon status --json    проверить состояние Rust-демона
 
   pult update                       новая версия из релизов GitHub: подписанный latest.json, тарбол
                                     с проверкой sha256, дальше как --from (проба, откат)
@@ -165,6 +163,8 @@ const HELP = tr`pult ${VERSION} — диспетчерская над claude, co
 Состояние живёт в PULT_HOME (по умолчанию ~/.pult).
 Коды выхода: 0 ок · 1 ошибка · 2 таймаут · 3 ждёт человека · 4 сеть заблокирована · 5 провайдер недоступен ·
 10 есть обновление (только pult update --check).`
+  + '\n\n' + tr`  pult rust ui                      открыть экспериментальный Rust-профиль (Apple Silicon)
+  pult rust daemon status --json    проверить состояние Rust-демона`
 
 export interface ParsedArgs {
   verb: string | null
