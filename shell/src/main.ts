@@ -60,6 +60,7 @@ type PathsModule = typeof import('../../src/core/paths.js')
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const TEST_MODE = process.env['PULT_TEST'] === '1'
+const TEST_BACKGROUND_WINDOW = TEST_MODE && process.env['PULT_TEST_BACKGROUND_WINDOW'] === '1'
 const RUST_PREVIEW_HOME = isRustPreview() ? rustPreviewHome() : null
 
 // Схема регистрируется ДО ready: standard + secure дают окну настоящий origin `app://pult`,
@@ -191,6 +192,7 @@ function createWindow(): BrowserWindow {
     minWidth: 900,
     minHeight: 560,
     show: false,
+    focusable: !TEST_BACKGROUND_WINDOW,
     title: RUST_PREVIEW_HOME ? 'Pult Rust' : tr('Пульт'),
     backgroundColor: '#0E141B',
     webPreferences: {
@@ -209,7 +211,7 @@ function createWindow(): BrowserWindow {
     },
   })
   if (RUST_PREVIEW_HOME) win.on('page-title-updated', event => event.preventDefault())
-  win.once('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => TEST_BACKGROUND_WINDOW ? win.showInactive() : win.show())
   win.on('focus', () => { void link?.checkConnection() })
   win.on('closed', () => {
     speech?.cancel()
@@ -226,8 +228,11 @@ function createWindow(): BrowserWindow {
 function showWindow(): BrowserWindow {
   if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createWindow()
   if (mainWindow.isMinimized()) mainWindow.restore()
-  mainWindow.show()
-  mainWindow.focus()
+  if (TEST_BACKGROUND_WINDOW) mainWindow.showInactive()
+  else {
+    mainWindow.show()
+    mainWindow.focus()
+  }
   return mainWindow
 }
 
