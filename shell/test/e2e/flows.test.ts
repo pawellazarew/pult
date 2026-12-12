@@ -19,22 +19,14 @@ describe('окно: рабочие сценарии', () => {
   let c: Client
 
   before(async () => {
-    h = await launch({ name: 'flows' })
-    // Keep OS keyboard input out of this fixture; Playwright still addresses the DOM through CDP.
-    // Unexpected extra characters were observed locally, but their source was not proved.
-    const focusable = await h.app.evaluate(({ app, BrowserWindow }) => {
-      app.on('browser-window-created', (_event, window) => window.setFocusable(false))
+    // CDP drives DOM input. Prevent the OS from focusing the fixture at creation,
+    // including the replacement window opened later in the suite.
+    h = await launch({ name: 'flows', env: { PULT_TEST_BACKGROUND_WINDOW: '1' } })
+    const windowState = await h.app.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0]!
-      window.setFocusable(false)
-      // On macOS, blur() can leave the first window focused after setFocusable(false).
-      if (window.isFocused()) {
-        window.hide()
-        window.showInactive()
-      }
-      return window.isFocusable()
+      return { focusable: window.isFocusable(), focused: window.isFocused() }
     })
-    assert.equal(focusable, false, 'the fixture window must not accept OS focus')
-    assert.ok(await waitFor(async () => !await h.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isFocused()), 3000), 'the fixture window must release existing OS focus')
+    assert.deepEqual(windowState, { focusable: false, focused: false })
     assert.ok(await waitFor(async () => (await h.win.getAttribute('.app', 'data-conn')) === 'up', 20_000), 'окно не подключилось')
     c = await h.client()
     await h.win.getByTestId('toggle-inbox').click()
